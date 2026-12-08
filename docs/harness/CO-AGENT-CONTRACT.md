@@ -16,18 +16,31 @@
 3. **验证单边化** → 主导方自己 commit 自己验收。本项目已多次实锤「自报完成 ≠ 真的可用」，
    这是当前唯一**结构性**缺第二双眼睛的环节。
 
-## 二、权责矩阵（硬边界）
+## 二、权责矩阵（硬边界，2026-12-09 D77 修订）
 
-| 项 | 主导（DeepSeek harness） | 辅助（WorkBuddy 主 Agent） | 用户 |
+> **修订说明**：2026-11-04 原版把写权交给 DeepSeek harness、WorkBuddy 只读，
+> 导致 11-17 后写权真空（20 天零提交）。D77 用户拍板恢复 WorkBuddy 主导，
+> 并新增失联降级条款。下表为修订后版本，取代原表。
+
+| 项 | 主导（WorkBuddy 主 Agent） | 执行者（DeepSeek harness，按需） | 用户 |
 |---|---|---|---|
-| `backend/src` `frontend/src` `shared` `clair-worker` | ✅ 独占写 | ❌ 只读 | ✅ |
-| `scripts/**` `.github/**` | ✅ 独占写 | ❌ 只读；**例外：`scripts/aux/**` 是辅助方独占新建域**（只新建，不改既有脚本） | ✅ |
+| `backend/src` `frontend/src` `shared` `clair-worker` | ✅ 独占写 | 仅接主 Agent 派发的窄工单 | ✅ |
+| `scripts/**` `.github/**` | ✅ 独占写 | 仅接派发工单 | ✅ |
 | `PLAN.md` `DECISION_LOG.md` `TICKET-LEDGER.md` | ✅ 独占写 | ❌ 只读 | ✅ |
-| `docs/harness/AUX-REPORT.md` | 只读 | ✅ 独占写（只追加） | ✅ |
-| `docs/harness/AUX-INBOX.md` | ✅ 独占写 | 只读 | ✅ |
-| `docs/harness/CO-AGENT-CONTRACT.md` `AGENTS.md` | 可修订 | 可修订（改动需在对话里报用户） | ✅ 裁决 |
-| `git commit` | ✅（逐文件 add） | ✅ **仅限**自己新建的 docs 文件，原子提交 | ✅ |
+| `docs/harness/CO-AGENT-CONTRACT.md` `AGENTS.md` | ✅ 可修订（改动需在对话里报用户） | 只读 | ✅ 裁决 |
+| `git commit` | ✅（逐文件 add） | 仅派发工单产物 | ✅ |
 | `git push` | ✅ | ❌ | ✅ |
+
+### 失联降级条款（D77 新增，防 20 天死锁复发）
+
+1. 主导方连续 **3 个自然日**无提交且无显式进展记录 → 视为失联。
+2. 任一方均可接管写权，接管前落盘 `docs/harness/TAKEOVER-NOTICE.md`，
+   写明失联证据（`git log` 区间 + 日期）与接管范围。
+3. 接管后 24h 内更新 AGENTS.md 与本契约的权责表。
+4. 原主导方恢复时**不得自动夺回写权**，需用户重新裁决。
+
+> 旧信道定义（`AUX-INBOX.md` / `AUX-REPORT.md`）在单一主导模式下不再需要双向使用，
+> 保留文件作历史记录，不再作为日常交接通道。
 | 历史改写（rebase/reset/amend） | 用户批准后 | ❌ | ✅ |
 
 **一句话**：辅助方**不写生产源码**。发现缺陷 → 写 `AUX-REPORT.md` 并在对话里报用户，由主导方修。
