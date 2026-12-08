@@ -252,7 +252,20 @@ a-stock-website/
 - [UI 质量守卫设计（D6）](./design/ui-quality-guard-design.md)
 
 ### 部署
-项目提供容器化部署：`docker-compose.yml`（配合 `frontend/Dockerfile` 与 `backend/Dockerfile`），另有 `docker-compose.prod.yml` / `docker-compose.canary.yml` / `docker-compose.blue-green.yml` 等环境编排，详见 [DEPLOY.md](./DEPLOY.md) 与 [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md)。
+
+当前生产拓扑（2026-12-08 实测确认）：
+
+| 层 | 平台 | 触发方式 |
+|---|---|---|
+| 前端 | GitHub Pages（`/clair/`） | push `main` 自动部署 |
+| API | Cloudflare Pages Functions（`clair-worker/worker.js`） | push 触及 `clair-worker/**` 自动部署 |
+
+**没有 Express 后端的生产部署通道。** `backend/` 目前只在本地可用（`bash scripts/dev/up.sh`），
+`deploy-backend.yml` 仅保留手工触发的镜像构建骨架，平台选型待定。
+
+> 历史遗留的 `docker-compose*.yml` / `nginx/` / `render.yaml` / `railway.json` / `zbpack.json`
+> 已于 2026-12-08 清理中移除——它们描述的部署形态从未真正上线，且彼此矛盾
+> （PG 版本 15/16 不一致、compose 不可构建、声明的 Redis 后端零引用）。
 
 ## 🔧 开发工具
 
