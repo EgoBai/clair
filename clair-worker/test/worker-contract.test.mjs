@@ -2174,12 +2174,24 @@ await test('列表最新行情带总市值：/api/stocks?pageSize=3 的 latestQu
 
 console.log('\n部署入口一致性');
 
-await test('_worker.js 与 worker.js 逐字节相同（否则线上跑的仍是旧代码）', async () => {
+await test('deploy-worker.yml 必须从 worker.js 生成 _worker.js（唯一真源）', async () => {
+  // 2026-12-08 改造：_worker.js 曾与 worker.js 双份提交并人工同步，
+  // 2026-11-17 仍需人工核对 sha256。改为部署期生成，worker.js 成为唯一真源。
+  // 本断言守住「生成步骤不被删掉」——删了线上会部署旧代码或直接失败。
+  const repoRoot = path.join(__dirname, '..', '..');
+  const wf = readFileSync(path.join(repoRoot, '.github', 'workflows', 'deploy-worker.yml'), 'utf-8');
+  assert.ok(
+    /cp\s+worker\.js\s+_worker\.js/.test(wf),
+    'deploy-worker.yml 必须包含 `cp worker.js _worker.js` 生成步骤',
+  );
+  const gi = readFileSync(path.join(repoRoot, '.gitignore'), 'utf-8');
+  assert.ok(
+    /clair-worker\/_worker\.js/.test(gi),
+    '.gitignore 必须忽略 clair-worker/_worker.js，防止双份提交回归',
+  );
   const { createHash } = await import('node:crypto');
   const a = createHash('sha256').update(readFileSync(WORKER_PATH)).digest('hex');
-  const b = createHash('sha256').update(readFileSync(path.join(__dirname, '..', '_worker.js'))).digest('hex');
-  assert.equal(a, b, `两文件 SHA256 不一致：\n  worker.js  = ${a}\n  _worker.js = ${b}`);
-  console.log(`      sha256 = ${a}`);
+  console.log(`      worker.js sha256 = ${a}`);
 });
 
 // ============================================================

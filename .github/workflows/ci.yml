@@ -170,6 +170,28 @@ jobs:
         run: node scripts/guard/shadow-test-census.mjs --check
 
   # ---------------------------------------------------------------
+  # Worker 契约守卫（2026-12-08 接入）
+  # - clair-worker/test/worker-contract.test.mjs 有 2,191 行 / 121 条断言，
+  #   覆盖诚实契约（dataSource / 未知代码 404 / 不伪造估值）、端点注册、部署入口一致性，
+  #   但此前**从未接入任何 CI 或 npm script** —— 等于「有测试文件，无测试」。
+  # - 这是线上真实服务用户的那个后端（Cloudflare Pages），其契约测试必须阻断。
+  # - 纯 node:test，无依赖，无需 npm install。
+  # ---------------------------------------------------------------
+  worker-contract-guard:
+    name: Worker contract guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Worker contract tests
+        working-directory: clair-worker
+        run: node test/worker-contract.test.mjs
+
+  # ---------------------------------------------------------------
   # E2E 冒烟 (2026-11-04 起真阻断: 连续 5 次 CI 全绿后摘除 continue-on-error)
   # - 此前 frontend/e2e 下两个 spec（route-render-smoke / stock-app）从未被执行:
   #   没有 npm script、没有 CI job —— 等于「有测试文件, 无测试」。
