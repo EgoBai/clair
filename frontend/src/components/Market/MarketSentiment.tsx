@@ -1,17 +1,19 @@
 /**
- * 市场情绪仪表盘
- * 涨跌比、换手率、成交量、市场情绪分数
- * 参考同花顺市场情绪指标
+ * 市场情绪仪表盘 —— 首页右侧卡片
+ *
+ * 职责边界（2026-11-20 首页去重）：
+ * 「市场宽度」卡片已经展示涨跌家数、涨跌停、成交额等原始事实；本卡片**不重复**这些数字，
+ * 只负责给出情绪总分与三项归因（涨跌比 / 涨跌停 / 平均涨跌各贡献多少），
+ * 让用户能核验分数是怎么来的。一屏内同组数据出现两次会让人误以为存在两套口径。
+ *
+ * 情绪分口径参考同花顺市场情绪指标；平均涨跌缺失时该项不参与计算并在界面明示。
  */
 
 import React, { useMemo } from 'react';
-import { Card, Row, Col, Typography, Tag, Tooltip } from 'antd';
+import { Card, Tag } from 'antd';
 import {
-  RiseOutlined, FallOutlined, SwapOutlined,
   ThunderboltOutlined, SmileOutlined, FrownOutlined, MehOutlined,
 } from '@ant-design/icons';
-
-const { Text, Title } = Typography;
 
 interface SentimentProps {
   riseCount: number;
@@ -25,24 +27,46 @@ interface SentimentProps {
   avgTurnoverRate?: number;
 }
 
-function calcSentimentScore(props: SentimentProps): number {
+/**
+ * 情绪分的三项贡献明细。
+ *
+ * 为什么单独拆出来：首页「市场宽度」区块已经展示了涨跌家数、涨跌停、成交额，
+ * 若本卡片再抄一遍原始数字，用户会在一屏内看到同样的涨跌分布条和指标格两次。
+ * 本卡片的独有职责是**解释这个分数怎么算出来的**，故只呈现分项贡献值。
+ */
+interface SentimentBreakdown {
+  available: boolean;
+  ratioScore: number;
+  limitScore: number;
+  changeScore: number;
+  hasAvgChange: boolean;
+}
+
+/** 只取算分真正需要的字段——避免为了凑类型而传 0 顶替未使用的值 */
+type SentimentScoreInput = Pick<
+  SentimentProps, 'riseCount' | 'fallCount' | 'flatCount' | 'limitUp' | 'limitDown' | 'avgChangePercent'
+>;
+
+function calcSentimentBreakdown(props: SentimentScoreInput): SentimentBreakdown {
   const { riseCount, fallCount, limitUp, limitDown, avgChangePercent } = props;
   const total = riseCount + fallCount + (props.flatCount || 0);
-  if (total === 0) return 0;
+  if (total === 0) {
+    return { available: false, ratioScore: 0, limitScore: 0, changeScore: 0, hasAvgChange: false };
+  }
 
   // 涨跌比分数 (-30 ~ 30)
   const ratioScore = ((riseCount - fallCount) / total) * 30;
-
   // 涨停/跌停分数 (-20 ~ 20)
   const limitScore = ((limitUp - limitDown) / Math.max(total, 1)) * 200;
-
-  // 平均涨跌幅分数 (-30 ~ 30)；缺失时该项按 0 处理，但界面必须显性说明未计入
+  // 平均涨跌幅分数 (-30 ~ 30)；缺失时该项按 0 计入总分，但界面必须显性说明未计入
   const hasAvgChange = typeof avgChangePercent === 'number' && Number.isFinite(avgChangePercent);
   const changeScore = hasAvgChange ? Math.max(-30, Math.min(30, avgChangePercent * 6)) : 0;
 
-  // 综合分 (-100 ~ 100)
-  return Math.round(Math.max(-100, Math.min(100, ratioScore + limitScore + changeScore)));
+  return { available: true, ratioScore, limitScore, changeScore, hasAvgChange };
 }
+
+/** 分项贡献值格式化：保留 1 位小数并带符号，避免原始整数与总分混淆 */
+const fmtContribution = (v: number): string => `${v > 0 ? '+' : ''}${v.toFixed(1)}`;
 
 function getSentimentInfo(score: number): { label: string; color: string; icon: React.ReactNode } {
   // 情绪档位只用主题令牌：旧 #fa8c16/#faad14/#1890ff/#722ed1/#2f54eb 在亮/暗下总有一侧不达 AA
@@ -61,20 +85,19 @@ const MarketSentiment = React.memo(function MarketSentiment({
   flatCount = 0,
   limitUp,
   limitDown,
-  totalTurnover,
+  // totalTurnover / avgTurnoverRate 保留在接口里兼容既有调用方，但不再渲染——
+  // 成交额已由「市场宽度」区块呈现，此处重复会造成一屏两套口径的错觉。
   avgChangePercent,
-  avgTurnoverRate,
 }: SentimentProps) {
-  const total = riseCount + fallCount + flatCount;
-  const score = useMemo(() => calcSentimentScore({
-    riseCount, fallCount, flatCount, limitUp, limitDown, totalTurnover, avgChangePercent, avgTurnoverRate,
-  }), [riseCount, fallCount, flatCount, limitUp, limitDown, totalTurnover, avgChangePercent, avgTurnoverRate]);
+  const breakdown = useMemo(() => calcSentimentBreakdown({
+    riseCount, fallCount, flatCount, limitUp, limitDown, avgChangePercent,
+  }), [riseCount, fallCount, flatCount, limitUp, limitDown, avgChangePercent]);
 
+  const score = breakdown.available
+    ? Math.round(Math.max(-100, Math.min(100,
+      breakdown.ratioScore + breakdown.limitScore + breakdown.changeScore)))
+    : 0;
   const sentiment = getSentimentInfo(score);
-
-  const risePercent = total > 0 ? (riseCount / total * 100) : 0;
-  const fallPercent = total > 0 ? (fallCount / total * 100) : 0;
-  const flatPercent = total > 0 ? (flatCount / total * 100) : 0;
 
   return (
     <Card
@@ -105,104 +128,44 @@ const MarketSentiment = React.memo(function MarketSentiment({
         </Tag>
       </div>
 
-      {/* 涨跌分布 */}
-      <div style={{ marginBottom: 16 }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-          <Text style={{ fontSize: 12 }}>涨跌分布</Text>
-          <Text style={{ fontSize: 12 }}>{total} 只</Text>
+      {/*
+        情绪归因 —— 不复述「市场宽度」已有的涨跌分布条、涨跌家数、涨跌停、成交额。
+        一屏内同一组数字出现两次会让用户以为是两套独立口径；本卡片只解释分数构成。
+      */}
+      <div data-testid="sentiment-breakdown" style={{ marginTop: 4 }}>
+        <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 6 }}>
+          情绪分构成
         </div>
-        <div style={{
-          display: 'flex', height: 24, borderRadius: 4, overflow: 'hidden',
-          background: 'rgba(255,255,255,0.08)',
-        }}>
-          <Tooltip title={`上涨: ${riseCount} 只 (${risePercent.toFixed(1)}%)`}>
-            <div style={{
-              width: `${risePercent}%`,
-              background: 'var(--color-up)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              minWidth: risePercent > 5 ? undefined : 0,
+        {[
+          { label: '涨跌比', value: breakdown.ratioScore, hint: '上限 ±30' },
+          { label: '涨跌停', value: breakdown.limitScore, hint: '上限 ±20' },
+          {
+            label: '平均涨跌',
+            value: breakdown.changeScore,
+            hint: breakdown.hasAvgChange ? '上限 ±30' : '缺失，未计入',
+          },
+        ].map((item) => (
+          <div key={item.label} style={{
+            display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+            padding: '7px 0', borderBottom: '1px solid var(--border-default)',
+          }}>
+            <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+              {item.label}
+              <span style={{ marginLeft: 6, fontSize: 10, opacity: 0.7 }}>{item.hint}</span>
+            </span>
+            <span style={{
+              fontSize: 14, fontWeight: 700, fontFamily: 'monospace',
+              color: item.value > 0 ? 'var(--color-up)'
+                : item.value < 0 ? 'var(--color-down)' : 'var(--text-tertiary)',
             }}>
-              {risePercent > 10 && <Text style={{ color: 'var(--text-inverse)', fontSize: 11 }}>{riseCount}</Text>}
-            </div>
-          </Tooltip>
-          <Tooltip title={`平盘: ${flatCount} 只`}>
-            <div style={{
-              width: `${flatPercent}%`,
-              background: 'rgba(255,255,255,0.22)',
-              minWidth: flatPercent > 5 ? undefined : 0,
-            }} />
-          </Tooltip>
-          <Tooltip title={`下跌: ${fallCount} 只 (${fallPercent.toFixed(1)}%)`}>
-            <div style={{
-              width: `${fallPercent}%`,
-              background: 'var(--color-down)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              minWidth: fallPercent > 5 ? undefined : 0,
-            }}>
-              {fallPercent > 10 && <Text style={{ color: 'var(--text-inverse)', fontSize: 11 }}>{fallCount}</Text>}
-            </div>
-          </Tooltip>
-        </div>
-        <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 4 }}>
-          <Text type="danger" style={{ fontSize: 12 }}>
-            <RiseOutlined /> {riseCount}
-          </Text>
-          <Text type="secondary" style={{ fontSize: 12 }}>
-            <SwapOutlined /> {flatCount}
-          </Text>
-          <Text type="success" style={{ fontSize: 12 }}>
-            <FallOutlined /> {fallCount}
-          </Text>
+              {item.hint === '缺失，未计入' ? '—' : fmtContribution(item.value)}
+            </span>
+          </div>
+        ))}
+        <div style={{ marginTop: 8, fontSize: 10, color: 'var(--text-tertiary)', lineHeight: 1.5 }}>
+          三项加权求和后截断至 [-100, 100]，得到上方情绪分。
         </div>
       </div>
-
-      {/* 核心指标 */}
-      <Row gutter={[8, 8]}>
-        <Col span={12}>
-          <div style={{ background: 'var(--color-up-bg)', padding: '8px 12px', borderRadius: 6, textAlign: 'center' }}>
-            <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>涨停</div>
-            <div style={{ fontSize: 20, fontWeight: 700, color: 'var(--color-up)' }}>{limitUp}</div>
-          </div>
-        </Col>
-        <Col span={12}>
-          <div style={{ background: 'var(--color-down-bg)', padding: '8px 12px', borderRadius: 6, textAlign: 'center' }}>
-            <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>跌停</div>
-            <div style={{ fontSize: 20, fontWeight: 700, color: 'var(--color-down)' }}>{limitDown}</div>
-          </div>
-        </Col>
-        <Col span={12}>
-          <div style={{ background: 'rgba(102,126,234,0.12)', padding: '8px 12px', borderRadius: 6, textAlign: 'center' }}>
-            <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>成交额</div>
-            <div style={{ fontSize: 16, fontWeight: 600, color: 'var(--accent-solid)' }}>
-              {(totalTurnover / 1e12).toFixed(2)}万亿
-            </div>
-          </div>
-        </Col>
-        <Col span={12}>
-          <div style={{ background: 'rgba(245,158,11,0.12)', padding: '8px 12px', borderRadius: 6, textAlign: 'center' }}>
-            <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>平均涨跌</div>
-            <div style={{
-              fontSize: 16, fontWeight: 600,
-              color: typeof avgChangePercent === 'number' && Number.isFinite(avgChangePercent)
-                ? (avgChangePercent > 0 ? 'var(--color-up)' : avgChangePercent < 0 ? 'var(--color-down)' : 'var(--text-tertiary)')
-                : 'var(--text-tertiary)',
-            }}>
-              {typeof avgChangePercent === 'number' && Number.isFinite(avgChangePercent)
-                ? `${avgChangePercent > 0 ? '+' : ''}${avgChangePercent.toFixed(2)}%`
-                : '—'}
-            </div>
-            {!(typeof avgChangePercent === 'number' && Number.isFinite(avgChangePercent)) && (
-              <div style={{ fontSize: 10, color: 'var(--text-tertiary)', marginTop: 2, lineHeight: 1.4 }}>
-                缺失，情绪分未计入该项
-              </div>
-            )}
-          </div>
-        </Col>
-      </Row>
     </Card>
   );
 });
