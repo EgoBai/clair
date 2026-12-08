@@ -38,7 +38,9 @@ const UPDATE_BASELINE = process.argv.includes('--update-baseline');
 const UPDATE_RULEC = process.argv.includes('--update-rulec-baseline');
 
 const SCAN_ROOTS = ['backend/src', 'frontend/src']; // 规则 A 扫描根（相对仓库根）
-const SRC_EXT = new Set(['.ts', '.tsx']);           // 只扫 TS/TSX
+// 2026-12-08 扩展：加入 .js —— clair-worker/worker.js 是线上真实后端
+// （Cloudflare Pages，9,790 行，服务真实用户），此前完全不在扫描范围内。
+const SRC_EXT = new Set(['.ts', '.tsx', '.js']);
 const SKIP_DIRS = new Set(['node_modules', 'dist', 'build', '.git', 'coverage', '.vite']);
 
 const GENERATED_CMD = 'node scripts/guard/honesty-scan.mjs';
@@ -296,18 +298,29 @@ function scanRuleB() {
 //       把「取不到」伪装成「是 0 / 不存在」，与诚实红线（禁零值顶替空态）冲突。
 // 说明：只扫代码位置（注释/字符串中的示例不算），命中即阻断（--strict），无 allowlist 机制；
 //       如为真实误报，应改本规则而不是加豁免，避免门禁被逐步掏空。
-const NUMERIC_FALLBACK_RE = /\?\?\s*(-1|0)(?![0-9.])/g;
+// 2026-12-08 扩展：原只匹配 `?? 0` / `?? -1`，遗漏 `|| 0` / `|| -1`。
+// 实测 clair-worker/worker.js 有 78 处 `|| 0`（如 `parseFloat(d[1]) || 0`），
+// 会把「解析失败」变成「价格 0」——同样违反诚实红线。
+// 排除 `|| 0n`/`|| 00` 等：(?![0-9.]) 已处理；另排除赋值语句右值的布尔短路误报
+// （如 `x = a || 0` 仍算兜底，故不做额外排除）。
+const NUMERIC_FALLBACK_RE = /(?:\?\?|\|\|)\s*(-1|0)(?![0-9.])/g;
 
+// 2026-12-08 扩展扫描根：原仅 `backend/src/api`，遗漏线上真实后端
+// clair-worker/worker.js（Cloudflare Pages，9,790 行，服务真实用户）。
 function scanRuleC() {
-  const apiDir = path.join(REPO_ROOT, 'backend', 'src', 'api');
-  const files = walk(apiDir, []);
+  const RULE_C_ROOTS = [
+    path.join(REPO_ROOT, 'backend', 'src', 'api'),
+    path.join(REPO_ROOT, 'clair-worker'),
+  ];
+  const files = [];
+  for (const root of RULE_C_ROOTS) walk(root, files);
   files.sort();
   const hits = [];
   for (const abs of files) {
     const rel = path.relative(REPO_ROOT, abs).split(path.sep).join('/');
     let src;
     try { src = fs.readFileSync(abs, 'utf8'); } catch { continue; }
-    if (!src.includes('??')) continue;
+    if (!src.includes('??') && !src.includes('||')) continue;
     const mask = computeNonCodeMask(src);
     const lines = src.split('\n');
     const lineStart = new Array(lines.length);

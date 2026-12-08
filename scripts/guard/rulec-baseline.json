@@ -1,12 +1,162 @@
 {
   "version": 1,
-  "generatedAt": "2026-11-04",
+  "generatedAt": "2026-12-08",
   "note": "规则 C 棘轮基线（存量放行，新增阻断）。修完存量后用 node scripts/guard/honesty-scan.mjs --update-rulec-baseline 收缩。删除测试或改行文本都需同步更新本文件。",
-  "total": 19,
+  "total": 193,
   "entries": [
+    {
+      "file": "backend/src/api/advanced-screener.ts",
+      "text": "totalConditions: groups.reduce((sum, g) => sum + (g.conditions?.length || 0), 0),",
+      "count": 1
+    },
     {
       "file": "backend/src/api/ai-analysis.ts",
       "text": "bucket.volumes.push(numOrNull(r.volume) ?? 0);",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/ai-chat.ts",
+      "text": "- 最大回撤: ${stats?.maxDrawdown || 0}%",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/ai-chat.ts",
+      "text": "- 平均持仓天数: ${stats?.avgHoldingDays || 0}",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/ai-chat.ts",
+      "text": "- 总交易次数: ${stats?.totalTrades || 0}",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/ai-chat.ts",
+      "text": "- 总收益率: ${stats?.totalReturn || 0}%",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/ai-chat.ts",
+      "text": "- 胜率: ${stats?.winRate || 0}%",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/ai-chat.ts",
+      "text": "? enhancedSectors.reduce((sum: number, s: any) => sum + (Number(s.limit_up_count) || 0), 0)",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/ai-chat.ts",
+      "text": "const fallingStocks = hasMarketData ? Number(marketSummary.fallingStocks) || 0 : null;",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/ai-chat.ts",
+      "text": "const hotSectors = hasSectorData ? sectorScores.filter((s: any) => (s.limit_up_count || 0) >= 2) : [];",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/ai-chat.ts",
+      "text": "const risingStocks = hasMarketData ? Number(marketSummary.risingStocks) || 0 : null;",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/ai-chat.ts",
+      "text": "const totalTurnover = hasMarketData ? Number(marketSummary.totalTurnover) || 0 : null;",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/ai-chat.ts",
+      "text": "const unchangedStocks = hasMarketData ? Number(marketSummary.unchangedStocks) || 0 : null;",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/ai-gems.ts",
+      "text": "const changePercent = Number(s.change_percent) || 0;",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/ai-gems.ts",
+      "text": "const marketCap = Number(s.market_cap) || 0;",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/ai-gems.ts",
+      "text": "const turnoverRate = Number(s.turnover_rate) || 0;",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/ai-gems.ts",
+      "text": "price: Number(s.price) || 0,",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/ai-gems.ts",
+      "text": "sectorScores.set(s.industry, Number(s.score) || 0);",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/ai-investment-note.ts",
+      "text": "avgChange: (withQuote.reduce((sum: number, s: any) => sum + (Number(s.change_percent) || 0), 0) / withQuote.length).toFi…",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/ai-investment-note.ts",
+      "text": "const cap = Number(s.market_cap) || 0;",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/ai-investment-note.ts",
+      "text": "const change = Number(s.change_percent) || 0;",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/ai-market-pulse.ts",
+      "text": "const falling = hasMarketData ? Number(summary.fallingStocks) || 0 : null;",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/ai-market-pulse.ts",
+      "text": "const limitUp = hasMarketData ? Number(summary.limitUpCount) || 0 : null;",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/ai-market-pulse.ts",
+      "text": "const rising = hasMarketData ? Number(summary.risingStocks) || 0 : null;",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/ai-strategy.ts",
+      "text": "const totalStocks = parseInt(stats.total_stocks) || 0;",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/alerts.ts",
+      "text": "alert.triggerCount = (alert.triggerCount || 0) + 1;",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/alerts.ts",
+      "text": "const total = quotes.reduce((sum: number, q: DailyQuote) => sum + (q.volume || 0), 0);",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/analytics.ts",
+      "text": "eventCounts[event.name] = (eventCounts[event.name] || 0) + 1;",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/analytics.ts",
+      "text": "pageCounts[event.properties.path] = (pageCounts[event.properties.path] || 0) + 1;",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/analytics.ts",
+      "text": "return sorted[index] || 0;",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/api-docs.ts",
+      "text": "methodCounts[method.toUpperCase()] = (methodCounts[method.toUpperCase()] || 0) + 1;",
       "count": 1
     },
     {
@@ -20,6 +170,91 @@
       "count": 1
     },
     {
+      "file": "backend/src/api/block-trades.ts",
+      "text": "if (t.buyer) buyerCount[t.buyer] = (buyerCount[t.buyer] || 0) + 1;",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/daily-briefing.ts",
+      "text": "avgChange: parseFloat(breadth?.avg_change) || 0,",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/daily-briefing.ts",
+      "text": "changePercent: parseFloat(s.change_percent) || 0,",
+      "count": 3
+    },
+    {
+      "file": "backend/src/api/daily-briefing.ts",
+      "text": "closePrice: parseFloat(s.close_price) || 0,",
+      "count": 3
+    },
+    {
+      "file": "backend/src/api/daily-briefing.ts",
+      "text": "const avgChange = parseFloat(breadth?.avg_change) || 0;",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/daily-briefing.ts",
+      "text": "const downCount = parseInt(breadth?.down_count) || 0;",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/daily-briefing.ts",
+      "text": "const limitDown = parseInt(breadth?.limit_down) || 0;",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/daily-briefing.ts",
+      "text": "const limitUp = parseInt(breadth?.limit_up) || 0;",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/daily-briefing.ts",
+      "text": "const upCount = parseInt(breadth?.up_count) || 0;",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/daily-briefing.ts",
+      "text": "downCount: parseInt(breadth?.down_count) || 0,",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/daily-briefing.ts",
+      "text": "limitDown: parseInt(breadth?.limit_down) || 0,",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/daily-briefing.ts",
+      "text": "limitUp: parseInt(breadth?.limit_up) || 0,",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/daily-briefing.ts",
+      "text": "maxChange: parseFloat(breadth?.max_change) || 0,",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/daily-briefing.ts",
+      "text": "minChange: parseFloat(breadth?.min_change) || 0,",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/daily-briefing.ts",
+      "text": "totalStocks: breadth?.total || 0,",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/daily-briefing.ts",
+      "text": "turnover: parseFloat(s.turnover) || 0,",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/daily-briefing.ts",
+      "text": "upCount: parseInt(breadth?.up_count) || 0,",
+      "count": 1
+    },
+    {
       "file": "backend/src/api/etf.ts",
       "text": "const av = (a[sortKey] as number) ?? 0;",
       "count": 1
@@ -30,6 +265,66 @@
       "count": 1
     },
     {
+      "file": "backend/src/api/history.ts",
+      "text": "const offset = parseInt(req.query.offset as string) || 0;",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/history.ts",
+      "text": "stocks_with_history = Number(result?.stocks_with_history || 0);",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/history.ts",
+      "text": "total_records = Number(result?.total_records || 0);",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/industries.ts",
+      "text": "parentChange: Number(s.avg_change_percent || 0),",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/industry-alerts.ts",
+      "text": "const change = Number(row.change_percent) || 0;",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/industry-alerts.ts",
+      "text": "const changes = rows.map((r: any) => Number(r.change_percent) || 0);",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/industry-alerts.ts",
+      "text": "const turnovers = rows.map((r: any) => Number(r.turnover) || 0);",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/industry-alerts.ts",
+      "text": "return (sev[b.severity] || 0) - (sev[a.severity] || 0);",
+      "count": 2
+    },
+    {
+      "file": "backend/src/api/industryChain.ts",
+      "text": "changePercent: parseFloat(r.change_percent) || 0,",
+      "count": 2
+    },
+    {
+      "file": "backend/src/api/industryChain.ts",
+      "text": "const aVal = (a as any)[sortBy as string] || 0;",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/industryChain.ts",
+      "text": "const bVal = (b as any)[sortBy as string] || 0;",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/industryChain.ts",
+      "text": "currentPrice: parseFloat(r.current_price) || 0,",
+      "count": 2
+    },
+    {
       "file": "backend/src/api/industryChain.ts",
       "text": "if ((filter.excludeKeywords?.length ?? 0) > 0) {",
       "count": 1
@@ -37,6 +332,66 @@
     {
       "file": "backend/src/api/industryChain.ts",
       "text": "if ((filter.nameKeywords?.length ?? 0) > 0) {",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/industryChain.ts",
+      "text": "marketCap: parseFloat(r.market_cap) || 0,",
+      "count": 2
+    },
+    {
+      "file": "backend/src/api/industryChain.ts",
+      "text": "peRatio: parseFloat(r.pe_ratio) || 0,",
+      "count": 2
+    },
+    {
+      "file": "backend/src/api/industryChain.ts",
+      "text": "turnoverRate: parseFloat(r.turnover_rate) || 0,",
+      "count": 2
+    },
+    {
+      "file": "backend/src/api/macro.ts",
+      "text": "(s: number, x: any) => s + (Number(x.limit_up_count) || 0),",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/macro.ts",
+      "text": "const falling = Number(summary.fallingStocks) || 0;",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/macro.ts",
+      "text": "const rising = Number(summary.risingStocks) || 0;",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/macro.ts",
+      "text": "const turnover = Number(summary.totalTurnover) || 0;",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/macro.ts",
+      "text": "const unchanged = Number(summary.unchangedStocks) || 0;",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/macro.ts",
+      "text": "deltaText: `覆盖 ${sectors.filter((s: any) => (s.limit_up_count || 0) > 0).length} 板块`,",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/macro.ts",
+      "text": "sectors.reduce((s: number, x: any) => s + Number(x.avg_change_percent || 0), 0) /",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/news.ts",
+      "text": "categories[n.category] = (categories[n.category] || 0) + 1;",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/news.ts",
+      "text": "tagCount.set(tag, (tagCount.get(tag) || 0) + 1);",
       "count": 1
     },
     {
@@ -65,6 +420,16 @@
       "count": 1
     },
     {
+      "file": "backend/src/api/sector-multidim-v2.ts",
+      "text": "const limitUpCount = parseInt(String(limitUpResult.rows[0]?.limit_up_count || 0), 10);",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/sector-multidim-v3.ts",
+      "text": "const limitUpCount = parseInt(String(limitUpResult.rows[0]?.limit_up_count || 0), 10);",
+      "count": 1
+    },
+    {
       "file": "backend/src/api/sectors.ts",
       "text": ": ((a.avg_change_percent as number) ?? 0) - ((b.avg_change_percent as number) ?? 0)",
       "count": 2
@@ -82,6 +447,421 @@
     {
       "file": "backend/src/api/sectors.ts",
       "text": "const bVal = (b[sortBy] as number) ?? 0;",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/stock.ts",
+      "text": "changePercent: parseFloat(parts[32]) || 0,",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/stock.ts",
+      "text": "closePrice: parseFloat(parts[3]) || 0,",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/stock.ts",
+      "text": "const quotesToday = Number(todayRow?.cnt || 0);",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/stock.ts",
+      "text": "const stockCount = Number(stockRow?.cnt || 0);",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/stock.ts",
+      "text": "highPrice: parseFloat(parts[33]) || 0,",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/stock.ts",
+      "text": "lowPrice: parseFloat(parts[34]) || 0,",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/stock.ts",
+      "text": "openPrice: parseFloat(parts[5]) || 0,",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/stock.ts",
+      "text": "turnover: (parseInt(parts[37]) || 0) * WAN_TO_YUAN,",
+      "count": 1
+    },
+    {
+      "file": "backend/src/api/stock.ts",
+      "text": "volume: parseInt(parts[6]) || 0,",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "- 上涨家数: ${stats.upCount || 0} 下跌家数: ${stats.downCount || 0}",
+      "count": 2
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "- 平均涨跌幅: ${Number(stats.avgChangePct || 0).toFixed(2)}%",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "- 持仓数量: ${stats.totalStocks || 0}",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": ": sectors.reduce((sum, s) => sum + (Number(s.limit_up_count) || 0), 0);",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": ".map((d) => ({ tradeDate: d.day, closePrice: parseFloat(d.close) || 0 }))",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": ".sort((a, b) => (b.latestQuote?.changePercent || 0) - (a.latestQuote?.changePercent || 0));",
+      "count": 2
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "amount: numOrNull(r.DEAL_AMT) || 0,",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "changePercent = parseFloat(parts[32]) || 0;",
+      "count": 2
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "changePercent: q ? +Number(q.changePercent || 0).toFixed(2) : 0,",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "changeSum += Number(chg) || 0;",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "closePrice = parseFloat(parts[3]) || 0;",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "closePrice: parseFloat(d.close) || 0,",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "closePrice: parseFloat(d[2]) || 0,",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "closePrice: parseFloat(p[2]) || 0,",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "const avgChg = Number(r.f3) || 0;",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "const cap = Number(q.marketCap) || 0;",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "const capYi = Number(q.marketCap) || 0; // 亿元",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "const changePercent = Number(q.changePercent) || 0;",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "const cp = Number(q.changePercent || 0);",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "const cp = Number(q.changePercent) || 0;",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "const currentFree = Number(r?.CURRENT_FREE_SHARES) || 0;",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "const fmtPerf = (p) => p ? `${p.name || ''}(${p.symbol || ''}) ${Number(p.changePct) >= 0 ? '+' : ''}${Number(p.changePc…",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "const freeAfter = Number(r?.FREE_SHARES) || 0;",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "const gPct = Math.max(-5, Math.min(15, growth ?? 0));",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "const gross = ['r0', 'r1', 'r2', 'r3'].reduce((s, k) => s + (num(d[k + '_in']) || 0) + (num(d[k + '_out']) || 0), 0);",
+      "count": 2
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "const pct = Math.abs(q.changePercent || 0);",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "const price = Number(q.price) || 0;",
+      "count": 2
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "const tos = qs.map(q => q.turnover || 0).sort((a, b) => b - a);",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "const total = (d && d.data && d.data.total) || 0;",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "const tr = Number(q.turnoverRate) || 0;",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "const turnover = Number(r.f6) || 0;",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "const turnoverRate = Number(q.turnoverRate) || 0;",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "const up = Number(r.f104) || 0, down = Number(r.f105) || 0;",
+      "count": 2
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "cur.buy += Number(r?.BILLBOARD_BUY_AMT) || 0;",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "cur.net += Number(r?.BILLBOARD_NET_AMT) || 0;",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "cur.sell += Number(r?.BILLBOARD_SELL_AMT) || 0;",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "else cur.sell += Number(r?.SELL) || 0;",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "growthBasis: `净利同比 ${growth ?? 0}% 夹取于 [-5%, 15%]（${gPct}%）`,",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "highPrice = parseFloat(parts[33]) || 0;",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "highPrice: parseFloat(d.high) || 0,",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "highPrice: parseFloat(d[3]) || 0,",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "highPrice: parseFloat(p[3]) || 0,",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "if (side === 'buy') cur.buy += Number(r?.BUY) || 0;",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "indAgg[ind].sum += Number(q.changePercent) || 0;",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "items.forEach(i => { dist[i.sentiment] = (dist[i.sentiment] || 0) + 1; });",
+      "count": 2
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "lowPrice = parseFloat(parts[34]) || 0;",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "lowPrice: parseFloat(d.low) || 0,",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "lowPrice: parseFloat(d[4]) || 0,",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "lowPrice: parseFloat(p[4]) || 0,",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "marketValue: (Number(r?.LIFT_MARKET_CAP) || 0) * WAN_UNIT,",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "openPrice = parseFloat(parts[5]) || 0;",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "openPrice: parseFloat(d.open) || 0,",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "openPrice: parseFloat(d[1]) || 0,",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "openPrice: parseFloat(p[1]) || 0,",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "price = parseFloat(parts[3]) || 0;",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "price: Number(r?.NEW) || 0,",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "return [p[0], parseFloat(p[2]) || 0, parseFloat(p[6]) || parseFloat(p[5]) || 0];",
+      "count": 2
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "return `- ${s.name || ''}(${s.symbol || ''}) 现价${price} 涨跌${Number(cp) >= 0 ? '+' : ''}${Number(cp || 0).toFixed(2)}% 行业…",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "return `- ${sym}: 价格${price}, 涨跌幅${cp >= 0 ? '+' : ''}${cp.toFixed(2)}%, 换手率${Number(q.turnoverRate || 0).toFixed(2)}%`;",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "sectors.reduce((sum, s) => sum + Number(s.avg_change_percent || 0), 0) / sectors.length;",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "totalBuyAmount: rows.reduce((s, r) => s + (Number(r?.BILLBOARD_BUY_AMT) || 0), 0),",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "totalNetAmount: rows.reduce((s, r) => s + (Number(r?.BILLBOARD_NET_AMT) || 0), 0),",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "totalSellAmount: rows.reduce((s, r) => s + (Number(r?.BILLBOARD_SELL_AMT) || 0), 0),",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "turnover = (parseFloat(parts[37]) || 0) * 10000; // 万元→元",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "turnover: parseFloat(p[6]) || 0,",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "turnover: r.turnover || 0,",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "unlockRatio: Math.round((Number(r?.FREE_RATIO) || 0) * 100 * 10000) / 10000,",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "volume = parseInt(parts[6]) || 0;",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "volume: numOrNull(r.DEAL_VOLUME) || 0,",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "volume: parseFloat(d.volume) || 0,",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "volume: parseFloat(d[5]) || 0,",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "volume: parseFloat(p[5]) || 0,",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "volume: q.volume || 0, marketCap: capR, market_cap: capR,",
+      "count": 1
+    },
+    {
+      "file": "clair-worker/worker.js",
+      "text": "volume: r.volume || 0,",
       "count": 1
     }
   ]

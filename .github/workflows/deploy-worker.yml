@@ -22,6 +22,12 @@ jobs:
 
       - run: npm install
 
+      # _worker.js 是 Cloudflare Pages 的约定入口名（pages_build_output_dir="."）。
+      # 历史上它与 worker.js 双份提交并人工同步，2026-11-17 仍需人工核对 sha256。
+      # 改为部署期生成：worker.js 是唯一真源，_worker.js 不再进 git。
+      - name: Generate _worker.js from worker.js (single source of truth)
+        run: cp worker.js _worker.js && shasum -a 256 worker.js _worker.js
+
       - name: Deploy to Cloudflare Pages
         uses: cloudflare/wrangler-action@v3
         with:

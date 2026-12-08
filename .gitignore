@@ -104,3 +104,6 @@ scripts/data/.backfill-kline-history.*
 # 生效前提已核：`git ls-files scripts/data/ | rg '/\.'` 为空 —— 该目录当前没有任何
 # 点开头文件被跟踪，本规则不会把已入库文件变成「已跟踪但被忽略」的僵尸。
 scripts/data/.*.json
+
+# Cloudflare Pages 约定入口，由 deploy-worker.yml 在部署期从 worker.js 生成
+clair-worker/_worker.js
