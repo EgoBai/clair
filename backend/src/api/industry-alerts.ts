@@ -9,31 +9,11 @@
  */
 
 import { Router, Request, Response } from 'express';
-import { asyncHandler } from '../utils/apiResponse';
+import { asyncHandler, sendHonest } from '../utils/apiResponse';
 import { getDb } from '../db/dbFactory';
 import conceptMappings from './industryChainConcepts';
 
 const router = Router();
-
-/**
- * 诚实数据契约发送器：顶层 dataSource 与 data 内同源。
- * dataSource:'real' 表示「真实行情库确实被扫描过」——告警为空可能是
- * 「今天真的没有触发阈值的异动」（真实结论），也可能是「库里没数据」，
- * 故用 scannedRows 区分，不把后者冒充成前者。
- */
-function sendHonest(
-  res: Response,
-  dataSource: 'real' | 'unavailable',
-  data: Record<string, unknown>
-): void {
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.status(200).json({
-    success: true,
-    dataSource,
-    data: { ...data, dataSource },
-    timestamp: new Date().toISOString(),
-  });
-}
 
 interface Alert {
   type: 'surge' | 'plunge' | 'volume_spike' | 'limit_up' | 'leader_move';

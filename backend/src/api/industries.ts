@@ -2,7 +2,7 @@
  * 行业分类API — 申万2021二级行业（134类）
  */
 import { Router, Request, Response } from 'express';
-import { asyncHandler } from '../utils/apiResponse';
+import { asyncHandler, sendHonest as sendHonestShared } from '../utils/apiResponse';
 import { getDb } from '../db/dbFactory';
 import {
   SW_INDUSTRY_MAP, getAllSubIndustries,
@@ -40,14 +40,8 @@ function topDataSource(meta: ResponseMeta): 'real' | 'unavailable' {
  */
 function sendHonest(res: Response, data: Record<string, unknown>): void {
   const meta = (data.meta as ResponseMeta | undefined) ?? STATIC_META;
-  const dataSource = topDataSource(meta);
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.status(200).json({
-    success: true,
-    dataSource,
-    data: { ...data, dataSource },
-    timestamp: new Date().toISOString(),
-  });
+  // 响应信封收敛到共享真源；dataSource 仍由 meta 推导，行为不变
+  sendHonestShared(res, topDataSource(meta), data);
 }
 
 /**

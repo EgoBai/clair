@@ -12,7 +12,7 @@
  */
 
 import { Router, Request, Response } from 'express';
-import { asyncHandler } from '../utils/apiResponse';
+import { asyncHandler, sendHonest, type HonestDataSource } from '../utils/apiResponse';
 import { getDb } from '../db/dbFactory';
 import { resolveMarketQueryDate, localDayKey } from '../utils/tradingCalendar';
 import aiService from '../services/aiService';
@@ -24,33 +24,10 @@ const router = Router();
 router.use(aiTiming);
 
 /**
- * 诚实数据契约发送器（本文件统一出口，风格对齐 api/market.ts sendHonest）
- *
- * 【#107-C8】旧实现成功路径走 sendSuccess(res, { data: {...} })，实际响应变成
- * { success, data: { data: {...} } } —— data 双层嵌套；而 catch 降级路径与文件头
- * 注释的契约都是单层。同一端点成功/降级两套形状，所有消费方只能写 data.data，
- * 一旦改动任一分支就必然漏另一边。
- *
- * 现统一为：业务载荷**直接**放 data 下（单层），dataSource 顶层与 data 内由同一入参
- * 派生（结构上不可能出现「顶层 real / 行级 unavailable」）。
+ * 诚实数据契约：业务载荷直接放 data 下（单层），dataSource 顶层与 data 内同源。
+ * 本地别名保留，直接指向共享真源词表，避免改动既有调用点（如 dataSource 标注）。
  */
-type DataSource = 'real' | 'partial' | 'unavailable';
-
-function sendHonest(
-  res: Response,
-  // real = 无缺失；partial = 部分字段缺失（如广度缺失但板块可用）；unavailable = 全无
-  dataSource: DataSource,
-  data: Record<string, unknown>,
-): void {
-  const honestFields = { dataSource };
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.status(200).json({
-    success: true,
-    ...honestFields,
-    data: { ...data, ...honestFields },
-    timestamp: new Date().toISOString(),
-  });
-}
+type DataSource = HonestDataSource;
 
 /**
  * 可空数值：来源缺失（null / undefined / ''）一律 → null（=查不到），

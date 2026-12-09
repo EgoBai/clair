@@ -59,6 +59,95 @@ export function sendCreated<T>(res: Response, data: T): void {
   sendSuccess(res, data, 201);
 }
 
+// ==================== 诚实响应（单一真源） ====================
+
+/**
+ * dataSource 的唯一合法词表。
+ *
+ * 2026-12-09 收敛前，30 个 api 文件各自定义 sendHonest，至少 5 种词表
+ * （'real'|'unavailable' / 加 'partial' / 加 'stale' / 无界 string / 从 meta 推导）。
+ * 「诚实」这个最核心的红线，其实现本身没有单一真源。
+ *
+ * - real：数据来自真实源，无缺失
+ * - partial：部分字段缺失（如广度不可用但板块可用）
+ * - stale：上游暂时不可达，返回有明确 asOf 的旧快照（见 sectors.ts 概念板块回退）
+ * - demo：确定性演示数据（ai-chat.ts 的股票兜底），前端必须显示「演示」角标，
+ *         不得冒充真实——这是诚实红线允许的三种非真实态之一
+ * - unavailable：全无数据，不得用 0 / 空数组顶替
+ *
+ * 注意：收敛时保留 'stale' 与 'demo' 而非强行归一——
+ * sectors.ts 用 stale 表达「数据是真的但过期」，与 partial「字段缺失」是不同语义；
+ * ai-chat.ts 用 demo 表达「明确标注的演示数据」，归一到 unavailable 会改变响应语义。
+ */
+export type HonestDataSource = 'real' | 'partial' | 'stale' | 'demo' | 'unavailable';
+
+/**
+ * 诚实响应发送器 —— 全项目唯一实现。
+ *
+ * 不变式（D50/D65/D68 沉淀）：
+ * 1. 顶层与 data 内的 dataSource **双写同值**，结构上不可能漂移；
+ * 2. HTTP 恒 200（业务性降级不是协议错误），用 success + dataSource 表达；
+ * 3. unavailableReason 只在给出时出现在两处，避免「顶层有原因/data 内没有」的口径分裂。
+ *
+ * 各 api 文件本地的 sendHonest 应改为从此处 re-export，
+ * 这样 226 处调用点无需改动，但实现收敛为一份。
+ */
+export function sendHonest(
+  res: Response,
+  dataSource: HonestDataSource,
+  data: Record<string, unknown>,
+  unavailableReason?: string,
+  statusCode = 200,
+): void {
+  sendHonestEnvelope(res, {
+    dataSource,
+    unavailableReason,
+    data,
+    statusCode,
+  });
+}
+
+/**
+ * 底层信封发送器 —— 供特殊签名端点（alerts / notifications / user / social /
+ * industries / divergence）的本地包装委托使用。
+ *
+ * 这些端点因历史契约保留了不同签名（statusCode / extra / 数组载荷 / 从 meta 推导），
+ * 无法直接换成 sendHonest，但**响应信封必须一致**。委托本函数即可保证：
+ * 顶层与行级 dataSource 双写同值、timestamp 统一、unavailableReason 不漂移。
+ */
+export function sendHonestEnvelope(
+  res: Response,
+  opts: {
+    dataSource: HonestDataSource;
+    data: unknown;
+    unavailableReason?: string;
+    statusCode?: number;
+    extra?: Record<string, unknown>;
+    /** 数组载荷保持数组形状（social/notifications 的前端契约要求） */
+    preserveArrayShape?: boolean;
+  },
+): void {
+  const { dataSource, data, unavailableReason, statusCode = 200, extra } = opts;
+  const honestFields = {
+    dataSource,
+    ...(unavailableReason ? { unavailableReason } : {}),
+  };
+  const payload =
+    opts.preserveArrayShape && Array.isArray(data)
+      ? data
+      : data && typeof data === 'object' && !Array.isArray(data)
+        ? { ...(data as Record<string, unknown>), ...honestFields }
+        : data;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.status(statusCode).json({
+    success: true,
+    ...honestFields,
+    data: payload,
+    timestamp: new Date().toISOString(),
+    ...(extra ?? {}),
+  });
+}
+
 /**
  * 分页成功响应。
  *

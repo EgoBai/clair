@@ -5,7 +5,7 @@
 
 import { Router, Request, Response } from 'express';
 import { db } from '../db/dbFactory';
-import { asyncHandler } from '../utils/apiResponse';
+import { asyncHandler, sendHonest } from '../utils/apiResponse';
 import { resolveMarketQueryDate } from '../utils/tradingCalendar';
 import { chatStream, type AIMessage } from '../services/aiService';
 
@@ -262,23 +262,6 @@ ${industrySummary}
 }));
 
 // ==================== 获取市场洞察 ====================
-
-/**
- * 诚实数据契约发送器（本文件统一出口）：顶层 dataSource 与 data 内同源。
- */
-function sendHonest(
-  res: Response,
-  dataSource: 'real' | 'unavailable',
-  data: Record<string, unknown>
-): void {
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.status(200).json({
-    success: true,
-    dataSource,
-    data: { ...data, dataSource },
-    timestamp: new Date().toISOString(),
-  });
-}
 
 router.get('/ai/market-insights', asyncHandler(async (_req: Request, res: Response) => {
   try {

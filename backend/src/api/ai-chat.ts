@@ -5,7 +5,7 @@
  */
 
 import { Router, Request, Response } from 'express';
-import { asyncHandler } from '../utils/apiResponse';
+import { asyncHandler, sendHonest } from '../utils/apiResponse';
 import aiService from '../services/aiService';
 import { logger } from '../services/logger';
 import { getDb } from '../db/dbFactory';
@@ -25,16 +25,14 @@ router.use(aiTiming);
  * 本文件多数端点用 res.json 直写 { code, data } 形态，顶层无 dataSource；
  * 这里由**同一个入参**同时写出顶层与 data 内两处，结构上杜绝
  * IP-20 那类「顶层 real / 行级 unavailable」的矛盾。
+ *
+ * 【收敛例外 · 2026-12-09】暂未改为从 utils/apiResponse re-export：
+ * 本文件 resolveStockData 的词表是 'real' | 'partial' | 'demo'，其中 'demo'
+ * （确定性演示数据）不在共享 HonestDataSource（'real'|'partial'|'unavailable'）内；
+ * 直接换用共享实现会让两处 sendHonest(res, dataSource, ...) 处 tsc 报错，
+ * 且把 'demo' 改写为 'unavailable' 会改变响应语义。本实现响应结构与共享实现
+ * 逐字一致，差异仅在入参词表更宽；待契约层决定是否给 HonestDataSource 增补 'demo'。
  */
-function sendHonest(res: Response, dataSource: string, data: Record<string, unknown>): void {
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.status(200).json({
-    success: true,
-    dataSource,
-    data: { ...data, dataSource },
-    timestamp: new Date().toISOString(),
-  });
-}
 
 /**
  * 业务性降级发送器：上游数据源 / LLM 不可用（**不是崩溃**）

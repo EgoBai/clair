@@ -6,7 +6,7 @@
 import { Router, Request, Response } from 'express';
 import { queryCache } from '../utils/queryCache';
 import { validateParams, schemas } from '../middleware/validation';
-import { asyncHandler } from '../utils/apiResponse';
+import { asyncHandler, sendHonest } from '../utils/apiResponse';
 
 import { aiTiming } from '../middleware/aiTiming';
 import { buildRealDiagnosis } from '../services/aiDiagnosisEngine';
@@ -15,22 +15,6 @@ const router = Router();
 
 // F12/A-07: AI 接口耗时日志（端点/状态/耗时/首字节）
 router.use(aiTiming);
-
-/**
- * 诚实数据契约发送器（本文件统一出口）
- *
- * 顶层 dataSource 与 data 内 dataSource 由**同一个入参**派生，
- * 结构上杜绝 IP-20 那类「顶层 real / 行级 unavailable」的矛盾。
- */
-function sendHonest(res: Response, dataSource: 'real' | 'unavailable', data: Record<string, unknown>): void {
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.status(200).json({
-    success: true,
-    dataSource,
-    data: { ...data, dataSource },
-    timestamp: new Date().toISOString(),
-  });
-}
 
 // 模拟 AI 选股推荐数据
 function generateRecommendations(strategy?: string) {

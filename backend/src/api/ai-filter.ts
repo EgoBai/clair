@@ -4,7 +4,7 @@
  */
 
 import { Request, Response, Router } from 'express';
-import { asyncHandler } from '../utils/apiResponse';
+import { asyncHandler, sendHonest } from '../utils/apiResponse';
 import { getDb } from '../db/dbFactory';
 import aiService from '../services/aiService';
 
@@ -14,26 +14,6 @@ const router = Router();
 
 // F12/A-07: AI 接口耗时日志（端点/状态/耗时/首字节）
 router.use(aiTiming);
-
-/**
- * 诚实数据契约发送器：顶层 dataSource 与 data 内同源。
- * results 为空有两种截然不同的含义，必须区分，不可一律当成「筛选结果为空」：
- *   - 真实行情库有数据、只是无标的命中条件 → real（这是真实结论）
- *   - 真实行情库本身无行情 → unavailable（零值顶替即造假）
- */
-function sendHonest(
-  res: Response,
-  dataSource: 'real' | 'unavailable',
-  data: Record<string, unknown>
-): void {
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.status(200).json({
-    success: true,
-    dataSource,
-    data: { ...data, dataSource },
-    timestamp: new Date().toISOString(),
-  });
-}
 
 /**
  * 业务性降级发送器：LLM 不可用 / 数据库查询失败（**不是本服务崩溃**）

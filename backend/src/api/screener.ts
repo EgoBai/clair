@@ -10,6 +10,7 @@ import { FabricatedDataRefusedError } from '../db/FabricatedDataRefusedError';
 import { queryCache } from '../utils/queryCache';
 import { validateBody, schemas } from '../middleware/validation';
 
+import { sendHonest } from '../utils/apiResponse';
 /**
  * 诚实数据契约发送器（本文件统一出口）：顶层 dataSource 与 data 内同源。
  *
@@ -18,19 +19,6 @@ import { validateBody, schemas } from '../middleware/validation';
  * 说明性质，避免前端把配置目录当成「真实选股产出」。
  * 与 backtest-routes.ts 的 /backtest/presets 同口径。
  */
-function sendHonest(
-  res: Response,
-  dataSource: 'real' | 'unavailable',
-  data: Record<string, unknown>
-): void {
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.status(200).json({
-    success: true,
-    dataSource,
-    data: { ...data, dataSource },
-    timestamp: new Date().toISOString(),
-  });
-}
 
 const router = Router();
 

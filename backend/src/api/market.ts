@@ -3,7 +3,7 @@
  * - 真实指数（上证/深证/创业）+ 涨跌分布，源自 services/realMarketData（腾讯财经 + 东方财富，免 key）
  * - 遵守「诚实数据」红线：指数源不可用直接返回 dataSource:'unavailable'，绝不回填演示/硬编码
  */
-import { Router, Response } from 'express';
+import { Router } from 'express';
 import { getRealMarketData } from '../services/realMarketData';
 import {
   getKline,
@@ -17,47 +17,9 @@ import {
   IndexDataUnavailableError,
 } from '../services/indexDataService';
 import { queryCache } from '../utils/queryCache';
-import { asyncHandler } from '../utils/apiResponse';
+import { asyncHandler, sendHonest } from '../utils/apiResponse';
 
 const router = Router();
-
-/**
- * 诚实数据契约发送器（本文件统一出口）
- *
- * 为什么不用 sendSuccess：本项目「诚实数据红线」要求 **响应顶层** 有 dataSource，
- * 而 sendSuccess 只输出 { success, data, timestamp }，dataSource 会被埋在 data 里，
- * 前端无法与 { code, data } 形态的端点统一判定。
- *
- * 为什么顶层与 data 内**由同一个入参**写出：IP-20 曾踩过「两级 dataSource 互相矛盾」的坑
- * （顶层 real / 行级 unavailable）。这里让两处都从唯一的 dataSource 变量派生，
- * 结构上就不可能漂移。
- *
- * 【三态语义（#107-C7）】取值沿用项目既有枚举，不自创：
- *   - 'real'        本端点供的数全部是真实值
- *   - 'partial'     真拿到一部分，另一部分缺失（如：三大指数真实、涨跌分布 null）
- *   - 'unavailable' 一条真实数据都没拿到
- * 'partial' 必须配 unavailableReason 说明**缺的是哪一段**，否则下游只知道「部分缺」却无法处置。
- * 字段名沿用 hkConnect.ts / margin.ts 既有约定 unavailableReason（不新造 availableReason）。
- */
-function sendHonest(
-  res: Response,
-  dataSource: 'real' | 'partial' | 'unavailable',
-  data: Record<string, unknown>,
-  unavailableReason?: string,
-): void {
-  // 顶层与 data 内同源同值：结构上不可能出现「顶层 partial / 行级 real」这类漂移
-  const honestFields = {
-    dataSource,
-    ...(unavailableReason ? { unavailableReason } : {}),
-  };
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.status(200).json({
-    success: true,
-    ...honestFields,
-    data: { ...data, ...honestFields },
-    timestamp: new Date().toISOString(),
-  });
-}
 
 router.get(
   '/realtime',

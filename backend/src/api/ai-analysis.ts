@@ -24,7 +24,7 @@
 import { Router, Request, Response } from 'express';
 import Joi from 'joi';
 import { validateQuery } from '../middleware/validation';
-import { asyncHandler, sendNotFound } from '../utils/apiResponse';
+import { asyncHandler, sendNotFound, sendHonest } from '../utils/apiResponse';
 import {
   analyzeStock,
   generateRecommendations,
@@ -510,24 +510,6 @@ async function fetchUniverseStocks(size: number): Promise<AssembledBatch> {
 function unavailable(e: unknown) {
   const message = e instanceof Error ? e.message : 'unknown';
   return { dataSource: 'unavailable' as const, message, data: null };
-}
-
-/**
- * 诚实数据契约发送器（本文件统一出口）
- *
- * 本文件原已用 sendSuccess 在 data 内输出 dataSource，但**顶层缺失**，
- * 前端无法与 { code, data } 形态的端点统一判定。
- * 这里由**同一个 dataSource 入参**同时写出顶层与 data 内两处，
- * 结构上杜绝 IP-20 那类「顶层 real / 行级 unavailable」的矛盾。
- */
-function sendHonest(res: Response, dataSource: 'real' | 'unavailable', data: Record<string, unknown>): void {
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.status(200).json({
-    success: true,
-    dataSource,
-    data: { ...data, dataSource },
-    timestamp: new Date().toISOString(),
-  });
 }
 
 // ==================== RAG 二期：本地知识库语料缓存 ====================

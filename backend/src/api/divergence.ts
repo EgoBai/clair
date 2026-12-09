@@ -11,6 +11,7 @@ import {
 } from '../services/momentumDivergenceEngine';
 import { asyncHandler, sendValidationError } from '../utils/apiResponse';
 
+import { sendHonest as sendHonestShared } from '../utils/apiResponse';
 const router = Router();
 
 /**
@@ -23,17 +24,10 @@ const router = Router();
  * 可能把「未经核验的输入」当成「后端真实行情」；标成 'unavailable'
  * 最多多一个提示角标。故选后者，并把输入来源在 message 里写明。
  */
-function sendHonest(
-  res: Response,
-  data: Record<string, unknown>
-): void {
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.status(200).json({
-    success: true,
-    dataSource: 'unavailable',
-    data: { ...data, dataSource: 'unavailable' },
-    timestamp: new Date().toISOString(),
-  });
+// 本地包装：本端点硬编码 unavailable（客户端序列后端无法核验），
+// 响应信封委托共享真源，避免双写逻辑漂移。
+function sendHonest(res: Response, data: Record<string, unknown>): void {
+  sendHonestShared(res, 'unavailable', data);
 }
 
 /**

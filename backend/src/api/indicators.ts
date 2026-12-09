@@ -8,7 +8,7 @@ import { db } from '../db/dbFactory';
 import { calculateAllIndicators, OHLCV } from '../indicators/technical';
 import { validateQuery, validateParams, schemas } from '../middleware/validation';
 import { AppError } from '../middleware/errorHandler';
-import { asyncHandler, sendSuccess, sendNotFound, sendInternalError } from '../utils/apiResponse';
+import { asyncHandler, sendSuccess, sendNotFound, sendInternalError, sendHonest } from '../utils/apiResponse';
 
 // 诚实红线契约（datapath R0'-3 / 契约偏差修正）：
 // 在「生产环境 + 内存库降级态」下，db 层读行情的方法（如 getDailyQuotes）会抛
@@ -26,26 +26,6 @@ const FORWARD_APP_ERROR = (error: unknown, next: NextFunction): boolean => {
 };
 
 const router = Router();
-
-/**
- * 诚实数据契约发送器（本文件统一出口）：顶层 dataSource 与 data 内同源。
- *
- * 本文件的取数链是 db.getDailyQuotes → calculateAllIndicators，
- * 指标**完全由真实行情推导**，无任何随机/兜底成分，故成功路径一律 real。
- */
-function sendHonest(
-  res: Response,
-  dataSource: 'real' | 'unavailable',
-  data: Record<string, unknown>
-): void {
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.status(200).json({
-    success: true,
-    dataSource,
-    data: { ...data, dataSource },
-    timestamp: new Date().toISOString(),
-  });
-}
 
 /**
  * 获取股票技术指标

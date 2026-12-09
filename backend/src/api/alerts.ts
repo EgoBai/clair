@@ -13,6 +13,7 @@ import type { DailyQuote } from '../models/Stock';
 import { wsPushEngine } from '../services/notification/wsPushEngine';
 import { notificationRouter } from '../services/notification/priorityRouter';
 
+import { sendHonestEnvelope } from '../utils/apiResponse';
 const router = Router();
 
 // ==================== 类型定义 ====================
@@ -81,20 +82,21 @@ const pushedAlerts: Set<number> = new Set();
  * 「生产环境应使用数据库」）。返回的内容确实是用户真实创建的（不是造数），
  * 但**不具持久性**：服务重启即丢失。故成功路径标 'real'，同时用 `storageNote`
  * 写明存储性质，避免调用方把它当成已落库的持久数据。
+ *
+ * 【收敛例外 · 2026-12-09】暂未改为从 utils/apiResponse re-export：
+ * 本地实现多一个 statusCode 形参，POST /api/alerts 以 201 表创建成功
+ * （见下方 sendHonest(..., 201) 调用点）；共享 sendHonest 恒 200，
+ * 替换会改变该端点的运行时状态码。响应体结构其余部分与共享实现逐字一致。
  */
+// 本地包装：保留 statusCode 形参（POST /api/alerts 传 201），
+// 响应信封委托共享底层，避免 dataSource/timestamp 双写逻辑漂移。
 function sendHonest(
   res: Response,
   dataSource: 'real' | 'unavailable',
   data: Record<string, unknown>,
   statusCode = 200,
 ): void {
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.status(statusCode).json({
-    success: true,
-    dataSource,
-    data: { ...data, dataSource },
-    timestamp: new Date().toISOString(),
-  });
+  sendHonestEnvelope(res, { dataSource, data, statusCode });
 }
 
 /** 成功响应统一附带的存储性质说明（内存态、未落库） */

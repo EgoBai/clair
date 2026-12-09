@@ -7,6 +7,7 @@ import { notificationService } from '../services/notification/service';
 import { NotificationType, NotificationChannel, NotificationPriority } from '../services/notification/types';
 import { templateManager } from '../services/notification/templates';
 
+import { sendHonestEnvelope } from '../utils/apiResponse';
 const router = Router();
 
 /**
@@ -15,6 +16,8 @@ const router = Router();
  * 关键：**保持 `data` 的原有形状**（对象仍是对象、数组仍是数组），
  * 只在顶层补 dataSource、在对象型载荷内部补同名行级字段 —— 不破坏既有前端契约。
  */
+// 本地包装：保留 statusCode / extra / 非对象载荷透传的历史签名，
+// 响应信封委托共享底层，避免 dataSource/timestamp 双写逻辑漂移。
 function sendHonest(
   res: Response,
   dataSource: 'real' | 'unavailable',
@@ -22,18 +25,7 @@ function sendHonest(
   statusCode = 200,
   extra?: Record<string, unknown>,
 ): void {
-  const payload =
-    data && typeof data === 'object' && !Array.isArray(data)
-      ? { ...(data as Record<string, unknown>), dataSource }
-      : data;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.status(statusCode).json({
-    success: true,
-    dataSource,
-    data: payload,
-    timestamp: new Date().toISOString(),
-    ...(extra ?? {}),
-  });
+  sendHonestEnvelope(res, { dataSource, data, statusCode, extra, preserveArrayShape: true });
 }
 
 /**
