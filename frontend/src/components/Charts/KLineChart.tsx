@@ -168,8 +168,8 @@ const KLineChart = React.memo<KLineChartProps>(({
             coord: [i, data[i].low],
             symbol: 'triangle',
             symbolSize: 12,
-            itemStyle: { color: '#ef4444' },
-            label: { show: true, formatter: '金叉', position: 'bottom', fontSize: 9, color: '#ef4444' },
+            itemStyle: { color: CHART_COLORS.up },
+            label: { show: true, formatter: '金叉', position: 'bottom', fontSize: 9, color: CHART_COLORS.up },
           });
         }
         // 死叉: MA5 从上穿过 MA10
@@ -178,8 +178,8 @@ const KLineChart = React.memo<KLineChartProps>(({
             coord: [i, data[i].high],
             symbol: 'pin',
             symbolSize: 12,
-            itemStyle: { color: '#22c55e' },
-            label: { show: true, formatter: '死叉', position: 'top', fontSize: 9, color: '#22c55e' },
+            itemStyle: { color: CHART_COLORS.down },
+            label: { show: true, formatter: '死叉', position: 'top', fontSize: 9, color: CHART_COLORS.down },
           });
         }
       }

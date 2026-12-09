@@ -240,7 +240,7 @@ body {
   animation: pulse 2s infinite;
 }
 
-.ws-status-dot.connected { background: #22c55e; }
+.ws-status-dot.connected { background: var(--color-down); }
 .ws-status-dot.disconnected { background: #94a3b8; animation: none; }
 .ws-status-dot.stale { background: #f59e0b; }
 

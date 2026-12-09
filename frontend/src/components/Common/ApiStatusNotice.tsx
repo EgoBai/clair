@@ -60,7 +60,7 @@ const KIND_META: Record<Exclude<ApiStatusKind, 'ok'>, { type: 'info' | 'warning'
   // 接口在、数据确实没有 → 用 warning 偏中性
   unavailable: { type: 'warning', color: '#94a3b8' },
   // 真失败 → error，且必须给重试
-  failed: { type: 'error', color: '#ef4444' },
+  failed: { type: 'error', color: 'var(--color-error)' },
 };
 
 /**

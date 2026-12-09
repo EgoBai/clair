@@ -621,7 +621,7 @@ const KnowledgeBase: React.FC = () => {
             {/* 标题 */}
             <div>
               <div style={{ color: TEXT_SEC, fontSize: 13, marginBottom: 6, fontWeight: 500 }}>
-                标题 <span style={{ color: '#ef4444' }}>*</span>
+                标题 <span style={{ color: 'var(--color-error)' }}>*</span>
               </div>
               <Input
                 placeholder="例如：半导体产业链投资逻辑梳理"

@@ -218,10 +218,10 @@ const JourneyPage: React.FC = () => {
                             {done && <Tag color="green" style={{ fontSize: 11, borderRadius: 4, margin: 0 }}>已完成</Tag>}
                           </span>
                         </div>
-                        <Progress percent={pct} showInfo={false} strokeColor={done ? '#22c55e' : ACCENT} trailColor="rgba(148,163,184,0.2)" />
+                        <Progress percent={pct} showInfo={false} strokeColor={done ? 'var(--color-down)' : ACCENT} trailColor="rgba(148,163,184,0.2)" />
                         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
                           {steps.map((st) => (
-                            <Tag key={st.key} style={{ fontSize: 11, borderRadius: 4, color: st.cur >= st.target ? '#22c55e' : TEXT_SEC, borderColor: st.cur >= st.target ? '#22c55e' : BORDER, margin: 0 }}>
+                            <Tag key={st.key} style={{ fontSize: 11, borderRadius: 4, color: st.cur >= st.target ? 'var(--color-down)' : TEXT_SEC, borderColor: st.cur >= st.target ? 'var(--color-down)' : BORDER, margin: 0 }}>
                               {COUNTER_LABEL[st.key] ?? st.key}: {st.cur}/{st.target}
                             </Tag>
                           ))}

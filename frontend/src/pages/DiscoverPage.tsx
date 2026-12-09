@@ -29,6 +29,7 @@ import MarketSentiment from '../components/Market/MarketSentiment';
 import MarketBreadthSection from '../components/Market/MarketBreadthSection';
 const EChartsWrapper = React.lazy(() => import('../components/Charts/EChartsWrapper'));
 import { THEME } from '../styles/theme-constants';
+import { CHART_COLORS } from '../styles/chart-theme';
 const BG = THEME.bg;
 const CARD_BG = THEME.cardBg;
 const BORDER = THEME.border;
@@ -125,7 +126,7 @@ export const GAUGE_UNAVAILABLE_COLOR = '#94a3b8'; // 中性灰：三档档位色
 
 /** 真实值档位色：与后端 computeTemperature 的 label 阈值保持一致（>=60 偏暖/强势，>=45 中性，<45 偏冷/弱势） */
 export function temperatureGaugeColor(score: number): string {
-  return score >= 60 ? '#22c55e' : score >= 45 ? ACCENT : '#ef4444';
+  return score >= 60 ? CHART_COLORS.down : score >= 45 ? ACCENT : CHART_COLORS.up;
 }
 
 /**
@@ -325,7 +326,7 @@ const getCrowdingScore = (md?: MultidimData): number | null => {
 };
 
 // 色阶（0-20）：positive 维度高分=蓝(景气)，negative 维度高分=红(风险)，与"红涨绿跌"解耦为独立风险语义
-const HEAT_COLORS = ['#ef4444', '#f59e0b', '#22c55e', '#3b82f6'];
+const HEAT_COLORS = [CHART_COLORS.up, '#f59e0b', CHART_COLORS.down, '#3b82f6'];
 const getDimColor = (score: number, polarity: DimPolarity = 'positive'): string => {
   const t = score <= 5 ? 0 : score <= 10 ? 1 : score <= 15 ? 2 : 3;
   const scale = polarity === 'negative' ? [...HEAT_COLORS].reverse() : HEAT_COLORS;
@@ -833,7 +834,7 @@ const DiscoverPage: React.FC = () => {
           </div>
           <div style={{ fontSize: 11, color: TEXT_SEC, marginTop: 2 }}>
             <span style={{ color: 'var(--color-down)' }}>景气/机会类</span>：红(低)→蓝(高) ·
-            <span style={{ color: '#ef4444' }}> 风险类(拥挤/散户/波动等)</span>：蓝(低)→红(高=风险)
+            <span style={{ color: CHART_COLORS.up }}> 风险类(拥挤/散户/波动等)</span>：蓝(低)→红(高=风险)
           </div>
         </div>
         <div style={{ background: CARD_BG, borderRadius: 10, border: `1px solid ${BORDER}`, overflow: 'hidden', padding: '8px 0' }}>

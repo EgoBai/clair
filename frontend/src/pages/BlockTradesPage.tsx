@@ -106,8 +106,8 @@ const BORDER = '#2a3547';
 const TEXT = '#e2e8f0';
 const TEXT_SEC = '#94a3b8';
 /** 涨红跌绿（A 股口径） */
-const COLOR_UP = '#ef4444';
-const COLOR_DOWN = '#22c55e';
+const COLOR_UP = 'var(--color-up)';
+const COLOR_DOWN = 'var(--color-down)';
 const WARN = '#f59e0b';
 
 const PAGE_SIZE = 20;
