@@ -7,9 +7,7 @@ import { Router, Response } from 'express';
 import { db } from '../db/dbFactory';
 import { StockSearchParams } from '../models/Stock';
 import { validateQuery, validateBody, validateParams, schemas } from '../middleware/validation';
-import {
-  asyncHandler, sendPaginated, sendNotFound,
-} from '../utils/apiResponse';
+import { asyncHandler, sendPaginated, sendNotFound, sendHonest } from '../utils/apiResponse';
 import { queryCache } from '../utils/queryCache';
 import { normalizeSymbol } from '../utils/symbolUtils';
 import { dataSyncService } from '../data-sync/DataSyncService';
@@ -56,19 +54,6 @@ const router = Router();
  * 结构上杜绝 IP-20 那类「两级互相矛盾」。不用 sendSuccess 是因为它只输出
  * { success, data, timestamp }，dataSource 会被埋在 data 里，前端无法统一判定。
  */
-function sendHonest(
-  res: Response,
-  dataSource: 'real' | 'unavailable',
-  data: Record<string, unknown>,
-): void {
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.status(200).json({
-    success: true,
-    dataSource,
-    data: { ...data, dataSource },
-    timestamp: new Date().toISOString(),
-  });
-}
 
 // ==================== /api/stocks 的 items[] 契约 ====================
 /**
@@ -721,7 +706,6 @@ router.post('/tech/batch', asyncHandler(async (req, res) => {
 
   sendHonest(res, 'real', { data: results });
 }));
-
 
 // ==================== 数据新鲜度 ====================
 

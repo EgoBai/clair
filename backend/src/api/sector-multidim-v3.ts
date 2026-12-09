@@ -29,7 +29,7 @@
  */
 
 import { Router, Request, Response } from 'express';
-import { asyncHandler } from '../utils/apiResponse';
+import { asyncHandler, sendHonest } from '../utils/apiResponse';
 import { getDb } from '../db/dbFactory';
 
 const router = Router();
@@ -799,25 +799,6 @@ async function computeSectorV3(
 }
 
 // ============= 路由 =============
-
-/**
- * 诚实数据契约发送器：顶层 dataSource 与 data 内同源。
- * 单板块查询返回 null（无成分股或无行情）时，各维度评分全为 0，
- * 照常返回即等于「零值顶替空态」，必须显式置 unavailable。
- */
-function sendHonest(
-  res: Response,
-  dataSource: 'real' | 'unavailable',
-  data: Record<string, unknown>
-): void {
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.status(200).json({
-    success: true,
-    dataSource,
-    data: { ...data, dataSource },
-    timestamp: new Date().toISOString(),
-  });
-}
 
 // GET /api/sectors/:code/multidim-v3 - 单板块查询
 router.get('/sectors/:code/multidim-v3', asyncHandler(async (req: Request, res: Response) => {

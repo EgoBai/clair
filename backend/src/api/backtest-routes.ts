@@ -5,7 +5,7 @@
 import { Request, Response, Router } from 'express';
 import { db } from '../db/dbFactory';
 import { validateBody, schemas } from '../middleware/validation';
-import { asyncHandler } from '../utils/apiResponse';
+import { asyncHandler, sendHonest } from '../utils/apiResponse';
 import { normalizeSymbol } from '../utils/symbolUtils';
 import { runBacktest, STRATEGY_PRESETS, type StrategyType } from '../utils/backtestEngine';
 import type { KLineData } from '@shared/types';
@@ -74,25 +74,6 @@ export function toDateStr(value: unknown): string | null {
 
 const dayDiff = (start: string, end: string) =>
   Math.round((Date.parse(end) - Date.parse(start)) / 86400000);
-
-/**
- * 诚实数据契约发送器：顶层 dataSource 与 data 内同源。
- * backtest/presets 返回的是**静态策略参数目录**（无任何行情数据），
- * 故置 unavailable 并说明，避免前端把「内置策略清单」当成「真实回测结果」。
- */
-function sendHonest(
-  res: Response,
-  dataSource: 'real' | 'unavailable',
-  data: Record<string, unknown>
-): void {
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.status(200).json({
-    success: true,
-    dataSource,
-    data: { ...data, dataSource },
-    timestamp: new Date().toISOString(),
-  });
-}
 
 // ==================== 运行回测 ====================
 

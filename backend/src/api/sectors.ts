@@ -10,7 +10,7 @@
 import { Router, Response } from 'express';
 import { db } from '../db/dbFactory';
 import { validateQuery, schemas } from '../middleware/validation';
-import { asyncHandler } from '../utils/apiResponse';
+import { asyncHandler, sendHonest } from '../utils/apiResponse';
 import {
   fetchConceptBoardsWithMeta,
   scoreConceptBoards,
@@ -50,15 +50,6 @@ function dbMeta(rowCount: number, emptyReason: string): { meta: ResponseMeta; da
  * 前端可从顶层直接判定，不必先钻进 data 里找 meta。
  * meta.source 的三态映射：live→real、stale→stale、unavailable→unavailable。
  */
-function sendHonest(res: Response, dataSource: 'real' | 'unavailable' | 'stale', data: Record<string, unknown>): void {
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.status(200).json({
-    success: true,
-    dataSource,
-    data: { ...data, dataSource },
-    timestamp: new Date().toISOString(),
-  });
-}
 
 /** 概念板块 meta（含上游 stale 回退）→ 顶层 dataSource */
 function conceptDataSource(meta: ResponseMeta): 'real' | 'unavailable' | 'stale' {

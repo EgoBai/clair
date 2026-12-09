@@ -6,31 +6,9 @@
 import { Router, Request, Response } from 'express';
 import type { Knex } from 'knex';
 import { db } from '../db/dbFactory';
-import { asyncHandler, sendValidationError } from '../utils/apiResponse';
+import { asyncHandler, sendHonest, sendValidationError } from '../utils/apiResponse';
 
 const router = Router();
-
-/**
- * 诚实数据契约发送器（本文件统一出口）：顶层 dataSource 与 data 内同源。
- *
- * 本文件数据来自 strategy_templates 表。注意：该表在部分部署环境不存在
- * （实测 GET /strategy-templates/stats/categories 返回 500
- *  `relation "strategy_templates" does not exist`），故查询失败时
- * **绝不能**用空数组冒充「当前没有任何模板」。
- */
-function sendHonest(
-  res: Response,
-  dataSource: 'real' | 'unavailable',
-  data: Record<string, unknown>
-): void {
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.status(200).json({
-    success: true,
-    dataSource,
-    data: { ...data, dataSource },
-    timestamp: new Date().toISOString(),
-  });
-}
 
 // ==================== 类型定义 ====================
 

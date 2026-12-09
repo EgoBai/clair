@@ -4,32 +4,12 @@
  */
 
 import { Router, Request, Response } from 'express';
-import { asyncHandler } from '../utils/apiResponse';
+import { asyncHandler, sendHonest } from '../utils/apiResponse';
 import { dataSyncService } from '../data-sync/DataSyncService';
 import { db, isMemoryMode, getDb } from '../db/dbFactory';
 import { InMemoryDatabase } from '../db/InMemoryDatabase';
 
 const router = Router();
-
-/**
- * 诚实数据契约发送器（本文件统一出口）：顶层 dataSource 与 data 内同源。
- *
- * 本文件是**运维/回补端点**，数据来自本地真实行情库（stocks / daily_quotes）。
- * 回补结果如实反映：success/failed 均为真实执行结果，无任何编造成分。
- */
-function sendHonest(
-  res: Response,
-  dataSource: 'real' | 'unavailable',
-  data: Record<string, unknown>
-): void {
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.status(200).json({
-    success: true,
-    dataSource,
-    data: { ...data, dataSource },
-    timestamp: new Date().toISOString(),
-  });
-}
 
 /**
  * POST /api/history/backfill

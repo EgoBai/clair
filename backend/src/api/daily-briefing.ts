@@ -4,25 +4,11 @@
  */
 
 import { Router, Request, Response } from 'express';
-import { asyncHandler } from '../utils/apiResponse';
+import { asyncHandler, sendHonest } from '../utils/apiResponse';
 import { getDb } from '../db/dbFactory';
 import { getMarketRegime } from '../services/engineOrchestrator';
 
 const router = Router();
-
-/**
- * 诚实数据契约发送器（本文件统一出口）
- * 顶层 dataSource 与 data 内 dataSource 由**同一个入参**派生，杜绝两级矛盾（IP-20 教训）。
- */
-function sendHonest(res: Response, dataSource: 'real' | 'unavailable', data: Record<string, unknown>): void {
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.status(200).json({
-    success: true,
-    dataSource,
-    data: { ...data, dataSource },
-    timestamp: new Date().toISOString(),
-  });
-}
 
 /**
  * GET /api/ai/daily-briefing

@@ -18,7 +18,7 @@
 import { Request, Response, Router } from 'express';
 import { getDb } from '../db/dbFactory';
 import type { StockWithQuotes } from '../models/Stock';
-import { asyncHandler } from '../utils/apiResponse';
+import { asyncHandler, sendHonest } from '../utils/apiResponse';
 
 const router = Router();
 
@@ -48,15 +48,6 @@ function dbMeta(rowCount: number, emptyReason: string) {
 
 /** 诚实发送器：顶层 dataSource 与 data.dataSource 由同一入参派生，结构上不可能矛盾 */
 // real = 无缺失；partial = 有字段缺失（null）；unavailable = 无可用数据
-function sendHonest(res: Response, dataSource: 'real' | 'partial' | 'unavailable', data: Record<string, unknown>): void {
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.status(200).json({
-    success: true,
-    dataSource,
-    data: { ...data, dataSource },
-    timestamp: new Date().toISOString(),
-  });
-}
 
 function num(v: unknown): number | null {
   if (v === null || v === undefined || v === '') return null;

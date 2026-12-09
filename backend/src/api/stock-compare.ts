@@ -20,6 +20,7 @@
 import { Request, Response, Router } from 'express';
 import { validateQuery, schemas } from '../middleware/validation';
 import { getDb } from '../db/dbFactory';
+import { sendHonest } from '../utils/apiResponse';
 import {
   getFinancialIndicators,
   getBalanceSheet,
@@ -337,15 +338,6 @@ function parseSymbols(raw: unknown): string[] {
 const UNAVAILABLE_STOCKS_MSG = '该对比标的在本地真实行情库中无任何行情记录，未返回任何编造数值';
 
 /** 诚实数据契约发送器：顶层 dataSource 与 data.dataSource 由同一入参派生 */
-function sendHonest(res: Response, dataSource: 'real' | 'partial' | 'unavailable', data: Record<string, unknown>): void {
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.status(200).json({
-    success: true,
-    dataSource,
-    data: { ...data, dataSource },
-    timestamp: new Date().toISOString(),
-  });
-}
 
 /**
  * 获取股票对比数据

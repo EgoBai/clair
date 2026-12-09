@@ -10,6 +10,7 @@ import bcrypt from 'bcryptjs';
 import { signAccessToken, generateRefreshToken, consumeRefreshToken } from '../middleware/auth';
 import { validateBody, validateQuery, schemas } from '../middleware/validation';
 
+import { sendHonestEnvelope } from '../utils/apiResponse';
 const router = Router();
 
 /**
@@ -20,6 +21,8 @@ const router = Router();
  * （`/api/user/profile` → `data.data`；`/api/user/history` → `data.data.items`；
  *   登录/注册 → `data.data.token` / `data.data.user`）。
  */
+// 本地包装：保留 statusCode / extra / 非对象载荷透传的历史签名，
+// 响应信封委托共享底层，避免 dataSource/timestamp 双写逻辑漂移。
 function sendHonest(
   res: Response,
   dataSource: 'real' | 'unavailable',
@@ -27,18 +30,7 @@ function sendHonest(
   statusCode = 200,
   extra?: Record<string, unknown>,
 ): void {
-  const payload =
-    data && typeof data === 'object' && !Array.isArray(data)
-      ? { ...(data as Record<string, unknown>), dataSource }
-      : data;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.status(statusCode).json({
-    success: true,
-    dataSource,
-    data: payload,
-    timestamp: new Date().toISOString(),
-    ...(extra ?? {}),
-  });
+  sendHonestEnvelope(res, { dataSource, data, statusCode, extra, preserveArrayShape: true });
 }
 
 /**

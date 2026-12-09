@@ -6,7 +6,7 @@
  */
 
 import { Router, Request, Response } from 'express';
-import { asyncHandler } from '../utils/apiResponse';
+import { asyncHandler, sendHonest } from '../utils/apiResponse';
 import { getDb } from '../db/dbFactory';
 import aiService from '../services/aiService';
 
@@ -16,24 +16,6 @@ const router = Router();
 
 // F12/A-07: AI 接口耗时日志（端点/状态/耗时/首字节）
 router.use(aiTiming);
-
-/**
- * 诚实数据契约发送器：顶层 dataSource 与 data 内同源。
- * note 正文由 LLM 基于**真实行情库**的自选股数据生成，故正常路径为 real。
- */
-function sendHonest(
-  res: Response,
-  dataSource: 'real' | 'unavailable',
-  data: Record<string, unknown>
-): void {
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.status(200).json({
-    success: true,
-    dataSource,
-    data: { ...data, dataSource },
-    timestamp: new Date().toISOString(),
-  });
-}
 
 router.post('/ai/investment-note', asyncHandler(async (req: Request, res: Response) => {
   const { symbols = [] } = req.body;

@@ -8,6 +8,7 @@ import { Router, Request, Response } from 'express';
 import { validateBody, validateQuery, validateParams, schemas } from '../middleware/validation';
 import { asyncHandler, sendSuccess, sendNotFound, sendInternalError } from '../utils/apiResponse';
 
+import { sendHonestEnvelope } from '../utils/apiResponse';
 const router = Router();
 
 /**
@@ -16,6 +17,11 @@ const router = Router();
  * 关键：**保持 `data` 的原有形状**（对象仍是对象、数组仍是数组），
  * 只在顶层补 dataSource、在对象型载荷内部补同名行级字段 —— 不破坏既有前端契约。
  */
+// 本地实现保留理由：social 端点需保持 data 原形状（对象/数组）并支持
+// 非 200 statusCode 与 extra 顶层字段，共享 sendHonest 只处理对象型 200 响应。
+// 此处不强行收敛，但 dataSource 顶层/行级双写语义与共享真源保持一致。
+// 本地包装：保留 statusCode / extra / 非对象载荷透传的历史签名，
+// 响应信封委托共享底层，避免 dataSource/timestamp 双写逻辑漂移。
 function sendHonest(
   res: Response,
   dataSource: 'real' | 'unavailable',
@@ -23,18 +29,7 @@ function sendHonest(
   statusCode = 200,
   extra?: Record<string, unknown>,
 ): void {
-  const payload =
-    data && typeof data === 'object' && !Array.isArray(data)
-      ? { ...(data as Record<string, unknown>), dataSource }
-      : data;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.status(statusCode).json({
-    success: true,
-    dataSource,
-    data: payload,
-    timestamp: new Date().toISOString(),
-    ...(extra ?? {}),
-  });
+  sendHonestEnvelope(res, { dataSource, data, statusCode, extra, preserveArrayShape: true });
 }
 
 /**

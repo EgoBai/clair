@@ -15,7 +15,7 @@
 // `res.status(200)` 报 TS2349（status 是 number 属性而非方法）、
 // 传参报 TS2345。sector-multidim-v3.ts 一直是正确写法，此处对齐。
 import { Router, Response } from 'express';
-import { asyncHandler } from '../utils/apiResponse';
+import { asyncHandler, sendHonest } from '../utils/apiResponse';
 import { getDb } from '../db/dbFactory';
 
 const router = Router();
@@ -246,19 +246,6 @@ function calcRecovery(
  * stockQuotes 为空 = 真实行情库无该板块任何行情，此时各维度评分全为 0，
  * 照常返回即等于「零值顶替空态」，必须显式置 unavailable。
  */
-function sendHonest(
-  res: Response,
-  dataSource: 'real' | 'unavailable',
-  data: Record<string, unknown>
-): void {
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.status(200).json({
-    success: true,
-    dataSource,
-    data: { ...data, dataSource },
-    timestamp: new Date().toISOString(),
-  });
-}
 
 router.get('/sectors/:code/multidim', asyncHandler(async (req, res) => {
   const { code: industry } = req.params;

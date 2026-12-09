@@ -4,31 +4,11 @@
  */
 
 import { Router, Request, Response } from 'express';
-import { asyncHandler } from '../utils/apiResponse';
+import { asyncHandler, sendHonest } from '../utils/apiResponse';
 import { createLogger } from '../utils/logger';
 
 const router = Router();
 
-/**
- * 诚实数据契约发送器（本文件统一出口）：顶层 dataSource 与 data 内同源。
- *
- * 本文件是**前端埋点内存缓冲**，不涉及行情/财务数据。
- * 事件缓冲为空 = 尚未采集到任何埋点，不是「昨日真的没有访问」，
- * 故空态一律置 unavailable。
- */
-function sendHonest(
-  res: Response,
-  dataSource: 'real' | 'unavailable',
-  data: Record<string, unknown>
-): void {
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.status(200).json({
-    success: true,
-    dataSource,
-    data: { ...data, dataSource },
-    timestamp: new Date().toISOString(),
-  });
-}
 const log = createLogger('AnalyticsAPI');
 
 // ==================== 内存存储 (生产环境应使用数据库) ====================

@@ -4,31 +4,11 @@
  */
 
 import { Router, Request, Response } from 'express';
-import { asyncHandler } from '../utils/apiResponse';
+import { asyncHandler, sendHonest } from '../utils/apiResponse';
 import { getMultiSignals } from '../services/multiSignalEngine';
 import { generateNarrative, generateTemplateNarrative } from '../services/narrativeEngine';
 
 const router = Router();
-
-/**
- * 诚实数据契约发送器：顶层 dataSource 与 data 内同源。
- * signals 为空意味着三个真实信号源（外部/技术面/板块）全部未取到数据，
- * 此时 summary 的 bullish/bearish/neutral 全为 0 —— 若照常返回即等于
- * 「零值顶替空态」，必须显式置 unavailable。
- */
-function sendHonest(
-  res: Response,
-  dataSource: 'real' | 'unavailable',
-  data: Record<string, unknown>
-): void {
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.status(200).json({
-    success: true,
-    dataSource,
-    data: { ...data, dataSource },
-    timestamp: new Date().toISOString(),
-  });
-}
 
 /** 由真实信号条数推导 dataSource：0 条信号 → 无任何真实依据 */
 function signalDataSource(signals: unknown[]): 'real' | 'unavailable' {
