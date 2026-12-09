@@ -36,6 +36,17 @@ function calendarFields(q: MarketQueryDate): Record<string, unknown> {
   };
 }
 
+/** K 线聚合用的行形态（knex 原始行经 Number() 归一后的字段集） */
+interface KlineBar {
+  tradeDate: string;
+  open: number;
+  close: number;
+  high: number;
+  low: number;
+  volume: number;
+  turnover: number;
+}
+
 const router = Router();
 
 /**
@@ -312,7 +323,7 @@ router.get('/stocks/:symbol/kline', validateParams(schemas.stockSymbol), asyncHa
     const dt = new Date(d as string | number | Date);
     return isNaN(dt.getTime()) ? String(d) : dt.toISOString().slice(0, 10);
   };
-  let data = klineRows.map((r: Record<string, string | number>) => ({
+  let data: KlineBar[] = klineRows.map((r: Record<string, string | number>) => ({
     tradeDate: fmtDate(r.tradeDate),
     open: Number(r.open),
     close: Number(r.close),

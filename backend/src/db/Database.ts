@@ -28,6 +28,20 @@ function num(v: unknown): number | null {
   return Number.isNaN(n) ? null : n;
 }
 
+/**
+ * getMarketSummary 的 JOIN 原始行：保留数据库 snake_case 列名。
+ * PostgreSQL numeric 列返回 string，故数值列统一为 number | string | null。
+ */
+interface MarketQuoteRow {
+  symbol?: string | null;
+  market_cap?: number | string | null;
+  volume?: number | string | null;
+  turnover?: number | string | null;
+  change_percent?: number | string | null;
+  close_price?: number | string | null;
+  change_amount?: number | string | null;
+}
+
 /** snake_case 行 → models/DailyQuote（camelCase），null 原样保留 */
 function mapDailyQuoteRow(row: Record<string, unknown>): DailyQuote {
   return {
@@ -60,7 +74,11 @@ export class Database {
   private knexInstance: Knex;
 
   constructor(config: Knex.Config) {
-    this.knexInstance = knex(config);
+    // knex 3.x 的 export = 声明在 esModuleInterop + module:ESNext 下，
+    // 默认导入被包装成不可调用的 Omit<typeof knex,...>；运行时仍是可调用工厂，
+    // 此处用类型断言恢复其真实签名（不改运行时行为）。
+    const knexFactory = knex as unknown as (cfg: Knex.Config) => Knex;
+    this.knexInstance = knexFactory(config);
   }
 
   /**
@@ -370,7 +388,7 @@ export class Database {
       query.limit(limit);
     }
 
-    const rows = await query;
+    const rows: DailyQuote[] = await query;
     return rows.map(row => mapDailyQuoteRow(row as unknown as Record<string, unknown>));
   }
 
@@ -497,7 +515,7 @@ export class Database {
     const candidates = Array.from(new Set((symbols ?? []).flatMap(symbolCandidates)));
     if (candidates.length === 0) return [];
 
-    const stocks = await this.knexInstance<Stock>('stocks')
+    const stocks: Stock[] = await this.knexInstance<Stock>('stocks')
       .whereIn('symbol', candidates)
       .where('is_active', true);
 
@@ -535,7 +553,7 @@ export class Database {
    */
   async getMarketSummary(date: Date): Promise<any> {
     // 获取当日所有股票的行情
-    const allQuotes = await this.knexInstance<DailyQuote>('daily_quotes')
+    const allQuotes: MarketQuoteRow[] = await this.knexInstance<DailyQuote>('daily_quotes')
       .where('trade_date', date)
       .join('stocks', 'daily_quotes.stock_id', 'stocks.id')
       .select(
@@ -902,13 +920,13 @@ export class Database {
       .where('is_active', true);
     if (industry === '其他') {
       // '其他' 归集 industry 为空/NULL 的股票
-      stockQuery.where((qb) => {
+      stockQuery.where((qb: Knex.QueryBuilder) => {
         qb.whereNull('industry').orWhere('industry', '');
       });
     } else {
       stockQuery.where('industry', industry);
     }
-    const stocks = await stockQuery;
+    const stocks: Stock[] = await stockQuery;
     if (stocks.length === 0) {
       return [];
     }
