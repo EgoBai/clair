@@ -182,6 +182,7 @@
 - [ ] 推送通道稳定：连续 10 次推送 `CONTENT_CHECK=PASS`（`git-push-api.mjs --verify`）
 - [ ] 台账债务清零：`docs/harness/TICKET-LEDGER.md` 中 P0/P1 无 `待派工` 项
 - [ ] 生产后端有真实部署路径且**在线**（现状：`backend/src/` 无部署工作流，Render 服务与数据库已于 2026-11-03 因成本暂停，线上后端不存在，前端走 Cloudflare Worker 兜底 —— 见 §8）
+  > **勘误（2026-12-09）**：「线上后端不存在」指 Express+Render；Cloudflare Worker 实测**在线且返回真实数据**（`dataSource:real`，asOf 2026-12-09）。D78 已拍板 Worker 为唯一生产后端。详见 `docs/DOC-RECONCILIATION-20261209.md` E3。
 - [ ] §8 的 E5 已从「本地态」升为「生产态」（两个前置同时满足）
 
 ## 7. 落地步骤（本周可完成）
@@ -222,6 +223,8 @@
 ### 8.1 E5 数据及时性：只有本地态，生产态不存在（最严重）
 
 比"缺部署工作流"更严重：**Render 服务与数据库已于 2026-11-03 因成本暂停，线上后端当前不存在**，前端已切回 Cloudflare Worker 兜底。因此 E5 **没有任何可阻断的生产环境可打**。
+
+> **勘误（2026-12-09）**：原判断把「Express 后端」等同于「线上后端」。实际 Cloudflare Worker 持续在线服务真实用户（12-09 实测 `dataSource:real`），E5 的生产态应基于 Worker 而非 Render。D82 已将线上部署延后，本节风险等级需按新方向重评。详见 `docs/DOC-RECONCILIATION-20261209.md` E3。
 
 分两态表述，禁止混同：
 
