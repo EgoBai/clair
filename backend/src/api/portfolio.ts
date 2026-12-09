@@ -17,7 +17,26 @@
 import { Router, Request, Response } from 'express';
 import { db } from '../db/dbFactory';
 import { validateQuery, validateBody, validateParams, schemas } from '../middleware/validation';
-import { optionalAuthMiddleware } from '../middleware/auth';
+import { optionalAuthMiddleware, AuthenticatedRequest } from '../middleware/auth';
+
+/**
+ * 本地单用户隔离（D80 补充裁决，2026-12-09）
+ *
+ * 背景：用户体系未启用，前端 authToken 恒为 null；若直接改强制鉴权会让
+ * 自选/组合/风控三块对全部请求 401。故本地态采用单用户隔离：
+ * - 有 JWT → ownerId = JWT sub（服务端解析，绝不信 req.body/req.query.userId）
+ * - 无 JWT → ownerId = 'local-anonymous'（本地开发默认池）
+ * - 组合只能被其 owner 读写；跨 owner 访问返回 404（不泄露存在性）
+ *
+ * 这不是安全边界的完整实现——用户体系上线后应改强制鉴权。
+ * 当前形态仅用于本地开发，不对外服务（D82 已延迟线上部署）。
+ */
+const LOCAL_ANONYMOUS_OWNER = 'local-anonymous';
+
+function getOwnerId(req: Request): string {
+  const sub = (req as AuthenticatedRequest).userId;
+  return sub && typeof sub === 'string' && sub.length > 0 ? sub : LOCAL_ANONYMOUS_OWNER;
+}
 
 const router = Router();
 
@@ -79,6 +98,8 @@ interface RawPosition {
 
 interface PortfolioData {
   id: number;
+  /** 服务端从 JWT sub 解析；无 token 时为 local-anonymous。绝不接受客户端传值 */
+  ownerId: string;
   name: string;
   description: string;
   cashBalance: number;
@@ -101,14 +122,16 @@ let nextId = 1;
 
 // ==================== 获取投资组合列表 ====================
 
-router.get('/portfolio', validateQuery(schemas.watchlistQuery), async (_req: Request, res: Response) => {
+router.get('/portfolio', validateQuery(schemas.watchlistQuery), async (req: Request, res: Response) => {
   try {
+    const ownerId = getOwnerId(req);
     const list: Array<{
       id: number; name: string; description: string; positionCount: number;
       totalCost: number; totalMarketValue: number; totalProfit: number;
       totalProfitPercent: number; cashBalance: number; totalValue: number; createdAt: string;
     }> = [];
     for (const [_id, portfolio] of portfolios) {
+      if (portfolio.ownerId !== ownerId) continue; // 本地单用户隔离
       const positions = await enrichPositionsWithQuotes(portfolio.positions);
       const totalCost = positions.reduce((s, p) => s + p.costTotal, 0);
       const totalMarketValue = positions.reduce((s, p) => s + p.marketValue, 0);
@@ -143,7 +166,8 @@ router.get('/portfolio/:id', validateParams(schemas.portfolioId), async (req: Re
   try {
     const id = parseInt(req.params.id);
     const portfolio = portfolios.get(id);
-    if (!portfolio) {
+    // 跨 owner 返回 404，不泄露组合存在性
+    if (!portfolio || portfolio.ownerId !== getOwnerId(req)) {
       return res.status(404).json({ success: false, error: '投资组合不存在' });
     }
 
@@ -187,8 +211,10 @@ router.post('/portfolio', validateBody(schemas.portfolioCreate), (req: Request, 
     return res.status(400).json({ success: false, error: '缺少组合名称' });
   }
 
-  const portfolio = {
+  const portfolio: PortfolioData = {
     id: nextId++,
+    // 只信服务端解析的 owner，忽略 req.body.userId / req.body.ownerId（防 IDOR）
+    ownerId: getOwnerId(req),
     name,
     description: description || '',
     cashBalance: cashBalance || 100000,
@@ -206,7 +232,7 @@ router.post('/portfolio/:id/positions', validateParams(schemas.portfolioId), val
   try {
     const id = parseInt(req.params.id);
     const portfolio = portfolios.get(id);
-    if (!portfolio) {
+    if (!portfolio || portfolio.ownerId !== getOwnerId(req)) {
       return res.status(404).json({ success: false, error: '投资组合不存在' });
     }
 
@@ -252,7 +278,7 @@ router.put('/portfolio/:id/positions/:symbol', validateParams(schemas.portfolioP
   const id = parseInt(req.params.id);
   const symbol = req.params.symbol;
   const portfolio = portfolios.get(id);
-  if (!portfolio) {
+  if (!portfolio || portfolio.ownerId !== getOwnerId(req)) {
     return res.status(404).json({ success: false, error: '投资组合不存在' });
   }
 
@@ -275,7 +301,7 @@ router.delete('/portfolio/:id/positions/:symbol', validateParams(schemas.portfol
   const id = parseInt(req.params.id);
   const symbol = req.params.symbol;
   const portfolio = portfolios.get(id);
-  if (!portfolio) {
+  if (!portfolio || portfolio.ownerId !== getOwnerId(req)) {
     return res.status(404).json({ success: false, error: '投资组合不存在' });
   }
 
@@ -296,7 +322,8 @@ router.delete('/portfolio/:id/positions/:symbol', validateParams(schemas.portfol
 
 router.delete('/portfolio/:id', validateParams(schemas.portfolioId), (req: Request, res: Response) => {
   const id = parseInt(req.params.id);
-  if (!portfolios.has(id)) {
+  const target = portfolios.get(id);
+  if (!target || target.ownerId !== getOwnerId(req)) {
     return res.status(404).json({ success: false, error: '投资组合不存在' });
   }
   portfolios.delete(id);
