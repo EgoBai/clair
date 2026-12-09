@@ -134,7 +134,7 @@ const FILTER_METRICS: FilterMetric[] = [
     filter: (s) => Number(s.changePercent) > 3,
   },
   {
-    id: 'high_turnover', name: '高换手率', icon: <FireOutlined />, color: '#ef4444',
+    id: 'high_turnover', name: '高换手率', icon: <FireOutlined />, color: 'var(--color-up)',
     category: '行情', description: '换手率 > 5%', tooltip: '换手率超过5%，说明市场交投活跃，流动性好',
     field: 'turnoverRate', expr: 'turnoverRate > 5', unit: '%，当日行情快照',
     direction: 'high',
@@ -148,7 +148,7 @@ const FILTER_METRICS: FilterMetric[] = [
     filter: (s) => Number(s.amplitude) > 7,
   },
   {
-    id: 'low_pe', name: '低市盈率', icon: <PercentageOutlined />, color: '#22c55e',
+    id: 'low_pe', name: '低市盈率', icon: <PercentageOutlined />, color: 'var(--color-down)',
     category: '估值', description: 'PE < 15', tooltip: '市盈率低于15倍，估值处于偏低水平，安全边际较高',
     field: 'pe', expr: 'pe > 0 && pe < 15', unit: '倍，取自行情接口 peRatio',
     direction: 'low',
@@ -236,7 +236,7 @@ type StrategyTemplateDef = Omit<StrategyTemplate, 'filter'>;
 const STRATEGY_DEFS: StrategyTemplateDef[] = [
   {
     id: 'value_investing', name: '价值投资', description: '大盘蓝筹 + 低估值',
-    icon: <TrophyOutlined />, color: '#22c55e',
+    icon: <TrophyOutlined />, color: 'var(--color-down)',
     metrics: ['large_cap', 'low_pe'],
     conditions: [
       condMarketCap('>', 2000000, '大盘蓝筹'),

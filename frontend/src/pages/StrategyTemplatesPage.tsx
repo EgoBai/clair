@@ -67,11 +67,11 @@ interface StrategyTemplate {
 // 分类配置
 const CATEGORIES = [
   { id: 'all', name: '全部', icon: <FilterOutlined /> },
-  { id: 'value', name: '价值投资', icon: <FundOutlined />, color: '#22c55e' },
+  { id: 'value', name: '价值投资', icon: <FundOutlined />, color: 'var(--color-down)' },
   { id: 'growth', name: '成长股', icon: <RocketOutlined />, color: '#3b82f6' },
   { id: 'momentum', name: '动量策略', icon: <LineChartOutlined />, color: '#f59e0b' },
   { id: 'technical', name: '技术形态', icon: <ThunderboltOutlined />, color: '#8b5cf6' },
-  { id: 'income', name: '高股息', icon: <RiseOutlined />, color: '#ef4444' },
+  { id: 'income', name: '高股息', icon: <RiseOutlined />, color: 'var(--color-up)' },
   { id: 'custom', name: '自定义', icon: <StarOutlined />, color: '#6366f1' },
 ];
 

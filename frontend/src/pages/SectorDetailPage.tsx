@@ -22,6 +22,7 @@ import { CompassOutlined, NodeIndexOutlined, ReloadOutlined,
 } from '@ant-design/icons';
 import { LoadingState } from '../components/Common/StateComponents';
 import { THEME } from '../styles/theme-constants';
+import { CHART_COLORS } from '../styles/chart-theme';
 
 const TEXT = THEME.text;
 const TEXT_SEC = THEME.textSec;
@@ -105,7 +106,7 @@ const DIM_META: Record<string, DimMeta> = {
   // —— 实时截面 5 维（后端恒可算）——
   crowding:      { label: '拥挤度',     icon: '🧑‍🤝‍🧑', polarity: 'neg', accent: '#f59e0b', group: 'realtime',  awaiting: '估值分位需板块样本，实时截面积累中' },
   concentration: { label: '集中度',     icon: '💰',    polarity: 'neg', accent: '#10b981', group: 'realtime',  awaiting: '板块成交数据积累中' },
-  panic:         { label: '恐慌指数',   icon: '🛡️',   polarity: 'neg', accent: '#ef4444', group: 'realtime',  awaiting: '板块个股行情积累中' },
+  panic:         { label: '恐慌指数',   icon: '🛡️',   polarity: 'neg', accent: CHART_COLORS.up, group: 'realtime',  awaiting: '板块个股行情积累中' },
   volatility:    { label: '波动率',     icon: '🌊',    polarity: 'neg', accent: '#3b82f6', group: 'realtime',  awaiting: '个股振幅数据积累中' },
   spreadDegree:  { label: '涨停扩散',   icon: '🔥',    polarity: 'pos', accent: '#f97316', group: 'realtime',  awaiting: '板块个股行情积累中' },
   // —— 板块指数日 K 3 维（依赖 push2his / KV 每日积累）——
@@ -115,7 +116,7 @@ const DIM_META: Record<string, DimMeta> = {
   // —— 个股日 K 底座（历史积累中，后端如实 null）——
   diffusion:        { label: '扩散度',     icon: '📊', polarity: 'pos', accent: '#3b82f6', group: 'stockHist', awaiting: '需个股MA20站上比例，个股日K底座积累中' },
   retail:           { label: '散户情绪',   icon: '🐟', polarity: 'neg', accent: '#f97316', group: 'stockHist', awaiting: '需小盘股换手环比，个股日K底座积累中' },
-  momIndex:         { label: '动量指数',   icon: '📈', polarity: 'pos', accent: '#22c55e', group: 'stockHist', awaiting: '需低价股成交额前值，个股日K底座积累中' },
+  momIndex:         { label: '动量指数',   icon: '📈', polarity: 'pos', accent: CHART_COLORS.down, group: 'stockHist', awaiting: '需低价股成交额前值，个股日K底座积累中' },
   momentumPosition: { label: '动量仓位',   icon: '🚀', polarity: 'pos', accent: '#a855f7', group: 'stockHist', awaiting: '需个股近5日涨幅分布，个股日K底座积累中' },
   // —— 其他积累维 ——
   zScore:     { label: 'Z值',     icon: '📐', polarity: 'neg', accent: '#64748b', group: 'peHist',      awaiting: '需板块PE历史≥20日，KV 每日积累中' },
@@ -163,7 +164,7 @@ function formatBig(n: number): string {
 
 /** 板块综合评分（0-100，来自 /api/sectors/momentum）的着色与档位文案 */
 function scoreColor(s: number): string {
-  return s >= 70 ? '#22c55e' : s >= 45 ? '#f59e0b' : s >= 25 ? '#f97316' : '#6b7280';
+  return s >= 70 ? CHART_COLORS.down : s >= 45 ? '#f59e0b' : s >= 25 ? '#f97316' : '#6b7280';
 }
 function scoreLabel(s: number): string {
   return s >= 70 ? '高景气' : s >= 45 ? '较活跃' : s >= 25 ? '一般' : '冷门';
@@ -485,7 +486,7 @@ export default function SectorDetailPage() {
           >
             {/* 组合分横条：景气度 / 拥挤度（0-100，后端仅在成分维齐全时给出） */}
             <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginBottom: 14 }}>
-              <GroupScoreChip label="📈 景气度" value={boomVal} tone="#22c55e" hint="扩散+回补+动量仓位+概念广度+涨停扩散（5维×20）" />
+              <GroupScoreChip label="📈 景气度" value={boomVal} tone={CHART_COLORS.down} hint="扩散+回补+动量仓位+概念广度+涨停扩散（5维×20）" />
               <GroupScoreChip label="🔥 拥挤度" value={crowdVal} tone="#f59e0b" hint="拥挤度+集中度+Z值+杠杆+恐慌+基金流向（归一至100）" />
             </div>
 

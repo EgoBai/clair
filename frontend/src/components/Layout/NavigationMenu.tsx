@@ -513,7 +513,7 @@ export const NavigationMenu: React.FC = () => {
           padding: 1px 6px;
           border-radius: 999px;
           color: #fff;
-          background: linear-gradient(90deg, var(--accent-solid), #ef4444);
+          background: linear-gradient(90deg, var(--accent-solid), var(--color-up));
           box-shadow: 0 0 0 2px var(--bg-primary);
           vertical-align: 1px;
           letter-spacing: 0.04em;

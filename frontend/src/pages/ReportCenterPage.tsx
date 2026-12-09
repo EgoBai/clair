@@ -35,6 +35,7 @@ import {
   type NewsEvent, type NewsHeatmap,
 } from '../utils/newsEventEngine';
 import { getColorByChange } from '../utils/formatters';
+import { CHART_COLORS } from '../styles/chart-theme';
 
 const { Title, Text } = Typography;
 const ACCENT = '#3B82F6';
@@ -100,7 +101,7 @@ const RATING_LABEL: Record<string, string> = {
   buy: '买入', overweight: '增持', hold: '中性', underweight: '减持', sell: '卖出', none: '—',
 };
 const RATING_COLOR: Record<string, string> = {
-  buy: '#ef4444', overweight: '#f97316', hold: '#6b7280', underweight: '#10b981', sell: '#22c55e', none: '#6b7280',
+  buy: CHART_COLORS.up, overweight: '#f97316', hold: '#6b7280', underweight: '#10b981', sell: CHART_COLORS.down, none: '#6b7280',
 };
 const STRENGTH_LABEL: Record<ConsensusAnalysis['consensusStrength'], string> = {
   strong: '高度一致看多', moderate: '偏多', weak: '偏空', divided: '明显分歧',
@@ -115,7 +116,7 @@ const CHANGE_LABEL: Record<RatingChange['direction'], string> = {
   upgrade: '上调', downgrade: '下调', maintain: '维持',
 };
 const CHANGE_COLOR: Record<RatingChange['direction'], string> = {
-  upgrade: '#ef4444', downgrade: '#22c55e', maintain: '#6b7280',
+  upgrade: CHART_COLORS.up, downgrade: CHART_COLORS.down, maintain: '#6b7280',
 };
 const CAT_LABEL: Record<string, string> = {
   policy: '政策', earnings: '财报', ma: '并购', product: '产品技术', governance: '公司治理',
@@ -293,7 +294,7 @@ function ReportCenterPage() {
   const gaugeOption: EChartsOption = {
     series: [{
       type: 'gauge', min: -1, max: 1, splitNumber: 4,
-      axisLine: { lineStyle: { width: 10, color: [[0.5, '#22c55e'], [1, '#ef4444']] } },
+      axisLine: { lineStyle: { width: 10, color: [[0.5, CHART_COLORS.down], [1, CHART_COLORS.up]] } },
       axisLabel: { color: '#94a3b8', fontSize: 10, distance: 12 },
       pointer: { itemStyle: { color: 'auto' } },
       detail: { formatter: (v: number) => v.toFixed(2), color: '#e2e8f0', fontSize: 18 },
@@ -310,9 +311,9 @@ function ReportCenterPage() {
       type: 'pie', radius: ['45%', '70%'], center: ['50%', '42%'],
       label: { color: '#cbd5e1' },
       data: [
-        { name: '正面', value: sentimentDist.positive, itemStyle: { color: '#ef4444' } },
+        { name: '正面', value: sentimentDist.positive, itemStyle: { color: CHART_COLORS.up } },
         { name: '中性', value: sentimentDist.neutral, itemStyle: { color: '#6b7280' } },
-        { name: '负面', value: sentimentDist.negative, itemStyle: { color: '#22c55e' } },
+        { name: '负面', value: sentimentDist.negative, itemStyle: { color: CHART_COLORS.down } },
       ],
     }],
   };
@@ -479,7 +480,7 @@ function ReportCenterPage() {
               title="买入评级占比"
               value={(buyPct * 100).toFixed(1)}
               suffix="%"
-              valueStyle={{ color: '#ef4444' }}
+              valueStyle={{ color: CHART_COLORS.up }}
               prefix={<RiseOutlined />}
             />
           </Card>
@@ -493,7 +494,7 @@ function ReportCenterPage() {
                   <Link to={`/stocks/${topUpside.ticker}`}>
                     <Text strong style={{ fontSize: 16 }}>{stockNameMap[topUpside.ticker]}</Text>
                   </Link>
-                  <Text style={{ color: '#ef4444', marginLeft: 8, fontWeight: 600 }}>{sign(topUpside.avgUpside)}</Text>
+                  <Text style={{ color: CHART_COLORS.up, marginLeft: 8, fontWeight: 600 }}>{sign(topUpside.avgUpside)}</Text>
                 </div>
               </Tooltip>
             ) : <Text type="secondary">—（真实源未提供目标价）</Text>}
@@ -625,10 +626,10 @@ function ReportCenterPage() {
         </Row>
         <div style={{ marginTop: 8, display: 'flex', gap: 16, flexWrap: 'wrap' }}>
           <Text type="secondary" style={{ fontSize: 12 }}>
-            买入机会信号 <Text style={{ color: '#ef4444' }}>{newsAnalysis.summary.buyOpportunities}</Text>
+            买入机会信号 <Text style={{ color: CHART_COLORS.up }}>{newsAnalysis.summary.buyOpportunities}</Text>
           </Text>
           <Text type="secondary" style={{ fontSize: 12 }}>
-            卖出预警 <Text style={{ color: '#22c55e' }}>{newsAnalysis.summary.sellWarnings}</Text>
+            卖出预警 <Text style={{ color: CHART_COLORS.down }}>{newsAnalysis.summary.sellWarnings}</Text>
           </Text>
           <Text type="secondary" style={{ fontSize: 12 }}>
             最热类别 <Text strong>{CAT_LABEL[newsAnalysis.summary.hottestCategory ?? ''] ?? newsAnalysis.summary.hottestCategory ?? '—'}</Text>

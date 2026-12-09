@@ -10,6 +10,7 @@ import echarts from '@/utils/echarts';
 import { Card, Tabs, Skeleton } from 'antd';
 // IndicatorPoint 已下沉到 leaf 类型层（消除 utils -> components 越层依赖），此处仅为兼容既有消费方 re-export
 import type { IndicatorPoint } from '../../types/charts';
+import { CHART_COLORS } from '../../styles/chart-theme';
 
 export type { IndicatorPoint } from '../../types/charts';
 
@@ -102,7 +103,7 @@ function buildMACDOption(data: IndicatorPoint[]) {
   const deas = data.map(d => d.dea ?? null);
   const macds = data.map(d => {
     if (d.macd === undefined || d.macd === null) return null;
-    return { value: d.macd, itemStyle: { color: d.macd >= 0 ? '#ef4444' : '#22c55e' } };
+    return { value: d.macd, itemStyle: { color: d.macd >= 0 ? CHART_COLORS.up : CHART_COLORS.down } };
   });
 
   return {
@@ -180,7 +181,7 @@ function buildKDJOption(data: IndicatorPoint[]) {
     series: [
       { name: 'K', type: 'line', data: data.map(d => d.k ?? null), symbol: 'none', lineStyle: { width: 1.5, color: '#3b82f6' } },
       { name: 'D', type: 'line', data: data.map(d => d.d ?? null), symbol: 'none', lineStyle: { width: 1.5, color: '#f59e0b' } },
-      { name: 'J', type: 'line', data: data.map(d => d.j ?? null), symbol: 'none', lineStyle: { width: 1.5, color: '#ef4444' } },
+      { name: 'J', type: 'line', data: data.map(d => d.j ?? null), symbol: 'none', lineStyle: { width: 1.5, color: CHART_COLORS.up } },
       // 超买超卖线
       { type: 'line', data: new Array(dates.length).fill(80), symbol: 'none', lineStyle: { color: '#ddd', type: 'dashed', width: 1 }, silent: true },
       { type: 'line', data: new Array(dates.length).fill(20), symbol: 'none', lineStyle: { color: '#ddd', type: 'dashed', width: 1 }, silent: true },
@@ -270,13 +271,13 @@ function buildBOLLOption(data: IndicatorPoint[]) {
     series: [
       {
         name: '上轨', type: 'line', data: data.map(d => d.bollUpper ?? null),
-        symbol: 'none', lineStyle: { width: 1, color: '#ef4444' },
+        symbol: 'none', lineStyle: { width: 1, color: CHART_COLORS.up },
         areaStyle: { color: 'rgba(239,68,68,0.05)' },
       },
       { name: '中轨', type: 'line', data: data.map(d => d.bollMiddle ?? null), symbol: 'none', lineStyle: { width: 1.5, color: '#3b82f6' } },
       {
         name: '下轨', type: 'line', data: data.map(d => d.bollLower ?? null),
-        symbol: 'none', lineStyle: { width: 1, color: '#22c55e' },
+        symbol: 'none', lineStyle: { width: 1, color: CHART_COLORS.down },
         areaStyle: { color: 'rgba(34,197,94,0.05)' },
       },
     ],
@@ -385,8 +386,8 @@ function buildADXOption(data: IndicatorPoint[]) {
     },
     yAxis: { type: 'value', min: 0, max: 100, axisLabel: { fontSize: 10 }, splitLine: { lineStyle: { type: 'dashed', color: '#f0f0f0' } } },
     series: [
-      { name: '+DI', type: 'line', data: data.map(d => d.pdi ?? null), symbol: 'none', lineStyle: { width: 1.5, color: '#ef4444' } },
-      { name: '-DI', type: 'line', data: data.map(d => d.mdi ?? null), symbol: 'none', lineStyle: { width: 1.5, color: '#22c55e' } },
+      { name: '+DI', type: 'line', data: data.map(d => d.pdi ?? null), symbol: 'none', lineStyle: { width: 1.5, color: CHART_COLORS.up } },
+      { name: '-DI', type: 'line', data: data.map(d => d.mdi ?? null), symbol: 'none', lineStyle: { width: 1.5, color: CHART_COLORS.down } },
       { name: 'ADX', type: 'line', data: data.map(d => d.adx ?? null), symbol: 'none', lineStyle: { width: 1.5, color: '#3b82f6' } },
     ],
     animation: true,
@@ -422,8 +423,8 @@ function buildCCIOption(data: IndicatorPoint[]) {
     series: [
       { name: 'CCI', type: 'line', data: data.map(d => d.cci ?? null), symbol: 'none', lineStyle: { width: 1.5, color: '#3b82f6' } },
       // 超买 +100 / 超卖 -100 参考线
-      { type: 'line', data: new Array(dates.length).fill(100), symbol: 'none', lineStyle: { color: '#ef4444', type: 'dashed', width: 1 }, silent: true },
-      { type: 'line', data: new Array(dates.length).fill(-100), symbol: 'none', lineStyle: { color: '#22c55e', type: 'dashed', width: 1 }, silent: true },
+      { type: 'line', data: new Array(dates.length).fill(100), symbol: 'none', lineStyle: { color: CHART_COLORS.up, type: 'dashed', width: 1 }, silent: true },
+      { type: 'line', data: new Array(dates.length).fill(-100), symbol: 'none', lineStyle: { color: CHART_COLORS.down, type: 'dashed', width: 1 }, silent: true },
     ],
     animation: true,
   };
@@ -458,8 +459,8 @@ function buildWROption(data: IndicatorPoint[]) {
     series: [
       { name: 'W%R', type: 'line', data: data.map(d => d.wr ?? null), symbol: 'none', lineStyle: { width: 1.5, color: '#8b5cf6' } },
       // 超买 -20 / 超卖 -80 参考线
-      { type: 'line', data: new Array(dates.length).fill(-20), symbol: 'none', lineStyle: { color: '#ef4444', type: 'dashed', width: 1 }, silent: true },
-      { type: 'line', data: new Array(dates.length).fill(-80), symbol: 'none', lineStyle: { color: '#22c55e', type: 'dashed', width: 1 }, silent: true },
+      { type: 'line', data: new Array(dates.length).fill(-20), symbol: 'none', lineStyle: { color: CHART_COLORS.up, type: 'dashed', width: 1 }, silent: true },
+      { type: 'line', data: new Array(dates.length).fill(-80), symbol: 'none', lineStyle: { color: CHART_COLORS.down, type: 'dashed', width: 1 }, silent: true },
     ],
     animation: true,
   };

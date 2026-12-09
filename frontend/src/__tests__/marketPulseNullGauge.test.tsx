@@ -25,9 +25,10 @@ import {
   GAUGE_UNAVAILABLE_COLOR,
   fmtNullablePct,
 } from '../pages/DiscoverPage';
+import { CHART_COLORS } from '../styles/chart-theme';
 
-const RED = '#ef4444';
-const GREEN = '#22c55e';
+const RED = CHART_COLORS.up;
+const GREEN = CHART_COLORS.down;
 // 中间档用的是项目主题色 ACCENT = THEME.accent = 'var(--accent-solid)'（design-system.css 里解析为 #3b82f6），
 // 不是字面量 #667eea —— 断言必须跟真实渲染出的值对齐，否则测试会假失败。
 const ORANGE = 'var(--accent-solid)';
@@ -37,8 +38,12 @@ const ORANGE = 'var(--accent-solid)';
  * 所以在 DOM 断言里不能直接 `toContain('#ef4444')`（会假失败）。
  * 这里统一按 rgb 形态断言，这才是 DOM 里真实存在的字符串。
  */
-const RED_RGB = 'rgb(239, 68, 68)';   // #ef4444
-const GREEN_RGB = 'rgb(34, 197, 94)'; // #22c55e
+const hexToRgb = (hex: string): string => {
+  const h = hex.replace('#', '');
+  return `rgb(${parseInt(h.slice(0, 2), 16)}, ${parseInt(h.slice(2, 4), 16)}, ${parseInt(h.slice(4, 6), 16)})`;
+};
+const RED_RGB = hexToRgb(CHART_COLORS.up);
+const GREEN_RGB = hexToRgb(CHART_COLORS.down);
 const NEUTRAL_RGB = 'rgb(148, 163, 184)'; // #94a3b8
 
 describe('P0-TEMPGAUGE · 市场温度仪表盘诚实契约', () => {

@@ -49,7 +49,7 @@ const STRATEGIES = [
   { id: 'ma_cross', name: '均线交叉', icon: <LineChartOutlined />, description: 'MA5/MA20金叉死叉', color: '#3b82f6' },
   { id: 'rsi_reversal', name: 'RSI策略', icon: <FundOutlined />, description: '超买超卖反转', color: '#8b5cf6' },
   { id: 'macd_trend', name: 'MACD策略', icon: <BarChartOutlined />, description: 'MACD金叉死叉', color: '#f59e0b' },
-  { id: 'breakout', name: '布林带策略', icon: <ThunderboltOutlined />, description: '布林带突破', color: '#22c55e' },
+  { id: 'breakout', name: '布林带策略', icon: <ThunderboltOutlined />, description: '布林带突破', color: 'var(--color-down)' },
 ];
 
 // 回测区间约束 — 与后端 backtest-routes.ts 保持一致
