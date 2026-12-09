@@ -4,6 +4,7 @@
  */
 
 import { Router, Request, Response } from 'express';
+import type { Knex } from 'knex';
 import { db } from '../db/dbFactory';
 import { asyncHandler, sendValidationError } from '../utils/apiResponse';
 
@@ -74,7 +75,7 @@ router.get('/strategy-templates', asyncHandler(async (req: Request, res: Respons
       query = query.where('is_system', false);
     }
     if (user_id) {
-      query = query.where(function() {
+      query = query.where(function (this: Knex.QueryBuilder) {
         this.where('is_system', true).orWhere('user_id', user_id);
       });
     }

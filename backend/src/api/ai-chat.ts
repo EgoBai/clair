@@ -137,7 +137,7 @@ router.post('/ai/chat', asyncHandler(async (req: Request, res: Response) => {
         .whereIn('symbol', symbols)
         .select('symbol', 'name', 'current_price', 'change_percent', 'industry');
       if (watchlistStocks.length > 0) {
-        const info = watchlistStocks.map(s => 
+        const info = watchlistStocks.map((s: { name: string; change_percent: number | string | null }) =>
           `${s.name}(${Number(s.change_percent)>0?'+':''}${s.change_percent}%)`
         ).join('、');
         stockContext += `\n\n【用户自选股】${info}（共${watchlistStocks.length}只）`;
