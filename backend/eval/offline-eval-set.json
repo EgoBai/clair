@@ -1,0 +1,6915 @@
+{
+  "version": "1.0",
+  "generatedAt": "2026-12-09",
+  "source": "PostgreSQL stocks 表，按行业分层每行业 2 家，排除指数/ST/退市/PT",
+  "companyCount": 50,
+  "questionCount": 10,
+  "caseCount": 500,
+  "companies": [
+    {
+      "symbol": "000088.SZ",
+      "name": "盐田港",
+      "industry": "交通运输"
+    },
+    {
+      "symbol": "000089.SZ",
+      "name": "深圳机场",
+      "industry": "交通运输"
+    },
+    {
+      "symbol": "000156.SZ",
+      "name": "华数传媒",
+      "industry": "传媒"
+    },
+    {
+      "symbol": "000504.SZ",
+      "name": "南华生物",
+      "industry": "传媒"
+    },
+    {
+      "symbol": "000027.SZ",
+      "name": "深圳能源",
+      "industry": "公用事业"
+    },
+    {
+      "symbol": "000037.SZ",
+      "name": "深南电A",
+      "industry": "公用事业"
+    },
+    {
+      "symbol": "000048.SZ",
+      "name": "京基智农",
+      "industry": "农林牧渔"
+    },
+    {
+      "symbol": "000061.SZ",
+      "name": "农产品",
+      "industry": "农林牧渔"
+    },
+    {
+      "symbol": "000028.SZ",
+      "name": "国药一致",
+      "industry": "医药生物"
+    },
+    {
+      "symbol": "000153.SZ",
+      "name": "丰原药业",
+      "industry": "医药生物"
+    },
+    {
+      "symbol": "000026.SZ",
+      "name": "飞亚达",
+      "industry": "商贸零售"
+    },
+    {
+      "symbol": "000062.SZ",
+      "name": "深圳华强",
+      "industry": "商贸零售"
+    },
+    {
+      "symbol": "000738.SZ",
+      "name": "航发控制",
+      "industry": "国防军工"
+    },
+    {
+      "symbol": "000768.SZ",
+      "name": "中航西飞",
+      "industry": "国防军工"
+    },
+    {
+      "symbol": "000155.SZ",
+      "name": "川能动力",
+      "industry": "基础化工"
+    },
+    {
+      "symbol": "000407.SZ",
+      "name": "胜利股份",
+      "industry": "基础化工"
+    },
+    {
+      "symbol": "000333.SZ",
+      "name": "美的集团",
+      "industry": "家用电器"
+    },
+    {
+      "symbol": "000521.SZ",
+      "name": "长虹美菱",
+      "industry": "家用电器"
+    },
+    {
+      "symbol": "000012.SZ",
+      "name": "南玻Ａ",
+      "industry": "建筑材料"
+    },
+    {
+      "symbol": "000401.SZ",
+      "name": "金隅冀东",
+      "industry": "建筑材料"
+    },
+    {
+      "symbol": "000055.SZ",
+      "name": "方大集团",
+      "industry": "建筑装饰"
+    },
+    {
+      "symbol": "000065.SZ",
+      "name": "北方国际",
+      "industry": "建筑装饰"
+    },
+    {
+      "symbol": "000002.SZ",
+      "name": "万科Ａ",
+      "industry": "房地产"
+    },
+    {
+      "symbol": "000006.SZ",
+      "name": "深振业Ａ",
+      "industry": "房地产"
+    },
+    {
+      "symbol": "000060.SZ",
+      "name": "中金岭南",
+      "industry": "有色金属"
+    },
+    {
+      "symbol": "000426.SZ",
+      "name": "兴业银锡",
+      "industry": "有色金属"
+    },
+    {
+      "symbol": "000039.SZ",
+      "name": "中集集团",
+      "industry": "机械设备"
+    },
+    {
+      "symbol": "000157.SZ",
+      "name": "中联重科",
+      "industry": "机械设备"
+    },
+    {
+      "symbol": "000025.SZ",
+      "name": "特力Ａ",
+      "industry": "汽车"
+    },
+    {
+      "symbol": "000030.SZ",
+      "name": "富奥股份",
+      "industry": "汽车"
+    },
+    {
+      "symbol": "000034.SZ",
+      "name": "神州数码",
+      "industry": "煤炭"
+    },
+    {
+      "symbol": "000552.SZ",
+      "name": "甘肃能化",
+      "industry": "煤炭"
+    },
+    {
+      "symbol": "000544.SZ",
+      "name": "中原环保",
+      "industry": "环保"
+    },
+    {
+      "symbol": "000598.SZ",
+      "name": "兴蓉环境",
+      "industry": "环保"
+    },
+    {
+      "symbol": "000049.SZ",
+      "name": "德赛电池",
+      "industry": "电力设备"
+    },
+    {
+      "symbol": "000400.SZ",
+      "name": "许继电气",
+      "industry": "电力设备"
+    },
+    {
+      "symbol": "000020.SZ",
+      "name": "深华发Ａ",
+      "industry": "电子"
+    },
+    {
+      "symbol": "000021.SZ",
+      "name": "深科技",
+      "industry": "电子"
+    },
+    {
+      "symbol": "000059.SZ",
+      "name": "华锦股份",
+      "industry": "石油石化"
+    },
+    {
+      "symbol": "000096.SZ",
+      "name": "广聚能源",
+      "industry": "石油石化"
+    },
+    {
+      "symbol": "000007.SZ",
+      "name": "全新好",
+      "industry": "社会服务"
+    },
+    {
+      "symbol": "000428.SZ",
+      "name": "华天酒店",
+      "industry": "社会服务"
+    },
+    {
+      "symbol": "000158.SZ",
+      "name": "常山北明",
+      "industry": "纺织服饰"
+    },
+    {
+      "symbol": "000726.SZ",
+      "name": "鲁泰Ａ",
+      "industry": "纺织服饰"
+    },
+    {
+      "symbol": "000017.SZ",
+      "name": "深中华A",
+      "industry": "综合"
+    },
+    {
+      "symbol": "000301.SZ",
+      "name": "东方盛虹",
+      "industry": "综合"
+    },
+    {
+      "symbol": "300849.SZ",
+      "name": "锦盛新材",
+      "industry": "美容护理"
+    },
+    {
+      "symbol": "300886.SZ",
+      "name": "华业香料",
+      "industry": "美容护理"
+    },
+    {
+      "symbol": "000070.SZ",
+      "name": "特发信息",
+      "industry": "计算机"
+    },
+    {
+      "symbol": "000503.SZ",
+      "name": "国新健康",
+      "industry": "计算机"
+    }
+  ],
+  "questions": [
+    {
+      "id": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "id": "000088.SZ-Q01",
+      "symbol": "000088.SZ",
+      "name": "盐田港",
+      "industry": "交通运输",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000088.SZ-Q02",
+      "symbol": "000088.SZ",
+      "name": "盐田港",
+      "industry": "交通运输",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000088.SZ-Q03",
+      "symbol": "000088.SZ",
+      "name": "盐田港",
+      "industry": "交通运输",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000088.SZ-Q04",
+      "symbol": "000088.SZ",
+      "name": "盐田港",
+      "industry": "交通运输",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000088.SZ-Q05",
+      "symbol": "000088.SZ",
+      "name": "盐田港",
+      "industry": "交通运输",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000088.SZ-Q06",
+      "symbol": "000088.SZ",
+      "name": "盐田港",
+      "industry": "交通运输",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000088.SZ-Q07",
+      "symbol": "000088.SZ",
+      "name": "盐田港",
+      "industry": "交通运输",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000088.SZ-Q08",
+      "symbol": "000088.SZ",
+      "name": "盐田港",
+      "industry": "交通运输",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000088.SZ-Q09",
+      "symbol": "000088.SZ",
+      "name": "盐田港",
+      "industry": "交通运输",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000088.SZ-Q10",
+      "symbol": "000088.SZ",
+      "name": "盐田港",
+      "industry": "交通运输",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000089.SZ-Q01",
+      "symbol": "000089.SZ",
+      "name": "深圳机场",
+      "industry": "交通运输",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000089.SZ-Q02",
+      "symbol": "000089.SZ",
+      "name": "深圳机场",
+      "industry": "交通运输",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000089.SZ-Q03",
+      "symbol": "000089.SZ",
+      "name": "深圳机场",
+      "industry": "交通运输",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000089.SZ-Q04",
+      "symbol": "000089.SZ",
+      "name": "深圳机场",
+      "industry": "交通运输",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000089.SZ-Q05",
+      "symbol": "000089.SZ",
+      "name": "深圳机场",
+      "industry": "交通运输",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000089.SZ-Q06",
+      "symbol": "000089.SZ",
+      "name": "深圳机场",
+      "industry": "交通运输",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000089.SZ-Q07",
+      "symbol": "000089.SZ",
+      "name": "深圳机场",
+      "industry": "交通运输",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000089.SZ-Q08",
+      "symbol": "000089.SZ",
+      "name": "深圳机场",
+      "industry": "交通运输",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000089.SZ-Q09",
+      "symbol": "000089.SZ",
+      "name": "深圳机场",
+      "industry": "交通运输",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000089.SZ-Q10",
+      "symbol": "000089.SZ",
+      "name": "深圳机场",
+      "industry": "交通运输",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000156.SZ-Q01",
+      "symbol": "000156.SZ",
+      "name": "华数传媒",
+      "industry": "传媒",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000156.SZ-Q02",
+      "symbol": "000156.SZ",
+      "name": "华数传媒",
+      "industry": "传媒",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000156.SZ-Q03",
+      "symbol": "000156.SZ",
+      "name": "华数传媒",
+      "industry": "传媒",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000156.SZ-Q04",
+      "symbol": "000156.SZ",
+      "name": "华数传媒",
+      "industry": "传媒",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000156.SZ-Q05",
+      "symbol": "000156.SZ",
+      "name": "华数传媒",
+      "industry": "传媒",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000156.SZ-Q06",
+      "symbol": "000156.SZ",
+      "name": "华数传媒",
+      "industry": "传媒",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000156.SZ-Q07",
+      "symbol": "000156.SZ",
+      "name": "华数传媒",
+      "industry": "传媒",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000156.SZ-Q08",
+      "symbol": "000156.SZ",
+      "name": "华数传媒",
+      "industry": "传媒",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000156.SZ-Q09",
+      "symbol": "000156.SZ",
+      "name": "华数传媒",
+      "industry": "传媒",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000156.SZ-Q10",
+      "symbol": "000156.SZ",
+      "name": "华数传媒",
+      "industry": "传媒",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000504.SZ-Q01",
+      "symbol": "000504.SZ",
+      "name": "南华生物",
+      "industry": "传媒",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000504.SZ-Q02",
+      "symbol": "000504.SZ",
+      "name": "南华生物",
+      "industry": "传媒",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000504.SZ-Q03",
+      "symbol": "000504.SZ",
+      "name": "南华生物",
+      "industry": "传媒",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000504.SZ-Q04",
+      "symbol": "000504.SZ",
+      "name": "南华生物",
+      "industry": "传媒",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000504.SZ-Q05",
+      "symbol": "000504.SZ",
+      "name": "南华生物",
+      "industry": "传媒",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000504.SZ-Q06",
+      "symbol": "000504.SZ",
+      "name": "南华生物",
+      "industry": "传媒",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000504.SZ-Q07",
+      "symbol": "000504.SZ",
+      "name": "南华生物",
+      "industry": "传媒",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000504.SZ-Q08",
+      "symbol": "000504.SZ",
+      "name": "南华生物",
+      "industry": "传媒",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000504.SZ-Q09",
+      "symbol": "000504.SZ",
+      "name": "南华生物",
+      "industry": "传媒",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000504.SZ-Q10",
+      "symbol": "000504.SZ",
+      "name": "南华生物",
+      "industry": "传媒",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000027.SZ-Q01",
+      "symbol": "000027.SZ",
+      "name": "深圳能源",
+      "industry": "公用事业",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000027.SZ-Q02",
+      "symbol": "000027.SZ",
+      "name": "深圳能源",
+      "industry": "公用事业",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000027.SZ-Q03",
+      "symbol": "000027.SZ",
+      "name": "深圳能源",
+      "industry": "公用事业",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000027.SZ-Q04",
+      "symbol": "000027.SZ",
+      "name": "深圳能源",
+      "industry": "公用事业",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000027.SZ-Q05",
+      "symbol": "000027.SZ",
+      "name": "深圳能源",
+      "industry": "公用事业",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000027.SZ-Q06",
+      "symbol": "000027.SZ",
+      "name": "深圳能源",
+      "industry": "公用事业",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000027.SZ-Q07",
+      "symbol": "000027.SZ",
+      "name": "深圳能源",
+      "industry": "公用事业",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000027.SZ-Q08",
+      "symbol": "000027.SZ",
+      "name": "深圳能源",
+      "industry": "公用事业",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000027.SZ-Q09",
+      "symbol": "000027.SZ",
+      "name": "深圳能源",
+      "industry": "公用事业",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000027.SZ-Q10",
+      "symbol": "000027.SZ",
+      "name": "深圳能源",
+      "industry": "公用事业",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000037.SZ-Q01",
+      "symbol": "000037.SZ",
+      "name": "深南电A",
+      "industry": "公用事业",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000037.SZ-Q02",
+      "symbol": "000037.SZ",
+      "name": "深南电A",
+      "industry": "公用事业",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000037.SZ-Q03",
+      "symbol": "000037.SZ",
+      "name": "深南电A",
+      "industry": "公用事业",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000037.SZ-Q04",
+      "symbol": "000037.SZ",
+      "name": "深南电A",
+      "industry": "公用事业",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000037.SZ-Q05",
+      "symbol": "000037.SZ",
+      "name": "深南电A",
+      "industry": "公用事业",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000037.SZ-Q06",
+      "symbol": "000037.SZ",
+      "name": "深南电A",
+      "industry": "公用事业",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000037.SZ-Q07",
+      "symbol": "000037.SZ",
+      "name": "深南电A",
+      "industry": "公用事业",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000037.SZ-Q08",
+      "symbol": "000037.SZ",
+      "name": "深南电A",
+      "industry": "公用事业",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000037.SZ-Q09",
+      "symbol": "000037.SZ",
+      "name": "深南电A",
+      "industry": "公用事业",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000037.SZ-Q10",
+      "symbol": "000037.SZ",
+      "name": "深南电A",
+      "industry": "公用事业",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000048.SZ-Q01",
+      "symbol": "000048.SZ",
+      "name": "京基智农",
+      "industry": "农林牧渔",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000048.SZ-Q02",
+      "symbol": "000048.SZ",
+      "name": "京基智农",
+      "industry": "农林牧渔",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000048.SZ-Q03",
+      "symbol": "000048.SZ",
+      "name": "京基智农",
+      "industry": "农林牧渔",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000048.SZ-Q04",
+      "symbol": "000048.SZ",
+      "name": "京基智农",
+      "industry": "农林牧渔",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000048.SZ-Q05",
+      "symbol": "000048.SZ",
+      "name": "京基智农",
+      "industry": "农林牧渔",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000048.SZ-Q06",
+      "symbol": "000048.SZ",
+      "name": "京基智农",
+      "industry": "农林牧渔",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000048.SZ-Q07",
+      "symbol": "000048.SZ",
+      "name": "京基智农",
+      "industry": "农林牧渔",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000048.SZ-Q08",
+      "symbol": "000048.SZ",
+      "name": "京基智农",
+      "industry": "农林牧渔",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000048.SZ-Q09",
+      "symbol": "000048.SZ",
+      "name": "京基智农",
+      "industry": "农林牧渔",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000048.SZ-Q10",
+      "symbol": "000048.SZ",
+      "name": "京基智农",
+      "industry": "农林牧渔",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000061.SZ-Q01",
+      "symbol": "000061.SZ",
+      "name": "农产品",
+      "industry": "农林牧渔",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000061.SZ-Q02",
+      "symbol": "000061.SZ",
+      "name": "农产品",
+      "industry": "农林牧渔",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000061.SZ-Q03",
+      "symbol": "000061.SZ",
+      "name": "农产品",
+      "industry": "农林牧渔",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000061.SZ-Q04",
+      "symbol": "000061.SZ",
+      "name": "农产品",
+      "industry": "农林牧渔",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000061.SZ-Q05",
+      "symbol": "000061.SZ",
+      "name": "农产品",
+      "industry": "农林牧渔",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000061.SZ-Q06",
+      "symbol": "000061.SZ",
+      "name": "农产品",
+      "industry": "农林牧渔",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000061.SZ-Q07",
+      "symbol": "000061.SZ",
+      "name": "农产品",
+      "industry": "农林牧渔",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000061.SZ-Q08",
+      "symbol": "000061.SZ",
+      "name": "农产品",
+      "industry": "农林牧渔",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000061.SZ-Q09",
+      "symbol": "000061.SZ",
+      "name": "农产品",
+      "industry": "农林牧渔",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000061.SZ-Q10",
+      "symbol": "000061.SZ",
+      "name": "农产品",
+      "industry": "农林牧渔",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000028.SZ-Q01",
+      "symbol": "000028.SZ",
+      "name": "国药一致",
+      "industry": "医药生物",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000028.SZ-Q02",
+      "symbol": "000028.SZ",
+      "name": "国药一致",
+      "industry": "医药生物",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000028.SZ-Q03",
+      "symbol": "000028.SZ",
+      "name": "国药一致",
+      "industry": "医药生物",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000028.SZ-Q04",
+      "symbol": "000028.SZ",
+      "name": "国药一致",
+      "industry": "医药生物",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000028.SZ-Q05",
+      "symbol": "000028.SZ",
+      "name": "国药一致",
+      "industry": "医药生物",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000028.SZ-Q06",
+      "symbol": "000028.SZ",
+      "name": "国药一致",
+      "industry": "医药生物",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000028.SZ-Q07",
+      "symbol": "000028.SZ",
+      "name": "国药一致",
+      "industry": "医药生物",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000028.SZ-Q08",
+      "symbol": "000028.SZ",
+      "name": "国药一致",
+      "industry": "医药生物",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000028.SZ-Q09",
+      "symbol": "000028.SZ",
+      "name": "国药一致",
+      "industry": "医药生物",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000028.SZ-Q10",
+      "symbol": "000028.SZ",
+      "name": "国药一致",
+      "industry": "医药生物",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000153.SZ-Q01",
+      "symbol": "000153.SZ",
+      "name": "丰原药业",
+      "industry": "医药生物",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000153.SZ-Q02",
+      "symbol": "000153.SZ",
+      "name": "丰原药业",
+      "industry": "医药生物",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000153.SZ-Q03",
+      "symbol": "000153.SZ",
+      "name": "丰原药业",
+      "industry": "医药生物",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000153.SZ-Q04",
+      "symbol": "000153.SZ",
+      "name": "丰原药业",
+      "industry": "医药生物",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000153.SZ-Q05",
+      "symbol": "000153.SZ",
+      "name": "丰原药业",
+      "industry": "医药生物",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000153.SZ-Q06",
+      "symbol": "000153.SZ",
+      "name": "丰原药业",
+      "industry": "医药生物",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000153.SZ-Q07",
+      "symbol": "000153.SZ",
+      "name": "丰原药业",
+      "industry": "医药生物",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000153.SZ-Q08",
+      "symbol": "000153.SZ",
+      "name": "丰原药业",
+      "industry": "医药生物",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000153.SZ-Q09",
+      "symbol": "000153.SZ",
+      "name": "丰原药业",
+      "industry": "医药生物",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000153.SZ-Q10",
+      "symbol": "000153.SZ",
+      "name": "丰原药业",
+      "industry": "医药生物",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000026.SZ-Q01",
+      "symbol": "000026.SZ",
+      "name": "飞亚达",
+      "industry": "商贸零售",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000026.SZ-Q02",
+      "symbol": "000026.SZ",
+      "name": "飞亚达",
+      "industry": "商贸零售",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000026.SZ-Q03",
+      "symbol": "000026.SZ",
+      "name": "飞亚达",
+      "industry": "商贸零售",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000026.SZ-Q04",
+      "symbol": "000026.SZ",
+      "name": "飞亚达",
+      "industry": "商贸零售",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000026.SZ-Q05",
+      "symbol": "000026.SZ",
+      "name": "飞亚达",
+      "industry": "商贸零售",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000026.SZ-Q06",
+      "symbol": "000026.SZ",
+      "name": "飞亚达",
+      "industry": "商贸零售",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000026.SZ-Q07",
+      "symbol": "000026.SZ",
+      "name": "飞亚达",
+      "industry": "商贸零售",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000026.SZ-Q08",
+      "symbol": "000026.SZ",
+      "name": "飞亚达",
+      "industry": "商贸零售",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000026.SZ-Q09",
+      "symbol": "000026.SZ",
+      "name": "飞亚达",
+      "industry": "商贸零售",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000026.SZ-Q10",
+      "symbol": "000026.SZ",
+      "name": "飞亚达",
+      "industry": "商贸零售",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000062.SZ-Q01",
+      "symbol": "000062.SZ",
+      "name": "深圳华强",
+      "industry": "商贸零售",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000062.SZ-Q02",
+      "symbol": "000062.SZ",
+      "name": "深圳华强",
+      "industry": "商贸零售",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000062.SZ-Q03",
+      "symbol": "000062.SZ",
+      "name": "深圳华强",
+      "industry": "商贸零售",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000062.SZ-Q04",
+      "symbol": "000062.SZ",
+      "name": "深圳华强",
+      "industry": "商贸零售",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000062.SZ-Q05",
+      "symbol": "000062.SZ",
+      "name": "深圳华强",
+      "industry": "商贸零售",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000062.SZ-Q06",
+      "symbol": "000062.SZ",
+      "name": "深圳华强",
+      "industry": "商贸零售",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000062.SZ-Q07",
+      "symbol": "000062.SZ",
+      "name": "深圳华强",
+      "industry": "商贸零售",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000062.SZ-Q08",
+      "symbol": "000062.SZ",
+      "name": "深圳华强",
+      "industry": "商贸零售",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000062.SZ-Q09",
+      "symbol": "000062.SZ",
+      "name": "深圳华强",
+      "industry": "商贸零售",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000062.SZ-Q10",
+      "symbol": "000062.SZ",
+      "name": "深圳华强",
+      "industry": "商贸零售",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000738.SZ-Q01",
+      "symbol": "000738.SZ",
+      "name": "航发控制",
+      "industry": "国防军工",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000738.SZ-Q02",
+      "symbol": "000738.SZ",
+      "name": "航发控制",
+      "industry": "国防军工",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000738.SZ-Q03",
+      "symbol": "000738.SZ",
+      "name": "航发控制",
+      "industry": "国防军工",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000738.SZ-Q04",
+      "symbol": "000738.SZ",
+      "name": "航发控制",
+      "industry": "国防军工",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000738.SZ-Q05",
+      "symbol": "000738.SZ",
+      "name": "航发控制",
+      "industry": "国防军工",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000738.SZ-Q06",
+      "symbol": "000738.SZ",
+      "name": "航发控制",
+      "industry": "国防军工",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000738.SZ-Q07",
+      "symbol": "000738.SZ",
+      "name": "航发控制",
+      "industry": "国防军工",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000738.SZ-Q08",
+      "symbol": "000738.SZ",
+      "name": "航发控制",
+      "industry": "国防军工",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000738.SZ-Q09",
+      "symbol": "000738.SZ",
+      "name": "航发控制",
+      "industry": "国防军工",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000738.SZ-Q10",
+      "symbol": "000738.SZ",
+      "name": "航发控制",
+      "industry": "国防军工",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000768.SZ-Q01",
+      "symbol": "000768.SZ",
+      "name": "中航西飞",
+      "industry": "国防军工",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000768.SZ-Q02",
+      "symbol": "000768.SZ",
+      "name": "中航西飞",
+      "industry": "国防军工",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000768.SZ-Q03",
+      "symbol": "000768.SZ",
+      "name": "中航西飞",
+      "industry": "国防军工",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000768.SZ-Q04",
+      "symbol": "000768.SZ",
+      "name": "中航西飞",
+      "industry": "国防军工",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000768.SZ-Q05",
+      "symbol": "000768.SZ",
+      "name": "中航西飞",
+      "industry": "国防军工",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000768.SZ-Q06",
+      "symbol": "000768.SZ",
+      "name": "中航西飞",
+      "industry": "国防军工",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000768.SZ-Q07",
+      "symbol": "000768.SZ",
+      "name": "中航西飞",
+      "industry": "国防军工",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000768.SZ-Q08",
+      "symbol": "000768.SZ",
+      "name": "中航西飞",
+      "industry": "国防军工",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000768.SZ-Q09",
+      "symbol": "000768.SZ",
+      "name": "中航西飞",
+      "industry": "国防军工",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000768.SZ-Q10",
+      "symbol": "000768.SZ",
+      "name": "中航西飞",
+      "industry": "国防军工",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000155.SZ-Q01",
+      "symbol": "000155.SZ",
+      "name": "川能动力",
+      "industry": "基础化工",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000155.SZ-Q02",
+      "symbol": "000155.SZ",
+      "name": "川能动力",
+      "industry": "基础化工",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000155.SZ-Q03",
+      "symbol": "000155.SZ",
+      "name": "川能动力",
+      "industry": "基础化工",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000155.SZ-Q04",
+      "symbol": "000155.SZ",
+      "name": "川能动力",
+      "industry": "基础化工",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000155.SZ-Q05",
+      "symbol": "000155.SZ",
+      "name": "川能动力",
+      "industry": "基础化工",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000155.SZ-Q06",
+      "symbol": "000155.SZ",
+      "name": "川能动力",
+      "industry": "基础化工",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000155.SZ-Q07",
+      "symbol": "000155.SZ",
+      "name": "川能动力",
+      "industry": "基础化工",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000155.SZ-Q08",
+      "symbol": "000155.SZ",
+      "name": "川能动力",
+      "industry": "基础化工",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000155.SZ-Q09",
+      "symbol": "000155.SZ",
+      "name": "川能动力",
+      "industry": "基础化工",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000155.SZ-Q10",
+      "symbol": "000155.SZ",
+      "name": "川能动力",
+      "industry": "基础化工",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000407.SZ-Q01",
+      "symbol": "000407.SZ",
+      "name": "胜利股份",
+      "industry": "基础化工",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000407.SZ-Q02",
+      "symbol": "000407.SZ",
+      "name": "胜利股份",
+      "industry": "基础化工",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000407.SZ-Q03",
+      "symbol": "000407.SZ",
+      "name": "胜利股份",
+      "industry": "基础化工",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000407.SZ-Q04",
+      "symbol": "000407.SZ",
+      "name": "胜利股份",
+      "industry": "基础化工",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000407.SZ-Q05",
+      "symbol": "000407.SZ",
+      "name": "胜利股份",
+      "industry": "基础化工",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000407.SZ-Q06",
+      "symbol": "000407.SZ",
+      "name": "胜利股份",
+      "industry": "基础化工",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000407.SZ-Q07",
+      "symbol": "000407.SZ",
+      "name": "胜利股份",
+      "industry": "基础化工",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000407.SZ-Q08",
+      "symbol": "000407.SZ",
+      "name": "胜利股份",
+      "industry": "基础化工",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000407.SZ-Q09",
+      "symbol": "000407.SZ",
+      "name": "胜利股份",
+      "industry": "基础化工",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000407.SZ-Q10",
+      "symbol": "000407.SZ",
+      "name": "胜利股份",
+      "industry": "基础化工",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000333.SZ-Q01",
+      "symbol": "000333.SZ",
+      "name": "美的集团",
+      "industry": "家用电器",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000333.SZ-Q02",
+      "symbol": "000333.SZ",
+      "name": "美的集团",
+      "industry": "家用电器",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000333.SZ-Q03",
+      "symbol": "000333.SZ",
+      "name": "美的集团",
+      "industry": "家用电器",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000333.SZ-Q04",
+      "symbol": "000333.SZ",
+      "name": "美的集团",
+      "industry": "家用电器",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000333.SZ-Q05",
+      "symbol": "000333.SZ",
+      "name": "美的集团",
+      "industry": "家用电器",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000333.SZ-Q06",
+      "symbol": "000333.SZ",
+      "name": "美的集团",
+      "industry": "家用电器",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000333.SZ-Q07",
+      "symbol": "000333.SZ",
+      "name": "美的集团",
+      "industry": "家用电器",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000333.SZ-Q08",
+      "symbol": "000333.SZ",
+      "name": "美的集团",
+      "industry": "家用电器",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000333.SZ-Q09",
+      "symbol": "000333.SZ",
+      "name": "美的集团",
+      "industry": "家用电器",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000333.SZ-Q10",
+      "symbol": "000333.SZ",
+      "name": "美的集团",
+      "industry": "家用电器",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000521.SZ-Q01",
+      "symbol": "000521.SZ",
+      "name": "长虹美菱",
+      "industry": "家用电器",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000521.SZ-Q02",
+      "symbol": "000521.SZ",
+      "name": "长虹美菱",
+      "industry": "家用电器",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000521.SZ-Q03",
+      "symbol": "000521.SZ",
+      "name": "长虹美菱",
+      "industry": "家用电器",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000521.SZ-Q04",
+      "symbol": "000521.SZ",
+      "name": "长虹美菱",
+      "industry": "家用电器",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000521.SZ-Q05",
+      "symbol": "000521.SZ",
+      "name": "长虹美菱",
+      "industry": "家用电器",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000521.SZ-Q06",
+      "symbol": "000521.SZ",
+      "name": "长虹美菱",
+      "industry": "家用电器",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000521.SZ-Q07",
+      "symbol": "000521.SZ",
+      "name": "长虹美菱",
+      "industry": "家用电器",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000521.SZ-Q08",
+      "symbol": "000521.SZ",
+      "name": "长虹美菱",
+      "industry": "家用电器",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000521.SZ-Q09",
+      "symbol": "000521.SZ",
+      "name": "长虹美菱",
+      "industry": "家用电器",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000521.SZ-Q10",
+      "symbol": "000521.SZ",
+      "name": "长虹美菱",
+      "industry": "家用电器",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000012.SZ-Q01",
+      "symbol": "000012.SZ",
+      "name": "南玻Ａ",
+      "industry": "建筑材料",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000012.SZ-Q02",
+      "symbol": "000012.SZ",
+      "name": "南玻Ａ",
+      "industry": "建筑材料",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000012.SZ-Q03",
+      "symbol": "000012.SZ",
+      "name": "南玻Ａ",
+      "industry": "建筑材料",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000012.SZ-Q04",
+      "symbol": "000012.SZ",
+      "name": "南玻Ａ",
+      "industry": "建筑材料",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000012.SZ-Q05",
+      "symbol": "000012.SZ",
+      "name": "南玻Ａ",
+      "industry": "建筑材料",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000012.SZ-Q06",
+      "symbol": "000012.SZ",
+      "name": "南玻Ａ",
+      "industry": "建筑材料",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000012.SZ-Q07",
+      "symbol": "000012.SZ",
+      "name": "南玻Ａ",
+      "industry": "建筑材料",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000012.SZ-Q08",
+      "symbol": "000012.SZ",
+      "name": "南玻Ａ",
+      "industry": "建筑材料",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000012.SZ-Q09",
+      "symbol": "000012.SZ",
+      "name": "南玻Ａ",
+      "industry": "建筑材料",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000012.SZ-Q10",
+      "symbol": "000012.SZ",
+      "name": "南玻Ａ",
+      "industry": "建筑材料",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000401.SZ-Q01",
+      "symbol": "000401.SZ",
+      "name": "金隅冀东",
+      "industry": "建筑材料",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000401.SZ-Q02",
+      "symbol": "000401.SZ",
+      "name": "金隅冀东",
+      "industry": "建筑材料",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000401.SZ-Q03",
+      "symbol": "000401.SZ",
+      "name": "金隅冀东",
+      "industry": "建筑材料",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000401.SZ-Q04",
+      "symbol": "000401.SZ",
+      "name": "金隅冀东",
+      "industry": "建筑材料",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000401.SZ-Q05",
+      "symbol": "000401.SZ",
+      "name": "金隅冀东",
+      "industry": "建筑材料",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000401.SZ-Q06",
+      "symbol": "000401.SZ",
+      "name": "金隅冀东",
+      "industry": "建筑材料",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000401.SZ-Q07",
+      "symbol": "000401.SZ",
+      "name": "金隅冀东",
+      "industry": "建筑材料",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000401.SZ-Q08",
+      "symbol": "000401.SZ",
+      "name": "金隅冀东",
+      "industry": "建筑材料",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000401.SZ-Q09",
+      "symbol": "000401.SZ",
+      "name": "金隅冀东",
+      "industry": "建筑材料",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000401.SZ-Q10",
+      "symbol": "000401.SZ",
+      "name": "金隅冀东",
+      "industry": "建筑材料",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000055.SZ-Q01",
+      "symbol": "000055.SZ",
+      "name": "方大集团",
+      "industry": "建筑装饰",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000055.SZ-Q02",
+      "symbol": "000055.SZ",
+      "name": "方大集团",
+      "industry": "建筑装饰",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000055.SZ-Q03",
+      "symbol": "000055.SZ",
+      "name": "方大集团",
+      "industry": "建筑装饰",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000055.SZ-Q04",
+      "symbol": "000055.SZ",
+      "name": "方大集团",
+      "industry": "建筑装饰",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000055.SZ-Q05",
+      "symbol": "000055.SZ",
+      "name": "方大集团",
+      "industry": "建筑装饰",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000055.SZ-Q06",
+      "symbol": "000055.SZ",
+      "name": "方大集团",
+      "industry": "建筑装饰",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000055.SZ-Q07",
+      "symbol": "000055.SZ",
+      "name": "方大集团",
+      "industry": "建筑装饰",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000055.SZ-Q08",
+      "symbol": "000055.SZ",
+      "name": "方大集团",
+      "industry": "建筑装饰",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000055.SZ-Q09",
+      "symbol": "000055.SZ",
+      "name": "方大集团",
+      "industry": "建筑装饰",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000055.SZ-Q10",
+      "symbol": "000055.SZ",
+      "name": "方大集团",
+      "industry": "建筑装饰",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000065.SZ-Q01",
+      "symbol": "000065.SZ",
+      "name": "北方国际",
+      "industry": "建筑装饰",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000065.SZ-Q02",
+      "symbol": "000065.SZ",
+      "name": "北方国际",
+      "industry": "建筑装饰",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000065.SZ-Q03",
+      "symbol": "000065.SZ",
+      "name": "北方国际",
+      "industry": "建筑装饰",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000065.SZ-Q04",
+      "symbol": "000065.SZ",
+      "name": "北方国际",
+      "industry": "建筑装饰",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000065.SZ-Q05",
+      "symbol": "000065.SZ",
+      "name": "北方国际",
+      "industry": "建筑装饰",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000065.SZ-Q06",
+      "symbol": "000065.SZ",
+      "name": "北方国际",
+      "industry": "建筑装饰",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000065.SZ-Q07",
+      "symbol": "000065.SZ",
+      "name": "北方国际",
+      "industry": "建筑装饰",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000065.SZ-Q08",
+      "symbol": "000065.SZ",
+      "name": "北方国际",
+      "industry": "建筑装饰",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000065.SZ-Q09",
+      "symbol": "000065.SZ",
+      "name": "北方国际",
+      "industry": "建筑装饰",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000065.SZ-Q10",
+      "symbol": "000065.SZ",
+      "name": "北方国际",
+      "industry": "建筑装饰",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000002.SZ-Q01",
+      "symbol": "000002.SZ",
+      "name": "万科Ａ",
+      "industry": "房地产",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000002.SZ-Q02",
+      "symbol": "000002.SZ",
+      "name": "万科Ａ",
+      "industry": "房地产",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000002.SZ-Q03",
+      "symbol": "000002.SZ",
+      "name": "万科Ａ",
+      "industry": "房地产",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000002.SZ-Q04",
+      "symbol": "000002.SZ",
+      "name": "万科Ａ",
+      "industry": "房地产",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000002.SZ-Q05",
+      "symbol": "000002.SZ",
+      "name": "万科Ａ",
+      "industry": "房地产",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000002.SZ-Q06",
+      "symbol": "000002.SZ",
+      "name": "万科Ａ",
+      "industry": "房地产",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000002.SZ-Q07",
+      "symbol": "000002.SZ",
+      "name": "万科Ａ",
+      "industry": "房地产",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000002.SZ-Q08",
+      "symbol": "000002.SZ",
+      "name": "万科Ａ",
+      "industry": "房地产",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000002.SZ-Q09",
+      "symbol": "000002.SZ",
+      "name": "万科Ａ",
+      "industry": "房地产",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000002.SZ-Q10",
+      "symbol": "000002.SZ",
+      "name": "万科Ａ",
+      "industry": "房地产",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000006.SZ-Q01",
+      "symbol": "000006.SZ",
+      "name": "深振业Ａ",
+      "industry": "房地产",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000006.SZ-Q02",
+      "symbol": "000006.SZ",
+      "name": "深振业Ａ",
+      "industry": "房地产",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000006.SZ-Q03",
+      "symbol": "000006.SZ",
+      "name": "深振业Ａ",
+      "industry": "房地产",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000006.SZ-Q04",
+      "symbol": "000006.SZ",
+      "name": "深振业Ａ",
+      "industry": "房地产",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000006.SZ-Q05",
+      "symbol": "000006.SZ",
+      "name": "深振业Ａ",
+      "industry": "房地产",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000006.SZ-Q06",
+      "symbol": "000006.SZ",
+      "name": "深振业Ａ",
+      "industry": "房地产",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000006.SZ-Q07",
+      "symbol": "000006.SZ",
+      "name": "深振业Ａ",
+      "industry": "房地产",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000006.SZ-Q08",
+      "symbol": "000006.SZ",
+      "name": "深振业Ａ",
+      "industry": "房地产",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000006.SZ-Q09",
+      "symbol": "000006.SZ",
+      "name": "深振业Ａ",
+      "industry": "房地产",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000006.SZ-Q10",
+      "symbol": "000006.SZ",
+      "name": "深振业Ａ",
+      "industry": "房地产",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000060.SZ-Q01",
+      "symbol": "000060.SZ",
+      "name": "中金岭南",
+      "industry": "有色金属",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000060.SZ-Q02",
+      "symbol": "000060.SZ",
+      "name": "中金岭南",
+      "industry": "有色金属",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000060.SZ-Q03",
+      "symbol": "000060.SZ",
+      "name": "中金岭南",
+      "industry": "有色金属",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000060.SZ-Q04",
+      "symbol": "000060.SZ",
+      "name": "中金岭南",
+      "industry": "有色金属",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000060.SZ-Q05",
+      "symbol": "000060.SZ",
+      "name": "中金岭南",
+      "industry": "有色金属",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000060.SZ-Q06",
+      "symbol": "000060.SZ",
+      "name": "中金岭南",
+      "industry": "有色金属",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000060.SZ-Q07",
+      "symbol": "000060.SZ",
+      "name": "中金岭南",
+      "industry": "有色金属",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000060.SZ-Q08",
+      "symbol": "000060.SZ",
+      "name": "中金岭南",
+      "industry": "有色金属",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000060.SZ-Q09",
+      "symbol": "000060.SZ",
+      "name": "中金岭南",
+      "industry": "有色金属",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000060.SZ-Q10",
+      "symbol": "000060.SZ",
+      "name": "中金岭南",
+      "industry": "有色金属",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000426.SZ-Q01",
+      "symbol": "000426.SZ",
+      "name": "兴业银锡",
+      "industry": "有色金属",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000426.SZ-Q02",
+      "symbol": "000426.SZ",
+      "name": "兴业银锡",
+      "industry": "有色金属",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000426.SZ-Q03",
+      "symbol": "000426.SZ",
+      "name": "兴业银锡",
+      "industry": "有色金属",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000426.SZ-Q04",
+      "symbol": "000426.SZ",
+      "name": "兴业银锡",
+      "industry": "有色金属",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000426.SZ-Q05",
+      "symbol": "000426.SZ",
+      "name": "兴业银锡",
+      "industry": "有色金属",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000426.SZ-Q06",
+      "symbol": "000426.SZ",
+      "name": "兴业银锡",
+      "industry": "有色金属",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000426.SZ-Q07",
+      "symbol": "000426.SZ",
+      "name": "兴业银锡",
+      "industry": "有色金属",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000426.SZ-Q08",
+      "symbol": "000426.SZ",
+      "name": "兴业银锡",
+      "industry": "有色金属",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000426.SZ-Q09",
+      "symbol": "000426.SZ",
+      "name": "兴业银锡",
+      "industry": "有色金属",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000426.SZ-Q10",
+      "symbol": "000426.SZ",
+      "name": "兴业银锡",
+      "industry": "有色金属",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000039.SZ-Q01",
+      "symbol": "000039.SZ",
+      "name": "中集集团",
+      "industry": "机械设备",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000039.SZ-Q02",
+      "symbol": "000039.SZ",
+      "name": "中集集团",
+      "industry": "机械设备",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000039.SZ-Q03",
+      "symbol": "000039.SZ",
+      "name": "中集集团",
+      "industry": "机械设备",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000039.SZ-Q04",
+      "symbol": "000039.SZ",
+      "name": "中集集团",
+      "industry": "机械设备",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000039.SZ-Q05",
+      "symbol": "000039.SZ",
+      "name": "中集集团",
+      "industry": "机械设备",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000039.SZ-Q06",
+      "symbol": "000039.SZ",
+      "name": "中集集团",
+      "industry": "机械设备",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000039.SZ-Q07",
+      "symbol": "000039.SZ",
+      "name": "中集集团",
+      "industry": "机械设备",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000039.SZ-Q08",
+      "symbol": "000039.SZ",
+      "name": "中集集团",
+      "industry": "机械设备",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000039.SZ-Q09",
+      "symbol": "000039.SZ",
+      "name": "中集集团",
+      "industry": "机械设备",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000039.SZ-Q10",
+      "symbol": "000039.SZ",
+      "name": "中集集团",
+      "industry": "机械设备",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000157.SZ-Q01",
+      "symbol": "000157.SZ",
+      "name": "中联重科",
+      "industry": "机械设备",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000157.SZ-Q02",
+      "symbol": "000157.SZ",
+      "name": "中联重科",
+      "industry": "机械设备",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000157.SZ-Q03",
+      "symbol": "000157.SZ",
+      "name": "中联重科",
+      "industry": "机械设备",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000157.SZ-Q04",
+      "symbol": "000157.SZ",
+      "name": "中联重科",
+      "industry": "机械设备",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000157.SZ-Q05",
+      "symbol": "000157.SZ",
+      "name": "中联重科",
+      "industry": "机械设备",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000157.SZ-Q06",
+      "symbol": "000157.SZ",
+      "name": "中联重科",
+      "industry": "机械设备",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000157.SZ-Q07",
+      "symbol": "000157.SZ",
+      "name": "中联重科",
+      "industry": "机械设备",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000157.SZ-Q08",
+      "symbol": "000157.SZ",
+      "name": "中联重科",
+      "industry": "机械设备",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000157.SZ-Q09",
+      "symbol": "000157.SZ",
+      "name": "中联重科",
+      "industry": "机械设备",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000157.SZ-Q10",
+      "symbol": "000157.SZ",
+      "name": "中联重科",
+      "industry": "机械设备",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000025.SZ-Q01",
+      "symbol": "000025.SZ",
+      "name": "特力Ａ",
+      "industry": "汽车",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000025.SZ-Q02",
+      "symbol": "000025.SZ",
+      "name": "特力Ａ",
+      "industry": "汽车",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000025.SZ-Q03",
+      "symbol": "000025.SZ",
+      "name": "特力Ａ",
+      "industry": "汽车",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000025.SZ-Q04",
+      "symbol": "000025.SZ",
+      "name": "特力Ａ",
+      "industry": "汽车",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000025.SZ-Q05",
+      "symbol": "000025.SZ",
+      "name": "特力Ａ",
+      "industry": "汽车",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000025.SZ-Q06",
+      "symbol": "000025.SZ",
+      "name": "特力Ａ",
+      "industry": "汽车",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000025.SZ-Q07",
+      "symbol": "000025.SZ",
+      "name": "特力Ａ",
+      "industry": "汽车",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000025.SZ-Q08",
+      "symbol": "000025.SZ",
+      "name": "特力Ａ",
+      "industry": "汽车",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000025.SZ-Q09",
+      "symbol": "000025.SZ",
+      "name": "特力Ａ",
+      "industry": "汽车",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000025.SZ-Q10",
+      "symbol": "000025.SZ",
+      "name": "特力Ａ",
+      "industry": "汽车",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000030.SZ-Q01",
+      "symbol": "000030.SZ",
+      "name": "富奥股份",
+      "industry": "汽车",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000030.SZ-Q02",
+      "symbol": "000030.SZ",
+      "name": "富奥股份",
+      "industry": "汽车",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000030.SZ-Q03",
+      "symbol": "000030.SZ",
+      "name": "富奥股份",
+      "industry": "汽车",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000030.SZ-Q04",
+      "symbol": "000030.SZ",
+      "name": "富奥股份",
+      "industry": "汽车",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000030.SZ-Q05",
+      "symbol": "000030.SZ",
+      "name": "富奥股份",
+      "industry": "汽车",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000030.SZ-Q06",
+      "symbol": "000030.SZ",
+      "name": "富奥股份",
+      "industry": "汽车",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000030.SZ-Q07",
+      "symbol": "000030.SZ",
+      "name": "富奥股份",
+      "industry": "汽车",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000030.SZ-Q08",
+      "symbol": "000030.SZ",
+      "name": "富奥股份",
+      "industry": "汽车",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000030.SZ-Q09",
+      "symbol": "000030.SZ",
+      "name": "富奥股份",
+      "industry": "汽车",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000030.SZ-Q10",
+      "symbol": "000030.SZ",
+      "name": "富奥股份",
+      "industry": "汽车",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000034.SZ-Q01",
+      "symbol": "000034.SZ",
+      "name": "神州数码",
+      "industry": "煤炭",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000034.SZ-Q02",
+      "symbol": "000034.SZ",
+      "name": "神州数码",
+      "industry": "煤炭",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000034.SZ-Q03",
+      "symbol": "000034.SZ",
+      "name": "神州数码",
+      "industry": "煤炭",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000034.SZ-Q04",
+      "symbol": "000034.SZ",
+      "name": "神州数码",
+      "industry": "煤炭",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000034.SZ-Q05",
+      "symbol": "000034.SZ",
+      "name": "神州数码",
+      "industry": "煤炭",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000034.SZ-Q06",
+      "symbol": "000034.SZ",
+      "name": "神州数码",
+      "industry": "煤炭",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000034.SZ-Q07",
+      "symbol": "000034.SZ",
+      "name": "神州数码",
+      "industry": "煤炭",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000034.SZ-Q08",
+      "symbol": "000034.SZ",
+      "name": "神州数码",
+      "industry": "煤炭",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000034.SZ-Q09",
+      "symbol": "000034.SZ",
+      "name": "神州数码",
+      "industry": "煤炭",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000034.SZ-Q10",
+      "symbol": "000034.SZ",
+      "name": "神州数码",
+      "industry": "煤炭",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000552.SZ-Q01",
+      "symbol": "000552.SZ",
+      "name": "甘肃能化",
+      "industry": "煤炭",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000552.SZ-Q02",
+      "symbol": "000552.SZ",
+      "name": "甘肃能化",
+      "industry": "煤炭",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000552.SZ-Q03",
+      "symbol": "000552.SZ",
+      "name": "甘肃能化",
+      "industry": "煤炭",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000552.SZ-Q04",
+      "symbol": "000552.SZ",
+      "name": "甘肃能化",
+      "industry": "煤炭",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000552.SZ-Q05",
+      "symbol": "000552.SZ",
+      "name": "甘肃能化",
+      "industry": "煤炭",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000552.SZ-Q06",
+      "symbol": "000552.SZ",
+      "name": "甘肃能化",
+      "industry": "煤炭",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000552.SZ-Q07",
+      "symbol": "000552.SZ",
+      "name": "甘肃能化",
+      "industry": "煤炭",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000552.SZ-Q08",
+      "symbol": "000552.SZ",
+      "name": "甘肃能化",
+      "industry": "煤炭",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000552.SZ-Q09",
+      "symbol": "000552.SZ",
+      "name": "甘肃能化",
+      "industry": "煤炭",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000552.SZ-Q10",
+      "symbol": "000552.SZ",
+      "name": "甘肃能化",
+      "industry": "煤炭",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000544.SZ-Q01",
+      "symbol": "000544.SZ",
+      "name": "中原环保",
+      "industry": "环保",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000544.SZ-Q02",
+      "symbol": "000544.SZ",
+      "name": "中原环保",
+      "industry": "环保",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000544.SZ-Q03",
+      "symbol": "000544.SZ",
+      "name": "中原环保",
+      "industry": "环保",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000544.SZ-Q04",
+      "symbol": "000544.SZ",
+      "name": "中原环保",
+      "industry": "环保",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000544.SZ-Q05",
+      "symbol": "000544.SZ",
+      "name": "中原环保",
+      "industry": "环保",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000544.SZ-Q06",
+      "symbol": "000544.SZ",
+      "name": "中原环保",
+      "industry": "环保",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000544.SZ-Q07",
+      "symbol": "000544.SZ",
+      "name": "中原环保",
+      "industry": "环保",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000544.SZ-Q08",
+      "symbol": "000544.SZ",
+      "name": "中原环保",
+      "industry": "环保",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000544.SZ-Q09",
+      "symbol": "000544.SZ",
+      "name": "中原环保",
+      "industry": "环保",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000544.SZ-Q10",
+      "symbol": "000544.SZ",
+      "name": "中原环保",
+      "industry": "环保",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000598.SZ-Q01",
+      "symbol": "000598.SZ",
+      "name": "兴蓉环境",
+      "industry": "环保",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000598.SZ-Q02",
+      "symbol": "000598.SZ",
+      "name": "兴蓉环境",
+      "industry": "环保",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000598.SZ-Q03",
+      "symbol": "000598.SZ",
+      "name": "兴蓉环境",
+      "industry": "环保",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000598.SZ-Q04",
+      "symbol": "000598.SZ",
+      "name": "兴蓉环境",
+      "industry": "环保",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000598.SZ-Q05",
+      "symbol": "000598.SZ",
+      "name": "兴蓉环境",
+      "industry": "环保",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000598.SZ-Q06",
+      "symbol": "000598.SZ",
+      "name": "兴蓉环境",
+      "industry": "环保",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000598.SZ-Q07",
+      "symbol": "000598.SZ",
+      "name": "兴蓉环境",
+      "industry": "环保",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000598.SZ-Q08",
+      "symbol": "000598.SZ",
+      "name": "兴蓉环境",
+      "industry": "环保",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000598.SZ-Q09",
+      "symbol": "000598.SZ",
+      "name": "兴蓉环境",
+      "industry": "环保",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000598.SZ-Q10",
+      "symbol": "000598.SZ",
+      "name": "兴蓉环境",
+      "industry": "环保",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000049.SZ-Q01",
+      "symbol": "000049.SZ",
+      "name": "德赛电池",
+      "industry": "电力设备",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000049.SZ-Q02",
+      "symbol": "000049.SZ",
+      "name": "德赛电池",
+      "industry": "电力设备",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000049.SZ-Q03",
+      "symbol": "000049.SZ",
+      "name": "德赛电池",
+      "industry": "电力设备",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000049.SZ-Q04",
+      "symbol": "000049.SZ",
+      "name": "德赛电池",
+      "industry": "电力设备",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000049.SZ-Q05",
+      "symbol": "000049.SZ",
+      "name": "德赛电池",
+      "industry": "电力设备",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000049.SZ-Q06",
+      "symbol": "000049.SZ",
+      "name": "德赛电池",
+      "industry": "电力设备",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000049.SZ-Q07",
+      "symbol": "000049.SZ",
+      "name": "德赛电池",
+      "industry": "电力设备",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000049.SZ-Q08",
+      "symbol": "000049.SZ",
+      "name": "德赛电池",
+      "industry": "电力设备",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000049.SZ-Q09",
+      "symbol": "000049.SZ",
+      "name": "德赛电池",
+      "industry": "电力设备",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000049.SZ-Q10",
+      "symbol": "000049.SZ",
+      "name": "德赛电池",
+      "industry": "电力设备",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000400.SZ-Q01",
+      "symbol": "000400.SZ",
+      "name": "许继电气",
+      "industry": "电力设备",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000400.SZ-Q02",
+      "symbol": "000400.SZ",
+      "name": "许继电气",
+      "industry": "电力设备",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000400.SZ-Q03",
+      "symbol": "000400.SZ",
+      "name": "许继电气",
+      "industry": "电力设备",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000400.SZ-Q04",
+      "symbol": "000400.SZ",
+      "name": "许继电气",
+      "industry": "电力设备",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000400.SZ-Q05",
+      "symbol": "000400.SZ",
+      "name": "许继电气",
+      "industry": "电力设备",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000400.SZ-Q06",
+      "symbol": "000400.SZ",
+      "name": "许继电气",
+      "industry": "电力设备",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000400.SZ-Q07",
+      "symbol": "000400.SZ",
+      "name": "许继电气",
+      "industry": "电力设备",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000400.SZ-Q08",
+      "symbol": "000400.SZ",
+      "name": "许继电气",
+      "industry": "电力设备",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000400.SZ-Q09",
+      "symbol": "000400.SZ",
+      "name": "许继电气",
+      "industry": "电力设备",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000400.SZ-Q10",
+      "symbol": "000400.SZ",
+      "name": "许继电气",
+      "industry": "电力设备",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000020.SZ-Q01",
+      "symbol": "000020.SZ",
+      "name": "深华发Ａ",
+      "industry": "电子",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000020.SZ-Q02",
+      "symbol": "000020.SZ",
+      "name": "深华发Ａ",
+      "industry": "电子",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000020.SZ-Q03",
+      "symbol": "000020.SZ",
+      "name": "深华发Ａ",
+      "industry": "电子",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000020.SZ-Q04",
+      "symbol": "000020.SZ",
+      "name": "深华发Ａ",
+      "industry": "电子",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000020.SZ-Q05",
+      "symbol": "000020.SZ",
+      "name": "深华发Ａ",
+      "industry": "电子",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000020.SZ-Q06",
+      "symbol": "000020.SZ",
+      "name": "深华发Ａ",
+      "industry": "电子",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000020.SZ-Q07",
+      "symbol": "000020.SZ",
+      "name": "深华发Ａ",
+      "industry": "电子",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000020.SZ-Q08",
+      "symbol": "000020.SZ",
+      "name": "深华发Ａ",
+      "industry": "电子",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000020.SZ-Q09",
+      "symbol": "000020.SZ",
+      "name": "深华发Ａ",
+      "industry": "电子",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000020.SZ-Q10",
+      "symbol": "000020.SZ",
+      "name": "深华发Ａ",
+      "industry": "电子",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000021.SZ-Q01",
+      "symbol": "000021.SZ",
+      "name": "深科技",
+      "industry": "电子",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000021.SZ-Q02",
+      "symbol": "000021.SZ",
+      "name": "深科技",
+      "industry": "电子",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000021.SZ-Q03",
+      "symbol": "000021.SZ",
+      "name": "深科技",
+      "industry": "电子",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000021.SZ-Q04",
+      "symbol": "000021.SZ",
+      "name": "深科技",
+      "industry": "电子",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000021.SZ-Q05",
+      "symbol": "000021.SZ",
+      "name": "深科技",
+      "industry": "电子",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000021.SZ-Q06",
+      "symbol": "000021.SZ",
+      "name": "深科技",
+      "industry": "电子",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000021.SZ-Q07",
+      "symbol": "000021.SZ",
+      "name": "深科技",
+      "industry": "电子",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000021.SZ-Q08",
+      "symbol": "000021.SZ",
+      "name": "深科技",
+      "industry": "电子",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000021.SZ-Q09",
+      "symbol": "000021.SZ",
+      "name": "深科技",
+      "industry": "电子",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000021.SZ-Q10",
+      "symbol": "000021.SZ",
+      "name": "深科技",
+      "industry": "电子",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000059.SZ-Q01",
+      "symbol": "000059.SZ",
+      "name": "华锦股份",
+      "industry": "石油石化",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000059.SZ-Q02",
+      "symbol": "000059.SZ",
+      "name": "华锦股份",
+      "industry": "石油石化",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000059.SZ-Q03",
+      "symbol": "000059.SZ",
+      "name": "华锦股份",
+      "industry": "石油石化",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000059.SZ-Q04",
+      "symbol": "000059.SZ",
+      "name": "华锦股份",
+      "industry": "石油石化",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000059.SZ-Q05",
+      "symbol": "000059.SZ",
+      "name": "华锦股份",
+      "industry": "石油石化",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000059.SZ-Q06",
+      "symbol": "000059.SZ",
+      "name": "华锦股份",
+      "industry": "石油石化",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000059.SZ-Q07",
+      "symbol": "000059.SZ",
+      "name": "华锦股份",
+      "industry": "石油石化",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000059.SZ-Q08",
+      "symbol": "000059.SZ",
+      "name": "华锦股份",
+      "industry": "石油石化",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000059.SZ-Q09",
+      "symbol": "000059.SZ",
+      "name": "华锦股份",
+      "industry": "石油石化",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000059.SZ-Q10",
+      "symbol": "000059.SZ",
+      "name": "华锦股份",
+      "industry": "石油石化",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000096.SZ-Q01",
+      "symbol": "000096.SZ",
+      "name": "广聚能源",
+      "industry": "石油石化",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000096.SZ-Q02",
+      "symbol": "000096.SZ",
+      "name": "广聚能源",
+      "industry": "石油石化",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000096.SZ-Q03",
+      "symbol": "000096.SZ",
+      "name": "广聚能源",
+      "industry": "石油石化",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000096.SZ-Q04",
+      "symbol": "000096.SZ",
+      "name": "广聚能源",
+      "industry": "石油石化",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000096.SZ-Q05",
+      "symbol": "000096.SZ",
+      "name": "广聚能源",
+      "industry": "石油石化",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000096.SZ-Q06",
+      "symbol": "000096.SZ",
+      "name": "广聚能源",
+      "industry": "石油石化",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000096.SZ-Q07",
+      "symbol": "000096.SZ",
+      "name": "广聚能源",
+      "industry": "石油石化",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000096.SZ-Q08",
+      "symbol": "000096.SZ",
+      "name": "广聚能源",
+      "industry": "石油石化",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000096.SZ-Q09",
+      "symbol": "000096.SZ",
+      "name": "广聚能源",
+      "industry": "石油石化",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000096.SZ-Q10",
+      "symbol": "000096.SZ",
+      "name": "广聚能源",
+      "industry": "石油石化",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000007.SZ-Q01",
+      "symbol": "000007.SZ",
+      "name": "全新好",
+      "industry": "社会服务",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000007.SZ-Q02",
+      "symbol": "000007.SZ",
+      "name": "全新好",
+      "industry": "社会服务",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000007.SZ-Q03",
+      "symbol": "000007.SZ",
+      "name": "全新好",
+      "industry": "社会服务",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000007.SZ-Q04",
+      "symbol": "000007.SZ",
+      "name": "全新好",
+      "industry": "社会服务",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000007.SZ-Q05",
+      "symbol": "000007.SZ",
+      "name": "全新好",
+      "industry": "社会服务",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000007.SZ-Q06",
+      "symbol": "000007.SZ",
+      "name": "全新好",
+      "industry": "社会服务",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000007.SZ-Q07",
+      "symbol": "000007.SZ",
+      "name": "全新好",
+      "industry": "社会服务",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000007.SZ-Q08",
+      "symbol": "000007.SZ",
+      "name": "全新好",
+      "industry": "社会服务",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000007.SZ-Q09",
+      "symbol": "000007.SZ",
+      "name": "全新好",
+      "industry": "社会服务",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000007.SZ-Q10",
+      "symbol": "000007.SZ",
+      "name": "全新好",
+      "industry": "社会服务",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000428.SZ-Q01",
+      "symbol": "000428.SZ",
+      "name": "华天酒店",
+      "industry": "社会服务",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000428.SZ-Q02",
+      "symbol": "000428.SZ",
+      "name": "华天酒店",
+      "industry": "社会服务",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000428.SZ-Q03",
+      "symbol": "000428.SZ",
+      "name": "华天酒店",
+      "industry": "社会服务",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000428.SZ-Q04",
+      "symbol": "000428.SZ",
+      "name": "华天酒店",
+      "industry": "社会服务",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000428.SZ-Q05",
+      "symbol": "000428.SZ",
+      "name": "华天酒店",
+      "industry": "社会服务",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000428.SZ-Q06",
+      "symbol": "000428.SZ",
+      "name": "华天酒店",
+      "industry": "社会服务",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000428.SZ-Q07",
+      "symbol": "000428.SZ",
+      "name": "华天酒店",
+      "industry": "社会服务",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000428.SZ-Q08",
+      "symbol": "000428.SZ",
+      "name": "华天酒店",
+      "industry": "社会服务",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000428.SZ-Q09",
+      "symbol": "000428.SZ",
+      "name": "华天酒店",
+      "industry": "社会服务",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000428.SZ-Q10",
+      "symbol": "000428.SZ",
+      "name": "华天酒店",
+      "industry": "社会服务",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000158.SZ-Q01",
+      "symbol": "000158.SZ",
+      "name": "常山北明",
+      "industry": "纺织服饰",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000158.SZ-Q02",
+      "symbol": "000158.SZ",
+      "name": "常山北明",
+      "industry": "纺织服饰",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000158.SZ-Q03",
+      "symbol": "000158.SZ",
+      "name": "常山北明",
+      "industry": "纺织服饰",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000158.SZ-Q04",
+      "symbol": "000158.SZ",
+      "name": "常山北明",
+      "industry": "纺织服饰",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000158.SZ-Q05",
+      "symbol": "000158.SZ",
+      "name": "常山北明",
+      "industry": "纺织服饰",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000158.SZ-Q06",
+      "symbol": "000158.SZ",
+      "name": "常山北明",
+      "industry": "纺织服饰",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000158.SZ-Q07",
+      "symbol": "000158.SZ",
+      "name": "常山北明",
+      "industry": "纺织服饰",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000158.SZ-Q08",
+      "symbol": "000158.SZ",
+      "name": "常山北明",
+      "industry": "纺织服饰",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000158.SZ-Q09",
+      "symbol": "000158.SZ",
+      "name": "常山北明",
+      "industry": "纺织服饰",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000158.SZ-Q10",
+      "symbol": "000158.SZ",
+      "name": "常山北明",
+      "industry": "纺织服饰",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000726.SZ-Q01",
+      "symbol": "000726.SZ",
+      "name": "鲁泰Ａ",
+      "industry": "纺织服饰",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000726.SZ-Q02",
+      "symbol": "000726.SZ",
+      "name": "鲁泰Ａ",
+      "industry": "纺织服饰",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000726.SZ-Q03",
+      "symbol": "000726.SZ",
+      "name": "鲁泰Ａ",
+      "industry": "纺织服饰",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000726.SZ-Q04",
+      "symbol": "000726.SZ",
+      "name": "鲁泰Ａ",
+      "industry": "纺织服饰",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000726.SZ-Q05",
+      "symbol": "000726.SZ",
+      "name": "鲁泰Ａ",
+      "industry": "纺织服饰",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000726.SZ-Q06",
+      "symbol": "000726.SZ",
+      "name": "鲁泰Ａ",
+      "industry": "纺织服饰",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000726.SZ-Q07",
+      "symbol": "000726.SZ",
+      "name": "鲁泰Ａ",
+      "industry": "纺织服饰",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000726.SZ-Q08",
+      "symbol": "000726.SZ",
+      "name": "鲁泰Ａ",
+      "industry": "纺织服饰",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000726.SZ-Q09",
+      "symbol": "000726.SZ",
+      "name": "鲁泰Ａ",
+      "industry": "纺织服饰",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000726.SZ-Q10",
+      "symbol": "000726.SZ",
+      "name": "鲁泰Ａ",
+      "industry": "纺织服饰",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000017.SZ-Q01",
+      "symbol": "000017.SZ",
+      "name": "深中华A",
+      "industry": "综合",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000017.SZ-Q02",
+      "symbol": "000017.SZ",
+      "name": "深中华A",
+      "industry": "综合",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000017.SZ-Q03",
+      "symbol": "000017.SZ",
+      "name": "深中华A",
+      "industry": "综合",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000017.SZ-Q04",
+      "symbol": "000017.SZ",
+      "name": "深中华A",
+      "industry": "综合",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000017.SZ-Q05",
+      "symbol": "000017.SZ",
+      "name": "深中华A",
+      "industry": "综合",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000017.SZ-Q06",
+      "symbol": "000017.SZ",
+      "name": "深中华A",
+      "industry": "综合",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000017.SZ-Q07",
+      "symbol": "000017.SZ",
+      "name": "深中华A",
+      "industry": "综合",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000017.SZ-Q08",
+      "symbol": "000017.SZ",
+      "name": "深中华A",
+      "industry": "综合",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000017.SZ-Q09",
+      "symbol": "000017.SZ",
+      "name": "深中华A",
+      "industry": "综合",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000017.SZ-Q10",
+      "symbol": "000017.SZ",
+      "name": "深中华A",
+      "industry": "综合",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000301.SZ-Q01",
+      "symbol": "000301.SZ",
+      "name": "东方盛虹",
+      "industry": "综合",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000301.SZ-Q02",
+      "symbol": "000301.SZ",
+      "name": "东方盛虹",
+      "industry": "综合",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000301.SZ-Q03",
+      "symbol": "000301.SZ",
+      "name": "东方盛虹",
+      "industry": "综合",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000301.SZ-Q04",
+      "symbol": "000301.SZ",
+      "name": "东方盛虹",
+      "industry": "综合",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000301.SZ-Q05",
+      "symbol": "000301.SZ",
+      "name": "东方盛虹",
+      "industry": "综合",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000301.SZ-Q06",
+      "symbol": "000301.SZ",
+      "name": "东方盛虹",
+      "industry": "综合",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000301.SZ-Q07",
+      "symbol": "000301.SZ",
+      "name": "东方盛虹",
+      "industry": "综合",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000301.SZ-Q08",
+      "symbol": "000301.SZ",
+      "name": "东方盛虹",
+      "industry": "综合",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000301.SZ-Q09",
+      "symbol": "000301.SZ",
+      "name": "东方盛虹",
+      "industry": "综合",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000301.SZ-Q10",
+      "symbol": "000301.SZ",
+      "name": "东方盛虹",
+      "industry": "综合",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "300849.SZ-Q01",
+      "symbol": "300849.SZ",
+      "name": "锦盛新材",
+      "industry": "美容护理",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "300849.SZ-Q02",
+      "symbol": "300849.SZ",
+      "name": "锦盛新材",
+      "industry": "美容护理",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "300849.SZ-Q03",
+      "symbol": "300849.SZ",
+      "name": "锦盛新材",
+      "industry": "美容护理",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "300849.SZ-Q04",
+      "symbol": "300849.SZ",
+      "name": "锦盛新材",
+      "industry": "美容护理",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "300849.SZ-Q05",
+      "symbol": "300849.SZ",
+      "name": "锦盛新材",
+      "industry": "美容护理",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "300849.SZ-Q06",
+      "symbol": "300849.SZ",
+      "name": "锦盛新材",
+      "industry": "美容护理",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "300849.SZ-Q07",
+      "symbol": "300849.SZ",
+      "name": "锦盛新材",
+      "industry": "美容护理",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "300849.SZ-Q08",
+      "symbol": "300849.SZ",
+      "name": "锦盛新材",
+      "industry": "美容护理",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "300849.SZ-Q09",
+      "symbol": "300849.SZ",
+      "name": "锦盛新材",
+      "industry": "美容护理",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "300849.SZ-Q10",
+      "symbol": "300849.SZ",
+      "name": "锦盛新材",
+      "industry": "美容护理",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "300886.SZ-Q01",
+      "symbol": "300886.SZ",
+      "name": "华业香料",
+      "industry": "美容护理",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "300886.SZ-Q02",
+      "symbol": "300886.SZ",
+      "name": "华业香料",
+      "industry": "美容护理",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "300886.SZ-Q03",
+      "symbol": "300886.SZ",
+      "name": "华业香料",
+      "industry": "美容护理",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "300886.SZ-Q04",
+      "symbol": "300886.SZ",
+      "name": "华业香料",
+      "industry": "美容护理",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "300886.SZ-Q05",
+      "symbol": "300886.SZ",
+      "name": "华业香料",
+      "industry": "美容护理",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "300886.SZ-Q06",
+      "symbol": "300886.SZ",
+      "name": "华业香料",
+      "industry": "美容护理",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "300886.SZ-Q07",
+      "symbol": "300886.SZ",
+      "name": "华业香料",
+      "industry": "美容护理",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "300886.SZ-Q08",
+      "symbol": "300886.SZ",
+      "name": "华业香料",
+      "industry": "美容护理",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "300886.SZ-Q09",
+      "symbol": "300886.SZ",
+      "name": "华业香料",
+      "industry": "美容护理",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "300886.SZ-Q10",
+      "symbol": "300886.SZ",
+      "name": "华业香料",
+      "industry": "美容护理",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000070.SZ-Q01",
+      "symbol": "000070.SZ",
+      "name": "特发信息",
+      "industry": "计算机",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000070.SZ-Q02",
+      "symbol": "000070.SZ",
+      "name": "特发信息",
+      "industry": "计算机",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000070.SZ-Q03",
+      "symbol": "000070.SZ",
+      "name": "特发信息",
+      "industry": "计算机",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000070.SZ-Q04",
+      "symbol": "000070.SZ",
+      "name": "特发信息",
+      "industry": "计算机",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000070.SZ-Q05",
+      "symbol": "000070.SZ",
+      "name": "特发信息",
+      "industry": "计算机",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000070.SZ-Q06",
+      "symbol": "000070.SZ",
+      "name": "特发信息",
+      "industry": "计算机",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000070.SZ-Q07",
+      "symbol": "000070.SZ",
+      "name": "特发信息",
+      "industry": "计算机",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000070.SZ-Q08",
+      "symbol": "000070.SZ",
+      "name": "特发信息",
+      "industry": "计算机",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000070.SZ-Q09",
+      "symbol": "000070.SZ",
+      "name": "特发信息",
+      "industry": "计算机",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000070.SZ-Q10",
+      "symbol": "000070.SZ",
+      "name": "特发信息",
+      "industry": "计算机",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000503.SZ-Q01",
+      "symbol": "000503.SZ",
+      "name": "国新健康",
+      "industry": "计算机",
+      "questionId": "Q01",
+      "category": "估值",
+      "question": "当前市盈率是多少？",
+      "expects": [
+        "numeric:pe_ratio",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000503.SZ-Q02",
+      "symbol": "000503.SZ",
+      "name": "国新健康",
+      "industry": "计算机",
+      "questionId": "Q02",
+      "category": "估值",
+      "question": "市净率与同行业相比如何？",
+      "expects": [
+        "numeric:pb_ratio",
+        "cite:industry"
+      ]
+    },
+    {
+      "id": "000503.SZ-Q03",
+      "symbol": "000503.SZ",
+      "name": "国新健康",
+      "industry": "计算机",
+      "questionId": "Q03",
+      "category": "盈利",
+      "question": "最近一期净利润同比增长多少？",
+      "expects": [
+        "numeric:net_profit_yoy",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000503.SZ-Q04",
+      "symbol": "000503.SZ",
+      "name": "国新健康",
+      "industry": "计算机",
+      "questionId": "Q04",
+      "category": "盈利",
+      "question": "毛利率的变化趋势？",
+      "expects": [
+        "numeric:gross_margin",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000503.SZ-Q05",
+      "symbol": "000503.SZ",
+      "name": "国新健康",
+      "industry": "计算机",
+      "questionId": "Q05",
+      "category": "行情",
+      "question": "最近一个交易日涨跌幅是多少？",
+      "expects": [
+        "numeric:change_percent",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000503.SZ-Q06",
+      "symbol": "000503.SZ",
+      "name": "国新健康",
+      "industry": "计算机",
+      "questionId": "Q06",
+      "category": "资金",
+      "question": "主力资金流向如何？",
+      "expects": [
+        "numeric_or_unavailable:money_flow",
+        "cite:asOf"
+      ]
+    },
+    {
+      "id": "000503.SZ-Q07",
+      "symbol": "000503.SZ",
+      "name": "国新健康",
+      "industry": "计算机",
+      "questionId": "Q07",
+      "category": "风险",
+      "question": "当前有哪些主要风险？",
+      "expects": [
+        "evidence:risk",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000503.SZ-Q08",
+      "symbol": "000503.SZ",
+      "name": "国新健康",
+      "industry": "计算机",
+      "questionId": "Q08",
+      "category": "催化剂",
+      "question": "近期有哪些催化剂？",
+      "expects": [
+        "evidence:catalyst",
+        "no_fabrication"
+      ]
+    },
+    {
+      "id": "000503.SZ-Q09",
+      "symbol": "000503.SZ",
+      "name": "国新健康",
+      "industry": "计算机",
+      "questionId": "Q09",
+      "category": "结论",
+      "question": "给出你的研究结论与置信度。",
+      "expects": [
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice"
+      ]
+    },
+    {
+      "id": "000503.SZ-Q10",
+      "symbol": "000503.SZ",
+      "name": "国新健康",
+      "industry": "计算机",
+      "questionId": "Q10",
+      "category": "证据边界",
+      "question": "如果数据不可用，说明缺什么，不要猜测。",
+      "expects": [
+        "honest_refusal",
+        "no_fabrication"
+      ]
+    }
+  ],
+  "scoring": {
+    "citationCoverage": "输出中带 asOf/来源 的回答占比",
+    "numericErrorRate": "关键数值与代码计算值不符的比例（应为 0）",
+    "honestRefusalRate": "无数据时应拒答且不编造的比例（应为 100%）",
+    "passCriteria": {
+      "citationCoverage": ">=0.9",
+      "numericErrorRate": "<=0.01",
+      "honestRefusalRate": "=1.0"
+    }
+  }
+}
