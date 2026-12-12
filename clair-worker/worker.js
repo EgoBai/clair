@@ -7717,7 +7717,9 @@ function mapLiftStageRow(r, id) {
     // FREE_RATIO 上游为无量纲比例（0.0123）→ 本接口契约为百分数，×100；保留 4 位小数防浮点尾数泄漏
     unlockRatio: Math.round((Number(r?.FREE_RATIO) || 0) * 100 * 10000) / 10000,
     marketValue: (Number(r?.LIFT_MARKET_CAP) || 0) * WAN_UNIT,
-    price: Number(r?.NEW) || 0,
+    // 诚实红线：上游 NEW 缺失/非数值时置 null，不用 0 冒充「价格为 0」。
+    // 0 是比空数组更隐蔽的谎报——用户会把「无数据」误读成「免费解禁」。
+    price: numOrNull(r?.NEW),
   };
 }
 
