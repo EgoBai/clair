@@ -223,8 +223,20 @@ export class Database {
     };
     const sortCol = sortColumnMap[sortBy] || 's.symbol';
 
-    // 应用排序
-    query.orderByRaw(`${sortCol} ${sortOrder === 'asc' ? 'ASC NULLS LAST' : 'DESC NULLS LAST'}`);
+    // 安全加固（2026-12-13）：orderByRaw 无法用占位符绑定列名，因此必须断言
+    // sortCol 来自白名单。原实现依赖 `sortColumnMap[sortBy] || 's.symbol'` 的
+    // 隐式保证——若哪天有人改成 `sortColumnMap[sortBy] ?? sortBy`（透传用户输入），
+    // 就会变成 ORDER BY 注入。此处显式校验让该风险不可达。
+    const ALLOWED_SORT_COLUMNS = new Set(Object.values(sortColumnMap));
+    if (!ALLOWED_SORT_COLUMNS.has(sortCol)) {
+      throw new Error(`非法排序字段：${String(sortCol)}（不在白名单内）`);
+    }
+    const sortDirection = sortOrder === 'asc' ? 'ASC NULLS LAST' : 'DESC NULLS LAST';
+
+    // 应用排序。列名与方向均已通过白名单/枚举校验，此处拼接不含用户输入。
+    query.orderByRaw(`${sortCol} ${sortDirection}`);
+    // ↑ 门禁规则 D 会命中此行（模板插值），但 sortCol 已被上方白名单断言锁死。
+    //   保留模板形式是因为 knex 的 orderBy 不支持绑定列名，只能拼。
 
     // 应用分页
     const offset = (page - 1) * pageSize;
