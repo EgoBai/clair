@@ -768,11 +768,98 @@ function renderReport({ ruleA, ruleB, ruleC, allowlist, exemptions }) {
 // ---------------------------------------------------------------------------
 // 8. main
 // ---------------------------------------------------------------------------
+// 5c. 规则 D：SQL 拼接注入扫描（2026-12-13 新增，安全红线）
+// ---------------------------------------------------------------------------
+// 背景：app.ts:337 曾用字符串拼接构造 ILIKE 条件：
+//   chars.map(c => `name ILIKE '%${c}%'`).join(' AND ') → andWhereRaw(likeConditions)
+// q 来自 req.query.q 且逐字符拼接，sanitizeInput 黑名单不含单引号，
+// 可用 `'` 闭合后注入 OR 永真条件。已修复为参数化绑定。
+//
+// 判据：whereRaw / andWhereRaw / orderByRaw 的第一个参数若是**模板字符串且含 ${}**，
+//       或参数是变量且该变量在同一文件内由模板字符串拼接而来 → 阻断。
+// 放行：常量 SQL、参数化（whereRaw('... LIKE ?', [x])）——后者占位符由驱动绑定，安全。
+//
+// 无基线机制：命中即阻断。SQL 注入不允许「存量放行」，
+// 因为每一处都是可利用的漏洞，不存在「良性存量」。
+function scanRuleD() {
+  const ROOTS = [
+    path.join(REPO_ROOT, 'backend', 'src'),
+    path.join(REPO_ROOT, 'clair-worker'),
+  ];
+  const files = [];
+  for (const root of ROOTS) walk(root, files);
+  // 排除测试目录：测试里会故意保留危险写法作为对照（searchSqlInjection.test.ts），
+  // 那不是生产漏洞。门禁只守生产代码路径。
+  const prodFiles = files.filter((f) => !f.split(path.sep).includes('__tests__')
+    && !/\.test\.[jt]sx?$/.test(f));
+  prodFiles.sort();
+
+  // 模板字符串插值形态：`...${expr}...`
+  const TEMPLATE_INTERP_RE = /`[^`]*\$\{[^}]*\}[^`]*`/;
+  const RAW_CALL_RE = /\.(whereRaw|andWhereRaw|orWhereRaw|orderByRaw|havingRaw|selectRaw|joinRaw)\s*\(/g;
+
+  const results = [];
+  for (const abs of prodFiles) {
+    let src;
+    try { src = fs.readFileSync(abs, 'utf8'); } catch { continue; }
+    if (!/Raw\s*\(/.test(src)) continue;
+
+    const lines = src.split('\n');
+    RAW_CALL_RE.lastIndex = 0;
+    let m;
+    while ((m = RAW_CALL_RE.exec(src)) !== null) {
+      const lineNo = src.slice(0, m.index).split('\n').length;
+      // 取该调用到下一个分号或 3 行内的内容，判断首参形态
+      const window = lines.slice(lineNo - 1, lineNo + 2).join(' ');
+      const fn = m[1];
+
+      // 形态 1：模板字符串插值直接作为首参（最危险）
+      const directInterp = new RegExp(`\\.${fn}\\s*\\(\\s*` + '`[^`]*\\$\\{').test(window);
+      // 形态 2：首参是标识符，且该标识符在本文件由模板字符串拼接赋值
+      const argMatch = window.match(new RegExp(`\\.${fn}\\s*\\(\\s*([A-Za-z_$][\\w$]*)`));
+      let indirectInterp = false;
+      if (argMatch) {
+        const ident = argMatch[1];
+        const assignRe = new RegExp(`(?:const|let|var)\\s+${ident}\\s*=[^;]*` + '`[^`]*\\$\\{');
+        indirectInterp = assignRe.test(src);
+      }
+
+      // 放行：插值变量已被显式白名单断言锁死（列名无法用占位符绑定，
+      // 只能拼，但拼之前必须证明它来自白名单）。
+      // 识别形态：文件内存在 `ALLOWED_...` 常量集合，且对插值变量做了
+      // `.has(<ident>)` 校验并 throw。缺了校验的拼接仍会命中。
+      let whitelistGuarded = false;
+      if (directInterp) {
+        const interpIds = [...window.matchAll(/\$\{([A-Za-z_$][\w$]*)/g)].map((x) => x[1]);
+        for (const id of interpIds) {
+          const guardRe = new RegExp(
+            `ALLOWED[A-Z_]*\\s*=\\s*new Set[\\s\\S]{0,400}?\\.has\\(\\s*${id}\\s*\\)`,
+          );
+          const guardRe2 = new RegExp(`\\.has\\(\\s*${id}\\s*\\)[\\s\\S]{0,200}?throw`);
+          if (guardRe.test(src) || guardRe2.test(src)) whitelistGuarded = true;
+        }
+      }
+
+      if ((directInterp || indirectInterp) && !whitelistGuarded) {
+        results.push({
+          file: path.relative(REPO_ROOT, abs).split(path.sep).join('/'),
+          line: lineNo,
+          text: (lines[lineNo - 1] || '').trim().slice(0, 120),
+          kind: directInterp ? 'direct-template-interpolation' : 'variable-from-template-concat',
+        });
+      }
+    }
+  }
+  return results;
+}
+
+// ---------------------------------------------------------------------------
 function main() {
   const now = new Date();
   const ruleA = scanRuleA();
   const ruleB = scanRuleB();
   const ruleC = scanRuleC();
+  const ruleD = scanRuleD();
   const rulecBaseline = loadRulecBaseline();
   let rulecSplit = splitRulecByBaseline(ruleC, rulecBaseline);
   let rulecEntryCount = rulecBaseline.entries.length;
@@ -804,7 +891,9 @@ function main() {
   // R0′-11b：仅 --strict 下做窄口径台账同步校验（源 allowlist vs 已提交基线）
   const sync = STRICT ? checkBaselineSync(allowlist) : { ok: true, diffs: [] };
 
-  const fail = unexempted.length > 0 || !sync.ok || rulecSplit.fresh.length > 0 || rulecSplit.stale.length > 0;
+  // 规则 D（SQL 拼接）无基线：命中即阻断。注入漏洞不存在「良性存量」。
+  const fail = unexempted.length > 0 || !sync.ok || rulecSplit.fresh.length > 0
+    || rulecSplit.stale.length > 0 || ruleD.length > 0;
 
   const modeTags = [STRICT ? '--strict' : 'NON-BLOCKING'];
   if (UPDATE_BASELINE) modeTags.push('--update-baseline');
@@ -819,6 +908,7 @@ function main() {
   out.push(`注释/字符串提及(非违规): ${hits.comment.length}`);
   out.push(`规则B CONTRACT-MISSING : ${contractMissing.length} 文件`);
   out.push(`规则C 数值兜底(?? 0/-1) : ${ruleC.length} 处（基线内 ${rulecSplit.baselined.length} / 新增 ${rulecSplit.fresh.length} / 基线失效 ${rulecSplit.stale.length}；基线条目 ${rulecEntryCount}）`);
+  out.push(`规则D SQL拼接(注入)     : ${ruleD.length} 处（无基线，命中即阻断）`);
   out.push(`allowlist 条目         : ${allowlist.entries.length}（未命中 ${allowlist.entries.filter((e) => !exemptions.usedIds.has(e.id)).length}）`);
   out.push(`基线文件               : ${wroteBaseline ? `已写入 ${relOut}` : `未写（默认只读；需 --update-baseline 才写 ${relOut}）`}`);
 
@@ -878,10 +968,23 @@ function main() {
     if (!sync.ok) reasons.push('台账不同步');
     if (rulecSplit.fresh.length) reasons.push('规则 C 新增数值兜底');
     if (rulecSplit.stale.length) reasons.push('规则 C 基线失效（存量已修需收缩基线）');
-    out.push(reasons.length ? `[STRICT] 阻断项：${reasons.join(' + ')} → exit 1` : '[STRICT] 无未豁免 RED、无过期豁免、台账同步、规则 C 无新增 → exit 0');
+    if (ruleD.length) reasons.push(`规则 D SQL 拼接（${ruleD.length} 处，注入风险）`);
+    out.push(reasons.length ? `[STRICT] 阻断项：${reasons.join(' + ')} → exit 1` : '[STRICT] 无未豁免 RED、无过期豁免、台账同步、规则 C 无新增、规则 D 无命中 → exit 0');
   } else {
     out.push('[NON-BLOCKING] exit 0');
   }
+  // 规则 D 阻断明细（安全门禁必须可操作：只给计数等于无法修复）
+  if (ruleD.length) {
+    out.push('');
+    out.push('⛔ 规则 D 阻断明细（SQL 拼接注入风险，无基线）：');
+    for (const h of ruleD) {
+      out.push(`  ${h.file}:${h.line}  [${h.kind}]`);
+      out.push(`      ${h.text}`);
+    }
+    out.push('   修法：改用参数化绑定，如 .andWhere(\'name\', \'ilike\', pattern) 或 .whereRaw(\'name ILIKE ?\', [pattern])');
+    out.push('   若确认不可注入（如列名来自严格白名单），应改为显式白名单断言而非拼接。');
+  }
+
   process.stdout.write(out.join('\n') + '\n');
 
   process.exitCode = STRICT && fail ? 1 : 0;

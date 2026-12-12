@@ -333,11 +333,20 @@ app.get('/api/search', asyncHandler(async (req, res) => {
 
       // 如果精确匹配无结果，尝试逐字模糊匹配
       if (results.length === 0 && q.length >= 2) {
+        // 安全修复（2026-12-13）：原实现用字符串拼接构造条件
+        //   chars.map(c => `name ILIKE '%${c}%'`).join(' AND ') → andWhereRaw(likeConditions)
+        // q 来自 req.query.q 且逐字符拼接，而 sanitizeInput 的黑名单不含单引号，
+        // 可用 `'` 闭合后注入 OR 永真条件。改为 knex 参数化绑定。
         const chars = q.split('');
-        const likeConditions = chars.map(c => `name ILIKE '%${c}%'`).join(' AND ');
+        const likeBindings = chars.map((c) => `%${c}%`);
         results = await (getDb().connection as any)('stocks')
           .where('is_active', true)
-          .andWhereRaw(likeConditions)
+          .andWhere(function (this: any) {
+            // 每个字符一条参数化 ILIKE，条件之间 AND（语义与原实现一致）
+            for (const pattern of likeBindings) {
+              this.andWhere('name', 'ilike', pattern);
+            }
+          })
           .select('id', 'symbol', 'name', 'market', 'industry')
           .orderByRaw(`
             CASE
