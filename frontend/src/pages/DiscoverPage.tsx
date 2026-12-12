@@ -130,6 +130,20 @@ export function temperatureGaugeColor(score: number): string {
 }
 
 /**
+ * 指数涨跌幅的诚实渲染契约（D5 红线）。
+ * JS 陷阱：null >= 0 === true，直接比较会把「无数据」标成上涨并显示 +undefined%。
+ * 统一在此判空：无数据 → 中性态 + '—'，有数据 → 正常红涨绿跌。
+ */
+export function formatIndexChange(value: number | null | undefined): {
+  text: string;
+  tone: 'up' | 'down' | 'neutral';
+} {
+  if (value == null || !Number.isFinite(value)) return { text: '—', tone: 'neutral' };
+  const up = value >= 0;
+  return { text: `${up ? '+' : ''}${value.toFixed(2)}%`, tone: up ? 'up' : 'down' };
+}
+
+/**
  * 把后端 temperature 字段解析成「可直接渲染」的仪表盘契约。
  * score 为 null / 非有限数 / 缺失 → 走不可得分支，绝不退化成 0。
  */
@@ -1377,14 +1391,16 @@ const DiscoverPage: React.FC = () => {
         <div className="index-breadth-grid" style={{ gap: 12, marginBottom: 20 }}>
           <div className="index-grid" style={{ gap: 8 }}>
             {indices.map(idx => {
-              const up = idx.changePercent >= 0;
+              const change = formatIndexChange(idx.changePercent);
               return (
                 <div key={idx.symbol} onClick={() => navigate(`/index/${idx.symbol}`)} style={{ background: CARD_BG, borderRadius: 10, border: `1px solid ${BORDER}`, padding: '10px 12px', cursor: 'pointer' }}>
                   <div style={{ fontSize: 11, color: TEXT_SEC, display: 'flex', alignItems: 'center', gap: 4 }}>
                     {idx.name}<DataSourceBadge state={indicesSource} compact />
                   </div>
                   <div style={{ fontSize: 15, fontWeight: 700, fontFamily: 'monospace', color: TEXT }}>{idx.closePrice?.toLocaleString()}</div>
-                  <span style={{ fontSize: 12, fontWeight: 600, fontFamily: 'monospace', color: up ? COLOR_UP : COLOR_DOWN }}>{up ? '+' : ''}{idx.changePercent?.toFixed(2)}%</span>
+                  <span style={{ fontSize: 12, fontWeight: 600, fontFamily: 'monospace', color: change.tone === 'neutral' ? TEXT_SEC : change.tone === 'up' ? COLOR_UP : COLOR_DOWN }}>
+                    {change.text}
+                  </span>
                 </div>
               );
             })}
