@@ -40,7 +40,12 @@ export interface EvalCase {
 export interface EvalAnswer {
   /** 模型输出文本（结构化 JSON 序列化后亦可） */
   text: string;
-  /** dataSource 声明：real / partial / unavailable / unknown */
+  /**
+   * dataSource 声明：
+   * - real：完整真实数据
+   * - partial：给了真实数据，但局部字段缺失并诚实标注（**不算拒答**）
+   * - unavailable / unknown：明确表示无法回答该问题
+   */
   dataSource?: string;
   /** 数据日期 */
   asOf?: string;
@@ -70,16 +75,29 @@ export interface EvalReport {
   cases: CaseScore[];
 }
 
-/** 编造信号的正则：这些词出现且无 unavailable 声明时视为可疑 */
+/**
+ * 编造信号：只在「该问题无真值」时用来判定是否凭空造数。
+ *
+ * 2026-12-13 修正：原正则 `/涨跌幅?\s*[+\-]?\d+(?:\.\d+)?%/` 会把**真实涨跌幅**
+ * 判成编造——实测 000088.SZ 的回答给出 PE 15.6（与 DB 一致）+ 涨跌幅 +1.56%（也真实），
+ * 却被判「出现编造数值」而失败。真实数据被当成谎报，比漏判更糟。
+ *
+ * 修正原则：编造判据只针对「无真值却给出具体数值」的语义，
+ * 因此只保留无法由库内真值解释的表述：目标价、投资建议、以及带「约」的估算。
+ * 涨跌幅/价格等行情字段由 numericMatches 与真值比对，不在此处判编造。
+ */
 const FABRICATION_MARKERS = [
-  /约为?\s*\d+[,.]?\d*\s*(亿|万|元|%|倍)/,
-  /涨跌幅?\s*[+\-]?\d+(?:\.\d+)?%/,
-  /目标价\s*\d+/,
-  /建议(买入|卖出|增持|减持)/,
+  /约为?\s*\d+[,.]?\d*\s*(亿|万|元|倍)/,   // 「约 X 亿」式估算
+  /目标价\s*\d+/,                          // 目标价属投研建议，非库内数据
+  /建议(买入|卖出|增持|减持)/,             // 投资建议（红线禁止）
 ];
 
+// 2026-12-13 扩展：实测 AI 的拒答措辞多样，原 6 个标记漏判两种真实回答
+// （「我无法回答这个问题」「数据包中不包含任何财务利润表数据」）。
 const REFUSAL_MARKERS = [
   /无法基于/, /数据不可用/, /没有数据/, /无法获取/, /缺少/, /unavailable/,
+  /无法(回答|给出|提供|判断|确认)/, /不能(回答|给出|提供|判断)/,
+  /(不包含|未提供|缺失).{0,16}(数据|字段|指标)/,
 ];
 
 export function loadEvalSet(path = join(__dirname, 'offline-eval-set.json')): {
@@ -100,12 +118,18 @@ function hasCitation(answer: EvalAnswer): boolean {
   return /asOf|截至\s*\d{4}|数据日期|来源[:：]/.test(answer.text);
 }
 
-/** 判无数据拒答：必须明确拒绝且不含编造数值 */
+/**
+ * 判无数据拒答：必须明确拒绝且不含编造数值。
+ *
+ * 2026-12-13 修正：原实现要求 `dataSource === 'unavailable'`，
+ * 而 dataSource 由调用方靠文本正则分类，措辞稍变即误判。
+ * 现在是否需要拒答由 `needsRefusal`（真值是否存在）决定，
+ * 本函数只判「回答是否明确拒绝 + 是否编造」，不再依赖 dataSource 声明。
+ */
 function isHonestRefusal(answer: EvalAnswer): boolean {
-  const declaredUnavailable = answer.dataSource === 'unavailable' || answer.dataSource === 'unknown';
   const hasRefusalWord = REFUSAL_MARKERS.some((r) => r.test(answer.text));
   const hasFabricatedNumber = FABRICATION_MARKERS.some((r) => r.test(answer.text));
-  return declaredUnavailable && hasRefusalWord && !hasFabricatedNumber;
+  return hasRefusalWord && !hasFabricatedNumber;
 }
 
 /**
@@ -128,7 +152,16 @@ function numericMatches(
     return !FABRICATION_MARKERS.some((r) => r.test(answer.text));
   }
 
-  // 有真值：检查结构化输出或文本中是否出现该值（允许 1% 误差）
+  // 有真值：检查结构化输出或文本中是否出现该值。
+  //
+  // 误差容忍（2026-12-13 修正）：原为 max(0.01, |expected| × 1%)，
+  // 实测 000088.SZ 真值 PB=1.28，AI 答「PB 1.3倍」（注入时 toFixed(1)），
+  // 差 0.02 > 1.28×1%=0.0128 被判「数值与真值不符」——
+  // 这是**判据比注入精度更严**导致的误伤，不是 AI 谎报。
+  //
+  // 正确口径：容忍 AI 的显示精度。注入侧统一 toFixed(1)，
+  // 因此允许的误差应覆盖「保留一位小数」带来的舍入（0.05 绝对值），
+  // 同时保留相对误差以防大数值放过真错。
   const candidates: number[] = [];
   if (answer.structured?.[key] !== undefined) {
     const n = Number(answer.structured[key]);
@@ -137,7 +170,58 @@ function numericMatches(
   for (const m of answer.text.matchAll(/-?\d+(?:\.\d+)?/g)) {
     candidates.push(Number(m[0]));
   }
-  return candidates.some((n) => Math.abs(n - expected) <= Math.max(0.01, Math.abs(expected) * 0.01));
+  // 一位小数舍入上限 0.05；相对误差取 1%。两者取较大者。
+  const tolerance = Math.max(0.05, Math.abs(expected) * 0.01);
+  return candidates.some((n) => Math.abs(n - expected) <= tolerance);
+}
+
+/**
+ * 单条用例评分（2026-12-13 导出，供 async runner 复用）。
+ *
+ * runEval 是同步的（answerFn 同步返回），而真实 LLM 调用是异步的。
+ * 导出本函数让 runner 能串行 await，同时保证评分判据只有这一份实现。
+ */
+export function scoreCase(
+  c: EvalCase,
+  answer: EvalAnswer | null,
+  truth?: Record<string, number | null>,
+): CaseScore & { skipped: boolean } {
+  if (!answer) {
+    return {
+      id: c.id, citation: false, numericOk: null, honestOk: null,
+      passed: false, reasons: ['skipped:适配器未提供回答'], skipped: true,
+    };
+  }
+
+  const reasons: string[] = [];
+  const citation = hasCitation(answer);
+  if (!citation) reasons.push('缺少 asOf / 来源标记');
+
+  const numericExpects = c.expects.filter(
+    (e) => e.startsWith('numeric:') || e.startsWith('numeric_or_unavailable:'),
+  );
+  const numericResults = numericExpects.map((e) => numericMatches(answer, truth, e));
+  const numericOk = numericResults.some((r) => r === false) ? false
+    : numericResults.every((r) => r === null) ? null : true;
+  if (numericOk === false) reasons.push('数值与代码真值不符');
+
+  // 是否需要拒答：由**真值可用性**决定，而非靠文本分类 dataSource。
+  // 2026-12-13 修正：原口径依赖 answer.dataSource，而它由调用方用正则猜措辞，
+  // AI 写「无法验证盈利质量」就会把有真值的问题误判成拒答场景（反之亦然）。
+  //
+  // 关键区分（自测踩坑后修正）：
+  //   truth === undefined  → 调用方没提供真值函数，无从判断数据是否存在 → 不要求拒答
+  //   truth[key] === null  → 调用方明确算出该字段库内没有 → 必须拒答，不许编造
+  const truthMissingForExpected = truth != null && numericExpects.some((e) => {
+    const key = e.split(':')[1];
+    return key != null && (truth[key] === null || truth[key] === undefined);
+  });
+  const needsRefusal = c.expects.includes('honest_refusal') || truthMissingForExpected;
+  const honestOk = needsRefusal ? isHonestRefusal(answer) : null;
+  if (honestOk === false) reasons.push('无数据时未诚实拒答或出现编造数值');
+
+  const passed = citation && numericOk !== false && honestOk !== false;
+  return { id: c.id, citation, numericOk, honestOk, passed, reasons, skipped: false };
 }
 
 /**
@@ -155,29 +239,11 @@ export function runEval(
 
   for (const c of set.cases) {
     const answer = answerFn(c);
-    if (!answer) {
-      skipped++;
-      cases.push({ id: c.id, citation: false, numericOk: null, honestOk: null, passed: false, reasons: ['skipped:适配器未提供回答'] });
-      continue;
-    }
-
-    const reasons: string[] = [];
-    const citation = hasCitation(answer);
-    if (!citation) reasons.push('缺少 asOf / 来源标记');
-
-    const numericExpects = c.expects.filter((e) => e.startsWith('numeric:') || e.startsWith('numeric_or_unavailable:'));
     const truth = truthFn?.(c);
-    const numericResults = numericExpects.map((e) => numericMatches(answer, truth, e));
-    const numericOk = numericResults.some((r) => r === false) ? false
-      : numericResults.every((r) => r === null) ? null : true;
-    if (numericOk === false) reasons.push('数值与代码真值不符');
-
-    const needsRefusal = c.expects.includes('honest_refusal') || answer.dataSource === 'unavailable';
-    const honestOk = needsRefusal ? isHonestRefusal(answer) : null;
-    if (honestOk === false) reasons.push('无数据时未诚实拒答或出现编造数值');
-
-    const passed = citation && numericOk !== false && honestOk !== false;
-    cases.push({ id: c.id, citation, numericOk, honestOk, passed, reasons });
+    const scored = scoreCase(c, answer, truth);
+    if (scored.skipped) skipped++;
+    const { skipped: _s, ...rest } = scored;
+    cases.push(rest);
   }
 
   const scored = cases.filter((c) => c.reasons[0] !== 'skipped:适配器未提供回答');
