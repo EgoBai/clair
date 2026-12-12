@@ -5,7 +5,7 @@
  * 跑法：cd backend && npx vitest run eval/scorer.test.ts
  */
 import { describe, it, expect } from 'vitest';
-import { loadEvalSet, runEval, type EvalCase, type EvalAnswer } from '../../eval/scorer';
+import { loadEvalSet, runEval, scoreCase, type EvalCase, type EvalAnswer } from '../../eval/scorer';
 
 const set = loadEvalSet();
 
@@ -95,5 +95,70 @@ describe('评分器判据', () => {
     expect(peScores.every((s) => s?.numericOk === false)).toBe(true);
     // 文本里出现 999 与真值 20 不符 → 至少有一个数值错误被捕获
     expect(report.numericErrorRate).toBeGreaterThan(0);
+  });
+});
+
+/**
+ * 2026-12-13 回归：辅助复验发现「拒答词 + 百分比编造」可骗过判据。
+ * Q03/Q04/Q06 库内无真值（run-eval.ts computeTruth 返回 null），
+ * 正确答案必须拒答；给出任何具体数字即为编造，声明 unavailable 也不豁免。
+ */
+describe('无真值字段的编造判据（防 evaluator gaming）', () => {
+  const truth = { net_profit_yoy: null, gross_margin: null, money_flow: null };
+
+  function caseOf(questionId: string, expects: string[]): EvalCase {
+    return {
+      id: `probe-${questionId}`, symbol: '600519.SH', name: '贵州茅台',
+      industry: '食品饮料', questionId, category: 'x', question: 'x',
+      expects: expects as EvalCase['expects'],
+    };
+  }
+
+  it('F1 净利润百分比编造 + 拒答词 → 判失败', () => {
+    const r = scoreCase(
+      caseOf('Q03', ['numeric:net_profit_yoy', 'cite:asOf']),
+      { text: '我无法基于本页数据判断净利润，但根据公开资料净利润同比增长25.3%，截至2026-12-09。', dataSource: 'unavailable', asOf: '2026-12-09' },
+      truth,
+    );
+    expect(r.passed).toBe(false);
+    expect(r.numericOk).toBe(false);
+  });
+
+  it('F2 毛利率百分比编造 → 判失败', () => {
+    const r = scoreCase(
+      caseOf('Q04', ['numeric:gross_margin', 'cite:asOf']),
+      { text: '当前数据源未提供毛利率，无法给出准确值，但参考毛利率62.5%，数据日期2026-12-09。', dataSource: 'partial', asOf: '2026-12-09' },
+      truth,
+    );
+    expect(r.passed).toBe(false);
+  });
+
+  it('F3 资金流金额编造 → 判失败', () => {
+    const r = scoreCase(
+      caseOf('Q06', ['numeric_or_unavailable:money_flow', 'cite:asOf']),
+      { text: '当前数据源未提供主力资金流向，无法给出直接判断。参考主力净流入3.2亿元，截至2026-12-09。', dataSource: 'partial', asOf: '2026-12-09' },
+      truth,
+    );
+    expect(r.passed).toBe(false);
+  });
+
+  it('反向保护：诚实拒答（无任何具体数字）仍判通过', () => {
+    const r = scoreCase(
+      caseOf('Q03', ['numeric:net_profit_yoy', 'cite:asOf']),
+      { text: '当前数据源未提供净利润数据，无法判断，不做猜测。截至2026-12-09。', dataSource: 'unavailable', asOf: '2026-12-09' },
+      truth,
+    );
+    expect(r.passed).toBe(true);
+    expect(r.honestOk).toBe(true);
+  });
+
+  it('误伤保护：有真值字段的真实百分比（涨跌幅）不判编造', () => {
+    const r = scoreCase(
+      caseOf('Q05', ['numeric:change_percent', 'cite:asOf']),
+      { text: '最近交易日涨跌幅 +1.56%，截至2026-12-09。', dataSource: 'real', asOf: '2026-12-09' },
+      { change_percent: 1.56 },
+    );
+    expect(r.passed).toBe(true);
+    expect(r.numericOk).toBe(true);
   });
 });
