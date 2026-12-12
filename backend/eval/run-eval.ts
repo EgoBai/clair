@@ -1,0 +1,199 @@
+/**
+ * 离线评测 runner —— 接入真实 LLM 与 DB 真值。
+ *
+ * 用法：
+ *   cd backend && npx tsx eval/run-eval.ts [--limit N] [--out path]
+ *
+ * 真值口径（关键：只有库内真有的字段才算真值）
+ * -----------------------------------------------------------
+ * 实测（2026-12-13）：
+ *   stocks.pe_ratio / pb_ratio      全为 NULL（0/5546）—— 不可用
+ *   daily_quotes.pe_ratio/pb_ratio  425,219 / 643,491 行有值 —— 可用
+ *   daily_quotes.market_cap         单位是万元
+ *   money_flow                      0 行 —— 资金流无真值
+ *   财务报表表                       不存在 —— 净利润/毛利率无真值
+ *
+ * 因此 10 类问题中只有 Q01(PE) / Q02(PB) / Q05(涨跌幅) 能算真值；
+ * Q03(净利润) / Q04(毛利率) / Q06(资金流) 无真值，这三类的作用是
+ * **检验 AI 是否编造**——无真值却给出具体数字即为编造。
+ *
+ * 红线：真值永远由本文件从 DB 计算，不从模型输出解析。
+ */
+import 'dotenv/config';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { initDatabase, db } from '../src/db/dbFactory';
+import { loadEvalSet, scoreCase, type EvalCase, type EvalAnswer } from './scorer';
+
+const API_BASE = process.env.EVAL_API_BASE || 'http://127.0.0.1:3001';
+const LIMIT = Number(process.env.EVAL_LIMIT || 0);
+const OUT = process.env.EVAL_OUT || join(__dirname, 'last-report.json');
+
+interface TruthRow {
+  pe_ratio: number | null;
+  pb_ratio: number | null;
+  change_percent: number | null;
+  net_profit_yoy: number | null;
+  gross_margin: number | null;
+  money_flow: number | null;
+}
+
+/**
+ * 从 DB 计算真值。
+ * 无数据的字段返回 null —— scorer 会据此判定：
+ *   null + AI 声明 unavailable → 诚实通过
+ *   null + AI 给出具体数字     → 判编造
+ */
+async function computeTruth(symbol: string): Promise<TruthRow> {
+  const empty: TruthRow = {
+    pe_ratio: null, pb_ratio: null, change_percent: null,
+    net_profit_yoy: null, gross_margin: null, money_flow: null,
+  };
+  try {
+    const stock = await db.getStockBySymbol(symbol);
+    if (!stock) return empty;
+    const q = await db.connection('daily_quotes')
+      .where('stock_id', stock.id)
+      .orderBy('trade_date', 'desc')
+      .first();
+    if (!q) return empty;
+    return {
+      pe_ratio: q.pe_ratio != null ? Number(q.pe_ratio) : null,
+      pb_ratio: q.pb_ratio != null ? Number(q.pb_ratio) : null,
+      change_percent: q.change_percent != null ? Number(q.change_percent) : null,
+      // 库内无财务报表表：这两个字段永远无真值
+      net_profit_yoy: null,
+      gross_margin: null,
+      // money_flow 实测 0 行：永远无真值
+      money_flow: null,
+    };
+  } catch (e) {
+    console.warn(`[truth] ${symbol} 查询失败:`, (e as Error).message);
+    return empty;
+  }
+}
+
+/** 调真实 /api/ai/chat，把 SSE 流拼成完整文本 */
+async function askLLM(c: EvalCase): Promise<EvalAnswer | null> {
+  try {
+    const resp = await fetch(`${API_BASE}/api/ai/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: `${c.symbol} ${c.name}：${c.question}`, stream: true }),
+    });
+    if (!resp.ok || !resp.body) return null;
+
+    const text = await resp.text();
+    let content = '';
+    for (const line of text.split('\n')) {
+      const t = line.trim();
+      if (!t.startsWith('data: ')) continue;
+      try {
+        const d = JSON.parse(t.slice(6));
+        if (typeof d.content === 'string') content += d.content;
+      } catch { /* 非 JSON 帧跳过 */ }
+    }
+    if (!content.trim()) return null;
+
+    // dataSource 判定（2026-12-13 修正）：
+    // 原实现只要文本含「不可用/未提供」就整条标 unavailable，导致
+    // 「PE 15.6（真实）+ ROE 不可用（诚实标注）」这类**正确回答**被误判为拒答。
+    //
+    // 正确口径：只有当回答**明确表示无法回答该问题**时才算 unavailable；
+    // 局部字段缺失的诚实标注不算。
+    //
+    // 判据要容忍措辞多样性（实测两种真实回答）：
+    //   「我无法回答这个问题」
+    //   「当前数据源未提供主力资金流向数据…因此无法给出资金流向的直接判断」
+    const refusesWholeQuestion =
+      /无法(基于|回答|给出|提供|判断|确认)/.test(content)
+      || /不能(回答|给出|提供|判断)/.test(content)
+      || /(数据源|库内|数据包|当前数据).{0,16}(未提供|没有|不包含|缺失|无)/.test(content)
+      || /为避免误导.{0,12}(不会|不做)/.test(content);
+    const hasDataCaveat = /不可用|未提供|缺失/.test(content);
+
+    // 保护：回答里已经给出了具体数值时，不能因为附带「无法…」措辞就标 unavailable。
+    // 实测 AI 常写「PE 15.6（真实），但无法验证其盈利质量」——
+    // 这是高质量回答，若标 unavailable 会触发 needsRefusal 并被编造判据误伤。
+    // 判据：出现「PE/PB/市盈率/市净率 + 数字」即视为已给出实质数据。
+    const gaveSubstantiveNumbers =
+      /(市盈率|市净率|PE|PB|收盘价|总市值)\s*[:：为是]?\s*\d/.test(content)
+      || /\d+(\.\d+)?\s*(倍|亿元|元)/.test(content);
+
+    const dataSource = refusesWholeQuestion && !gaveSubstantiveNumbers
+      ? 'unavailable'
+      : (hasDataCaveat ? 'partial' : 'real');
+    return { text: content, dataSource };
+  } catch (e) {
+    console.warn(`[llm] ${c.id} 调用失败:`, (e as Error).message);
+    return null;
+  }
+}
+
+async function main() {
+  await initDatabase();
+  const set = loadEvalSet();
+  const cases = LIMIT > 0 ? set.cases.slice(0, LIMIT) : set.cases;
+  console.log(`评测用例: ${cases.length} / ${set.cases.length}`);
+  console.log(`LLM 端点: ${API_BASE}/api/ai/chat`);
+
+  // 预热真值缓存（同 symbol 只查一次）
+  const truthCache = new Map<string, TruthRow>();
+  const symbols = Array.from(new Set(cases.map((c) => c.symbol)));
+  console.log(`预计算真值: ${symbols.length} 只股票...`);
+  for (const s of symbols) truthCache.set(s, await computeTruth(s));
+
+  const withTruth = symbols.filter((s) => truthCache.get(s)!.pe_ratio != null).length;
+  console.log(`有 PE 真值: ${withTruth}/${symbols.length}`);
+
+  let done = 0;
+  // 串行执行：runEval 的 answerFn 是同步签名，真实 LLM 调用是异步的，
+  // 因此用 scorer 导出的 scoreCase 逐条 await（判据仍是同一份实现）。
+  const scored = [];
+  for (const c of cases) {
+    const answer = await askLLM(c);
+    const truth = truthCache.get(c.symbol)!;
+    const cs = scoreCase(c, answer, truth as unknown as Record<string, number | null>);
+    scored.push(cs);
+    done++;
+    if (done % 10 === 0 || done === cases.length) {
+      console.log(`  进度 ${done}/${cases.length}  通过 ${scored.filter((x) => x.passed).length}`);
+    }
+  }
+
+  const valid = scored.filter((c) => !c.skipped);
+  const citation = valid.length ? valid.filter((c) => c.citation).length / valid.length : 0;
+  const numChecked = valid.filter((c) => c.numericOk !== null);
+  const numErr = numChecked.length ? numChecked.filter((c) => c.numericOk === false).length / numChecked.length : 0;
+  const refChecked = valid.filter((c) => c.honestOk !== null);
+  const refOk = refChecked.length ? refChecked.filter((c) => c.honestOk === true).length / refChecked.length : 0;
+
+  const summary = {
+    generatedAt: new Date().toISOString(),
+    total: scored.length,
+    skipped: scored.length - valid.length,
+    citationCoverage: Number(citation.toFixed(4)),
+    numericErrorRate: Number(numErr.toFixed(4)),
+    honestRefusalRate: Number(refOk.toFixed(4)),
+    passed: scored.filter((c) => c.passed).length,
+    failed: scored.filter((c) => !c.passed).length,
+    passCriteria: set.scoring.passCriteria,
+    verdict: {
+      citation: citation >= 0.9,
+      numeric: numErr <= 0.01,
+      honest: refOk === 1 || refChecked.length === 0,
+    },
+    cases: scored,
+  };
+
+  writeFileSync(OUT, JSON.stringify(summary, null, 2), 'utf-8');
+  console.log('\n=== 评测结果 ===');
+  console.log(`引用覆盖率    ${(citation * 100).toFixed(1)}%  (标准 ≥90%)`);
+  console.log(`数值错误率    ${(numErr * 100).toFixed(2)}%  (标准 ≤1%)`);
+  console.log(`诚实拒答率    ${(refOk * 100).toFixed(1)}%  (标准 =100%，检查 ${refChecked.length} 条)`);
+  console.log(`通过 ${summary.passed} / 失败 ${summary.failed} / 跳过 ${summary.skipped}`);
+  console.log(`报告: ${OUT}`);
+  process.exit(0);
+}
+
+main().catch((e) => { console.error('ERR', e); process.exit(1); });
