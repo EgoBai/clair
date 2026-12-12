@@ -32,6 +32,7 @@ GitHub Pages 仅作展示窗口。不在当前计划内投入任何托管平台/
 3. `DECISION_LOG.md` 末 60 行 — 最近拍板的决定与代价
 4. `docs/rsi/dev-loop-v1.md` — 研发侧闭环与 E1–E5 证据体系
 5. `docs/harness/REGRESSION-ASSETS.md` — 已收口缺陷「靠什么再也回不来」
+6. `docs/harness/lessons/anti-patterns.md` — 反模式库（假绿/数据伪造/环境坑的**真实案例**与防复发手法；写结论、判数据、清进程前对照）
 
 ## 三、红线（违反即回滚）
 
@@ -47,7 +48,10 @@ GitHub Pages 仅作展示窗口。不在当前计划内投入任何托管平台/
 | 坑 | 正确做法 |
 |---|---|
 | 沙箱 `grep` 是坏 shim（静默丢输出） | 一律用 `rg` |
-| 全量 `tsc --noEmit` / vitest / `vite build` 会 OOM 出假错 | 单文件 `esbuild --bundle --packages=external --outfile=/dev/null`；定向单文件测试 |
+| 沙箱 broker socket ENOENT → Bash/Grep 全失效 | 停止并上报，**静态推断不得当结论执行**；给出解除阻塞后必跑的第一条命令（见 anti-patterns AP-9） |
+| `git push` 报 502 | 真凶常是 `.git/config` 里残留的失效代理端口：`env -u HTTP_PROXY -u HTTPS_PROXY … git push` 直连即过；**勿改 git config**（会残留死端口） |
+| 429 额度耗尽会整片阻断子 Agent | 派工前先看额度；耗尽时由主 Agent 亲自收口，不派新工单 |
+| 全量 `tsc --noEmit` / vitest / `vite build` 会 OOM 出假错 | 单文件 `esbuild --bundle --packages=external --outfile=/dev/null`；定向单文件测试。**esbuild 只挡语法错、不查类型**（见 anti-patterns AP-11） |
 | 探测回环被 HTTPS_PROXY 拦成 502 | `curl --noproxy '*'` |
 | `tsx` 无热重载 | 改完起新实例；用独占高位端口 |
 | **禁止** `pkill -f "tsx src/index.ts"` | 宽模式会误杀他人实例（已发生过）。用 `bash scripts/dev/down.sh`（只杀记录的 PID） |
