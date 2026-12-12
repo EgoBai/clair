@@ -120,11 +120,53 @@ router.post('/ai/chat', asyncHandler(async (req: Request, res: Response) => {
 
     // 如果有symbol参数，注入个股数据
     let stockContext = '';
-    const symbol = req.body.symbol;
+    // 2026-12-13：优先用显式 symbol，其次从自然语言消息里识别。
+    // 原实现只认 req.body.symbol，导致「600707.SH 市盈率是多少」这类提问拿不到任何
+    // 个股上下文，AI 只能对库内明明有数据的 PE/PB 问题拒答。
+    const symbol = req.body.symbol || extractSymbolFromMessage(message);
     if (symbol) {
-      const stock = await db.connection('stocks').where('symbol', symbol).first();
-      if (stock) {
-        stockContext = `\n\n【当前股票】${stock.name}(${stock.symbol}) — 价格${stock.current_price}, 涨幅${stock.change_percent}%, 行业${stock.industry}, 市值${(Number(stock.market_cap)/1e4).toFixed(0)}亿`;
+      // 改用 resolveStockData：它走 getStockWithLatestQuote → daily_quotes，
+      // 能拿到 PE/PB/市值。原实现直接查 stocks 表，而该表 pe_ratio/pb_ratio
+      // 实测全为 NULL（0/5546），即使传了 symbol 也注入不了估值。
+      const { stockData, dataSource } = await resolveStockData(symbol);
+      if (dataSource !== 'demo') {
+        const sd = stockData as Record<string, string | null>;
+        const fmt = (v: string | null | undefined, unit = '') => (v == null || v === '' ? '不可用' : `${v}${unit}`);
+        // 单独取数据日期：resolveStockData 不返回 tradeDate（它被 diagnose 等端点复用，
+        // 加字段会改变那些端点的输出）。AI 必须能引用数据日期，否则无法满足引用契约。
+        // 用 getStockBySymbol 而非裸 where：前者走 symbolCandidates 规范化，
+        // 裸码/带后缀/sh.600519 等写法都能命中同一只股票。
+        const stockRow = await db.getStockBySymbol(symbol);
+        const quoteRow = stockRow
+          ? await db.connection('daily_quotes').where('stock_id', stockRow.id).orderBy('trade_date', 'desc').first()
+          : null;
+        // 时区陷阱（实测）：PG 驱动把 date 列返回成 UTC 表示的本地零点
+        // （trade_date 2026-12-08 → "2026-12-07T16:00:00.000Z"），
+        // 用 toISOString().slice(0,10) 会得到 12-07 —— AI 会引用错误的数据日期。
+        // 必须用本地年月日格式化。
+        const toLocalDate = (d: unknown): string => {
+          const dt = new Date(d as string);
+          if (Number.isNaN(dt.getTime())) return '不可用';
+          return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+        };
+        const asOf = quoteRow?.trade_date ? toLocalDate(quoteRow.trade_date) : '不可用';
+        // market_cap 在 daily_quotes 中的单位是**万元**（实测 max=6468703000 万元），
+        // 需先换算成亿元再展示。resolveStockData 按 /1e8 算会把万元当元，
+        // 结果 toFixed(0) 得 0 —— AI 会如实报告「市值 0 亿元」，属于诚实但错误的注入。
+        const rawCap = quoteRow?.market_cap;
+        const marketCapYi = rawCap != null && Number.isFinite(Number(rawCap))
+          ? (Number(rawCap) / 1e4).toFixed(0)
+          : null;
+        stockContext = `\n\n【当前股票】${sd.name}(${sd.symbol}) — 行业${sd.industry}`
+          + `\n- 收盘价 ${fmt(sd.price, '元')}，涨跌幅 ${fmt(sd.change, '%')}`
+          + `\n- 市盈率(PE) ${fmt(sd.pe)}，市净率(PB) ${fmt(sd.pb)}，ROE ${fmt(sd.roe, '%')}`
+          + `\n- 总市值 ${fmt(marketCapYi, '亿元')}`
+          + `\n- 技术指标：MA5 ${fmt(sd.ma5)}，MA20 ${fmt(sd.ma20)}，MA60 ${fmt(sd.ma60)}，MACD ${fmt(sd.macd)}，RSI ${fmt(sd.rsi)}`
+          + `\n- 数据日期 asOf：${asOf}`
+          + `\n- 数据来源：${dataSource === 'real' ? '库内真实行情' : '部分真实（行情缺失）'}`;
+      } else {
+        // 无真实数据时显式告知 AI 不可用，禁止它凭行业常识编造个股数值
+        stockContext = `\n\n【当前股票】${symbol} — 库内无该股行情数据，禁止编造任何价格/估值数值。`;
       }
     }
 
@@ -339,6 +381,30 @@ function buildDemoStockData(symbol: string): Record<string, unknown> {
 //   - 股票行在、最新行情缺失 → 'partial'（股票身份/行业/技术/财务可能是真的，
 //     但 price/change/pe/pb/marketCap 全为 null——此时标 real 等于用空值给 AI 结论背书）
 //   - 股票行都查不到 / 查询异常 → 'demo'（确定性演示数据，明示 demo，不冒充真实）
+/**
+ * 从用户自然语言消息中识别股票代码。
+ *
+ * 背景（2026-12-13 实测缺陷）：`/ai/chat` 原先只在 `req.body.symbol` 显式传入时
+ * 才注入个股上下文。用户以自然语言提问「600707.SH 彩虹股份当前市盈率是多少」时
+ * 不传 symbol，AI 拿不到任何个股数据，只能对**库内明明有数据**的 PE/PB 问题拒答。
+ *
+ * 识别三类写法：
+ * - 带后缀：600707.SH / 000001.SZ / 300750.sz
+ * - 裸六位码：600707（需 6 开头或 0/3 开头，避免误抓年份、金额）
+ * - 不处理中文简称——同名/简称歧义大，宁可漏识别也不误识别（诚实优先）
+ */
+const SYMBOL_WITH_SUFFIX_RE = /\b([036]\d{5})\.(SH|SZ|BJ)\b/i;
+const SYMBOL_BARE_RE = /(?:^|[^\d.])([036]\d{5})(?![\d.])/;
+
+export function extractSymbolFromMessage(message: string): string | null {
+  if (!message) return null;
+  const withSuffix = message.match(SYMBOL_WITH_SUFFIX_RE);
+  if (withSuffix) return `${withSuffix[1]}.${withSuffix[2].toUpperCase()}`;
+  const bare = message.match(SYMBOL_BARE_RE);
+  if (bare) return bare[1];
+  return null;
+}
+
 async function resolveStockData(symbol: string): Promise<{
   stockData: Record<string, unknown>;
   dataSource: 'real' | 'partial' | 'demo';
