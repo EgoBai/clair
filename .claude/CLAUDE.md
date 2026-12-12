@@ -1,12 +1,14 @@
 # Clair (澄观) — Agent 操作手册
 
-> ⚠️ **2026-11-04 状态声明（勿跳过）**
-> - 本文件已**不再是唯一入口**。跨 harness 通用入口是仓库根 `AGENTS.md`；开工必读清单见其 §二。
-> - 下方「当前状态 (Phase 14)」与「Agent 分工（Hermes 主导）」两节**已过期**：测试数、部署形态、主导角色均已变。
->   现行事实以 `docs/harness/TICKET-LEDGER.md`（工单状态）、`DECISION_LOG.md`（决策）、
->   `docs/harness/CO-AGENT-CONTRACT.md`（双 harness 权责）为准。
-> - 「质量门禁」一节仍有效，但 `tsc --noEmit` / 全量 vitest 在本机会 OOM 出假错，
->   实际做法见 `AGENTS.md` §四。
+> ⚠️ **状态声明（2026-12-13 强化，勿跳过）**
+> - 本文件已**不再是唯一入口**。跨 harness 通用入口是仓库根 `AGENTS.md`；开工必读清单见其 **§二**（含 anti-patterns 反模式库）。
+> - **以下三节已过期，一律不得作为事实依据**：
+>   1. 「当前状态 (Phase 14)」— 测试数 / AI 端点数 / 股票数 / 部署形态均是 2026-07 快照。
+>   2. 「Agent 分工（Hermes 主导）」— 主导方已改为 WorkBuddy 主 Agent（D77），见 AGENTS.md §一。
+>   3. 「质量门禁」里的 `npx tsc --noEmit` / `npx vitest run` 全量写法 — 本机 OOM 出假错，实际做法见 AGENTS.md §四。
+> - 现行事实源：`docs/harness/TICKET-LEDGER.md`（工单）、`DECISION_LOG.md`（决策）、
+>   `docs/harness/CO-AGENT-CONTRACT.md`（权责）、`AGENTS.md`（入口与环境）。
+> - 读到本文件与上述任一真源冲突时，**一律以真源为准，不要在本文件里找答案**。
 
 > 本文件是所有 Agent（MiMoCode/Hermes/子Agent）的**历史入口上下文**。
 > 每次新 session 启动时必须读取。
