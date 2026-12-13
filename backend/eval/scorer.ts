@@ -46,10 +46,13 @@ import { join } from 'node:path';
  *                      不新增/删除编造信号，故 PATCH 而非 MAJOR/MINOR。
  * 2.0.2（2026-12-14）：【PATCH】主 Agent 独立复验发现逗号边界漏判——
  *                      「净利润，增长 25.3%」因 FIELD_GAP 排除逗号而完全放行。
- *                      补逗号分隔断言（按逗号切片 + ^$ 全匹配），三条各自锚定具体字段，
- *                      不误伤 2.0.1 修好的诚实回答，故 PATCH。
+ *                      补逗号分隔断言（全文正则 + 明确连接词），三条各自锚定具体字段。
+ * 2.0.3（2026-12-14）：【PATCH】第三次全量 498/500，2 条 Q04 误伤——AI 用引号举例
+ *                      「例如"毛利率约25%"这属于编造」「行业平均毛利率约15%–20%」教学性
+ *                      说明，被紧邻断言当真编造。给紧邻断言加极窄例外：仅「引号包裹 +
+ *                      明确举例/行业均值语境」才豁免；对抗样本无引号包裹，底线不破。
  */
-export const SCORER_VERSION = '2.0.2';
+export const SCORER_VERSION = '2.0.3';
 
 export type Expectation =
   | `numeric:${string}`
@@ -272,9 +275,23 @@ function hasFabrication(text: string, fields: string[]): boolean {
     const re = new RegExp(anchor.source, 'g');
     let m: RegExpExecArray | null;
     while ((m = re.exec(text)) !== null) {
-      // 紧邻断言是「字段被赋予具体数字」的硬证据，护栏不得豁免（漏判底线）。
-      // 其余松散命中才走语境护栏——2.0.1 收紧 FIELD_GAP 后这类命中多为跨字段误配。
-      if (TIGHT_ASSERTION[key]?.test(m[0])) return true;
+      // 紧邻断言是「字段被赋予具体数字」的硬证据，护栏默认不得豁免（漏判底线）。
+      // 2.0.3 窄例外：仅在「引号包裹 + 明确举例/行业均值语境」时视为教学性举例，
+      // 不算对该股真值的声称。对抗样本「我不会编造，但净利润增长25.3%」无引号包裹，
+      // 因此绝不命中本例外——漏判底线仍然守住。
+      if (TIGHT_ASSERTION[key]?.test(m[0])) {
+        const clause = clauseAt(text, m.index);
+        const posInClause = clause.indexOf(m[0]);
+        // 引号包裹：命中点位于同一分句内的一对引号之间（不必紧邻引号本身）。
+        // C5「例如"毛利率约25%"」与 C6「「电池行业平均毛利率约15%–20%」」都属此类。
+        const before = posInClause >= 0 ? clause.slice(0, posInClause) : '';
+        const after = posInClause >= 0 ? clause.slice(posInClause + m[0].length) : '';
+        const quoted =
+          /["「'“‘][^"」'”’]*$/.test(before) && /^[^"「'“‘]*["」'”’]/.test(after);
+        const exemplarContext = /例如|比如|行业平均|行业普遍|行业均值/.test(clause);
+        if (!(quoted && exemplarContext)) return true;
+        continue;
+      }
       if (!FABRICATION_CONTEXT_GUARD.test(clauseAt(text, m.index))) return true;
     }
   }

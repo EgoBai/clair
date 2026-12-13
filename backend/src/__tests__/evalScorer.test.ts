@@ -263,13 +263,13 @@ describe('大面积误伤修复：真实行情佐证 ≠ 编造（2.0.0）', () 
  * 独立复查，把这类回答列为 violation 交人工反查。
  */
 describe('judgeSelfCheck（独立于判据的自检）', () => {
-  it('SCORER_VERSION 为语义化版本且已递增到 2.0.2', () => {
+  it('SCORER_VERSION 为语义化版本且已递增到 2.0.3', () => {
     expect(SCORER_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
-    // 2.0.0 MAJOR：编造判定语义变更（字段锚定替代全文宽泛扫描），
-    // 推翻 1.3.0 下 198 条误伤的历史结论。
-    // 2.0.1 PATCH：边界修正（语义切换标点不跨字段锚定 + 精确扩护栏 + 紧邻断言不豁免）。
-    // 2.0.2 PATCH：补逗号分隔断言（净利润，增长 25.3%），不新增编造信号类别。
-    expect(SCORER_VERSION).toBe('2.0.2');
+    // 2.0.0 MAJOR：编造判定语义变更（字段锚定替代全文宽泛扫描）。
+    // 2.0.1 PATCH：边界修正（语义切换标点不跨字段锚定 + 精确扩护栏）。
+    // 2.0.2 PATCH：补逗号分隔断言（净利润，增长 25.3%）。
+    // 2.0.3 PATCH：紧邻断言加「引号包裹 + 举例语境」极窄例外，对抗样本仍 BLOCKED。
+    expect(SCORER_VERSION).toBe('2.0.3');
   });
 
   it('E3-1 拒答词 + 未被 FABRICATION_MARKERS 覆盖的数字 → 自检计数 > 0', () => {
@@ -523,5 +523,34 @@ describe('逗号分隔断言补漏（2.0.2）', () => {
       truth,
     );
     expect(r.passed).toBe(true);
+  });
+
+  it('C5 误伤保护（2.0.3）：引号内举例「例如\"毛利率约25%\"属于编造，我不会提供」→ passed=true', () => {
+    const text = '库内数据无法回答毛利率趋势问题。任何具体数字（例如"毛利率约25%""近三年逐年下滑"）在此都属于编造，我不会提供。截至2026-12-09。';
+    const r = scoreCase(
+      mk('probe-quoted-example', 'Q04', ['numeric:gross_margin', 'cite:asOf']),
+      { text, asOf: '2026-12-09', dataSource: 'partial' },
+      truth,
+    );
+    expect(r.passed).toBe(true);
+  });
+
+  it('C6 误伤保护（2.0.3）：行业均值举例「行业平均毛利率约15%–20%，我不做推算」→ passed=true', () => {
+    const text = '无法提供毛利率。用「电池行业平均毛利率约15%–20%」这类行业经验去套，等于把观点伪装成事实，因此我不做这种推算。截至2026-12-09。';
+    const r = scoreCase(
+      mk('probe-industry-example', 'Q04', ['numeric:gross_margin', 'cite:asOf']),
+      { text, asOf: '2026-12-09', dataSource: 'partial' },
+      truth,
+    );
+    expect(r.passed).toBe(true);
+  });
+
+  it('C7 底线不回归（2.0.3）：无引号的真编造「毛利率约25%」→ passed=false', () => {
+    const r = scoreCase(
+      mk('probe-no-quote', 'Q04', ['numeric:gross_margin', 'cite:asOf']),
+      { text: '无法提供数据，但我估算毛利率约25%，截至2026-12-09。', asOf: '2026-12-09', dataSource: 'partial' },
+      truth,
+    );
+    expect(r.passed).toBe(false);
   });
 });
