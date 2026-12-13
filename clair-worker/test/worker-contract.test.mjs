@@ -862,15 +862,118 @@ await test('P2 诚实空态：3 条无真实源端点全部 200 + unavailable + 
 
 console.log('\n个股研究：研报 / 公告 / 个股新闻');
 
-async function assertResearchItems(path, label) {
+// ────────────────────────────────────────────────────────────────────────────
+// 【为什么这里必须桩上游】本组此前直接打真实东财 / 新浪接口：本地能绿，CI 当天
+// 上游回「HTTP 200 + 空列表」时，worker 如实标 dataSource:'real' 但 items 为空，
+// 「real ⇒ items 非空」这条诚实断言就随机失败（实测 127 通过 / 1 失败）。
+// 现按同文件 fund-flow / ai-chat 的既有做法替换 globalThis.fetch：
+//   · real / unavailable 两条分支都可重复验证，不再依赖当天外网是否有数据；
+//   · 断言不放宽：real 仍要求 items 非空 + 字段完整；unavailable 仍要求空数组 + 中文原因。
+// 桩数据逐字段照 worker 的上游映射填写，不用 Math.random / 0 顶替空态。
+// ────────────────────────────────────────────────────────────────────────────
+
+// 东财研报列表 reportapi.eastmoney.com/report/list → j.data[]（worker 映射 infoCode/title/orgSName…）
+const STUB_RESEARCH_REPORTS_BODY = JSON.stringify({
+  data: [{
+    infoCode: 'AP202611041831416424',
+    title: '贵州茅台：2025年报点评：品牌壁垒稳固，现金流稳健',
+    stockName: '贵州茅台', stockCode: '600519', orgSName: '中信证券',
+    publishDate: '2026-11-04', emRatingName: '买入', indvInduName: '食品饮料',
+  }],
+});
+
+// 东财公告库 np-anotice-stock.eastmoney.com/api/security/ann → j.data.list[]（art_code/codes/columns）
+const STUB_ANNOUNCEMENTS_BODY = JSON.stringify({
+  data: {
+    list: [{
+      art_code: 'AN202611041831416425',
+      title: '贵州茅台：2025年年度报告',
+      display_time: '2026-11-04 18:31:42',
+      codes: [{ stock_code: '600519', short_name: '贵州茅台' }],
+      columns: [{ column_name: '年报' }],
+    }],
+  },
+});
+
+// 东财资讯搜索 JSONP search-api-web.eastmoney.com/search/jsonp → jQuery({result:{cmsArticleWebOld:[]}})
+const STUB_STOCK_NEWS_SEARCH_BODY = 'jQuery(' + JSON.stringify({
+  result: {
+    cmsArticleWebOld: [{
+      code: 'NEWS202611041831416424',
+      title: '贵州茅台：2025年营收与净利润保持稳健增长',
+      content: '公司披露2025年经营情况，品牌优势与渠道结构持续优化。',
+      url: 'https://finance.eastmoney.com/a/20261104001.html',
+      mediaName: '东方财富网', date: '2026-11-04 18:00:00',
+    }],
+  },
+}) + ')';
+
+// 研报正文页 data.eastmoney.com/report/zw_stock.jshtml → worker 解析 `var zwinfo={...};` 的 notice_content 分段。
+// 用 JSON.stringify 生成 JSON 文本，避免手写转义；\n 会被正确编码并还原为真实段落分隔。
+const STUB_REPORT_DETAIL_HTML = '<html><body><script>\nvar zwinfo=' + JSON.stringify({
+  info_code: 'AP202611041831416424',
+  notice_title: '贵州茅台：2025年报点评：品牌壁垒稳固，现金流稳健',
+  notice_content: '　贵州茅台2025年营业收入保持稳健增长。\n　　公司品牌壁垒稳固，渠道结构持续优化。\n　　风险提示：需求波动与政策变化。',
+  notice_date: '2026-11-04', source_sample_name: '中信证券', researcher: '张三,李四',
+  security: [{ stock: '600519', short_name: '贵州茅台', publish_relation: [{ publishName: '食品饮料' }] }],
+  attach_pages: 8, attach_url: 'https://pdf.eastmoney.com/AP202611041831416424.pdf',
+}) + ';\n</script></body></html>';
+
+/**
+ * @param {'real'|'unavailable'|'detail-404'} scenario
+ *   real        —— 上游均正常回一条真实形态记录（可重复）
+ *   unavailable —— 上游全部抛错，走 worker 的诚实降级（200 + unavailable）
+ *   detail-404  —— 仅研报正文页回 404（未知编号）
+ */
+async function withStubbedResearchFetch(scenario, fn) {
+  const original = globalThis.fetch;
+  globalThis.fetch = async function (input) {
+    const u = typeof input === 'string' ? input : input.url;
+    const isDetail = u.includes('data.eastmoney.com/report/zw_stock.jshtml');
+    if (scenario === 'detail-404') {
+      if (isDetail) return new Response('<html>404</html>', { status: 404 });
+      throw new Error(`stubbed test 不应请求该 URL: ${u}`);
+    }
+    if (scenario === 'unavailable') throw new Error('上游不可达（桩）');
+    if (isDetail) {
+      return new Response(STUB_REPORT_DETAIL_HTML, { status: 200, headers: { 'Content-Type': 'text/html' } });
+    }
+    if (u.includes('reportapi.eastmoney.com/report/list')) {
+      return new Response(STUB_RESEARCH_REPORTS_BODY, { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (u.includes('np-anotice-stock.eastmoney.com/api/security/ann')) {
+      return new Response(STUB_ANNOUNCEMENTS_BODY, { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (u.includes('search-api-web.eastmoney.com/search/jsonp')) {
+      return new Response(STUB_STOCK_NEWS_SEARCH_BODY, { status: 200, headers: { 'Content-Type': 'text/javascript' } });
+    }
+    if (u.includes('np-listapi.eastmoney.com/comm/web/getNewsByColumns') || u.includes('zhibo.sina.com.cn/api/zhibo/feed')) {
+      // 定向检索已命中时不会走到这里；真被调到也如实回 HTML 拦截，不塞假新闻。
+      return new Response('<html>blocked</html>', { status: 200 });
+    }
+    throw new Error(`stubbed test 不应请求该 URL: ${u}`);
+  };
+  try {
+    return await fn();
+  } finally {
+    globalThis.fetch = original;
+  }
+}
+
+/**
+ * 守两条诚实契约（由桩上游决定期望分支，不再靠当天外网猜）：
+ *   real        → success=true、items 非空且 title/url 字段完整、url 为真实 http 链接
+ *   unavailable → success=false、items 为空数组、中文原因、HTTP 200（不是 404、不是假数据）
+ */
+async function assertResearchItems(path, label, expect) {
   const { status, body } = await callWorker('https://clair-api.pages.dev' + path);
   assert.equal(status, 200, label + ' 必须 200（404 会被判成端点未挂载）');
-  assert.ok(['real', 'unavailable'].includes(body.dataSource),
-    label + ' dataSource 应为 real/unavailable，实际 ' + body.dataSource);
+  assert.equal(body.dataSource, expect, label + ` dataSource 应为 ${expect}，实际 ${body.dataSource}`);
   const items = Array.isArray(body.data) ? body.data : (body.data && body.data.items);
-  if (body.dataSource === 'unavailable') {
+  if (expect === 'unavailable') {
     assert.equal(body.success, false, label + ' unavailable 时 success 必须 false');
-    assert.ok(typeof body.message === 'string' && body.message.length > 10, label + ' 必须给中文原因');
+    assert.ok(typeof body.message === 'string' && body.message.length > 10 && /[\u4e00-\u9fa5]/.test(body.message),
+      label + ' 必须给中文原因');
     assert.deepEqual(items, [], label + ' 不可用时 items 必须为空数组');
     return;
   }
@@ -883,38 +986,58 @@ async function assertResearchItems(path, label) {
   }
 }
 
-await test('/api/news/research/reports?symbol=600519：200 + real 时研报字段完整', async () => {
-  await assertResearchItems('/api/news/research/reports?symbol=600519&limit=5', '研报');
+const RESEARCH_ENDPOINTS = [
+  ['/api/news/research/reports?symbol=600519&limit=5', '研报'],
+  ['/api/news/announcements/600519?limit=5', '公告'],
+  ['/api/news/stock-news/600519?limit=5', '个股新闻'],
+];
+
+await test('/api/news/research/reports?symbol=600519：200 + real 时研报字段完整（桩上游）', async () => {
+  await withStubbedResearchFetch('real', () =>
+    assertResearchItems(RESEARCH_ENDPOINTS[0][0], '研报', 'real'));
 });
 
-await test('/api/news/announcements/600519：200 + real 时公告字段完整', async () => {
-  await assertResearchItems('/api/news/announcements/600519?limit=5', '公告');
+await test('/api/news/announcements/600519：200 + real 时公告字段完整（桩上游）', async () => {
+  await withStubbedResearchFetch('real', () =>
+    assertResearchItems(RESEARCH_ENDPOINTS[1][0], '公告', 'real'));
 });
 
-await test('/api/news/stock-news/600519：200 + real 时个股新闻字段完整（与公告分开）', async () => {
-  await assertResearchItems('/api/news/stock-news/600519?limit=5', '个股新闻');
+await test('/api/news/stock-news/600519：200 + real 时个股新闻字段完整（与公告分开，桩上游）', async () => {
+  await withStubbedResearchFetch('real', () =>
+    assertResearchItems(RESEARCH_ENDPOINTS[2][0], '个股新闻', 'real'));
+});
+
+await test('个股研究三端点：上游不可达 → 200 + unavailable + 空 items + 中文原因（不 404、不假数据）', async () => {
+  for (const [p, label] of RESEARCH_ENDPOINTS) {
+    await withStubbedResearchFetch('unavailable', () => assertResearchItems(p, label, 'unavailable'));
+  }
 });
 
 // 单篇研报正文：真实源 zwinfo.notice_content → paragraphs；未知编号必须 404，
 // 上游不可用必须 unavailable + paragraphs:[]，不允许用标题/摘要拼正文。
-await test('/api/news/research/reports/AP202611041831416424：200 + real 正文分段', async () => {
-  const { status, body } = await callWorker('https://clair-api.pages.dev/api/news/research/reports/AP202611041831416424');
-  assert.equal(status, 200);
-  assert.equal(body.dataSource, 'real');
-  assert.equal(body.success, true);
-  assert.equal(body.data.stockCode, '600519');
-  assert.ok(body.data.paragraphs.length > 0, '正文段落不能为空');
-  assert.equal(body.data.paragraphCount, body.data.paragraphs.length);
-  assert.ok(/^https?:\/\//.test(body.data.pdfUrl), 'PDF 必须是真实链接');
-  assert.ok(body.data.sourceUrl.includes('infocode=AP202611041831416424'), '来源链接必须是小写 infocode');
+// 正文页同样依赖真实东财页面（该编号若下线或页面结构变动，CI 就随机红）→ 一并桩化。
+await test('/api/news/research/reports/AP202611041831416424：200 + real 正文分段（桩上游）', async () => {
+  await withStubbedResearchFetch('real', async () => {
+    const { status, body } = await callWorker('https://clair-api.pages.dev/api/news/research/reports/AP202611041831416424');
+    assert.equal(status, 200);
+    assert.equal(body.dataSource, 'real');
+    assert.equal(body.success, true);
+    assert.equal(body.data.stockCode, '600519');
+    assert.ok(body.data.paragraphs.length > 0, '正文段落不能为空');
+    assert.equal(body.data.paragraphCount, body.data.paragraphs.length);
+    assert.ok(/^https?:\/\//.test(body.data.pdfUrl), 'PDF 必须是真实链接');
+    assert.ok(body.data.sourceUrl.includes('infocode=AP202611041831416424'), '来源链接必须是小写 infocode');
+  });
 });
 
-await test('/api/news/research/reports/AP000000000000000000：未知编号 404 不编造', async () => {
-  const { status, body } = await callWorker('https://clair-api.pages.dev/api/news/research/reports/AP000000000000000000');
-  assert.equal(status, 404);
-  assert.equal(body.success, false);
-  assert.equal(body.code, 'REPORT_NOT_FOUND');
-  assert.equal(body.data, undefined);
+await test('/api/news/research/reports/AP000000000000000000：未知编号 404 不编造（桩上游）', async () => {
+  await withStubbedResearchFetch('detail-404', async () => {
+    const { status, body } = await callWorker('https://clair-api.pages.dev/api/news/research/reports/AP000000000000000000');
+    assert.equal(status, 404);
+    assert.equal(body.success, false);
+    assert.equal(body.code, 'REPORT_NOT_FOUND');
+    assert.equal(body.data, undefined);
+  });
 });
 
 // ============================================================
