@@ -122,6 +122,8 @@ const FundFlowPage: React.FC = () => {
   // ── ⑤ /meta 诊断 ──
   const [meta, setMeta] = useState<FundFlowMeta | null>(null);
   const [metaLoading, setMetaLoading] = useState(true);
+  /** meta 失败态：与 marketStatus 同构；catch 必须说「请求失败」，不能缩成「暂无诊断信息」。 */
+  const [metaStatus, setMetaStatus] = useState<ApiStatus | null>(null);
 
   // ── ② 个股资金流 ──
   const [symbol, setSymbol] = useState('600519.SH');
@@ -138,11 +140,18 @@ const FundFlowPage: React.FC = () => {
    * 旧实现这里硬编码 'unknown'，即使拿到东财/腾讯真实数据也永远显示"未标注"。
    */
   const industryDs = (industry?.dataSource ?? 'unknown') as FundFlowProviderName | 'unknown';
+  /**
+   * 行业块失败态：沿用 marketStatus 的 ApiStatus 类型。
+   * 「请求失败」与「数据源未取到」是两种事实，绝不能互相冒充成空态。
+   */
+  const [industryStatus, setIndustryStatus] = useState<ApiStatus | null>(null);
 
   // ── ④ 外资/全球视角 ──
   const [global, setGlobal] = useState<GlobalFlowResp | null>(null);
   const [globalDs, setGlobalDs] = useState<FundFlowProviderName | 'unknown'>('unknown');
   const [globalLoading, setGlobalLoading] = useState(true);
+  /** 外资块失败态：catch 不得静默退回「暂无数据」。 */
+  const [globalStatus, setGlobalStatus] = useState<ApiStatus | null>(null);
 
   // 拉取 meta / industry / global / market（并行，各自兜底）
   useEffect(() => {
@@ -151,9 +160,15 @@ const FundFlowPage: React.FC = () => {
       setMetaLoading(true);
       try {
         const m = await apiFetch<FundFlowMeta>('/api/fund-flow/meta');
-        if (alive) setMeta(m);
-      } catch {
-        if (alive) setMeta(null);
+        if (alive) { setMeta(m); setMetaStatus(null); }
+      } catch (e) {
+        if (alive) {
+          setMeta(null);
+          setMetaStatus({
+            kind: 'failed',
+            reason: e instanceof Error ? e.message : undefined,
+          });
+        }
       } finally {
         if (alive) setMetaLoading(false);
       }
@@ -190,9 +205,15 @@ const FundFlowPage: React.FC = () => {
       setIndustryLoading(true);
       try {
         const r = await apiFetch<IndustryFlowResp>('/api/fund-flow/industry?limit=20');
-        if (alive) setIndustry(r);
-      } catch {
-        if (alive) setIndustry(null);
+        if (alive) { setIndustry(r); setIndustryStatus(null); }
+      } catch (e) {
+        if (alive) {
+          setIndustry(null);
+          setIndustryStatus({
+            kind: 'failed',
+            reason: e instanceof Error ? e.message : undefined,
+          });
+        }
       } finally {
         if (alive) setIndustryLoading(false);
       }
@@ -202,9 +223,16 @@ const FundFlowPage: React.FC = () => {
       setGlobalLoading(true);
       try {
         const r = await apiFetch<GlobalFlowResp>('/api/fund-flow/global');
-        if (alive) { setGlobal(r); setGlobalDs(r.dataSource); }
-      } catch {
-        if (alive) { setGlobal(null); setGlobalDs('unknown'); }
+        if (alive) { setGlobal(r); setGlobalDs(r.dataSource); setGlobalStatus(null); }
+      } catch (e) {
+        if (alive) {
+          setGlobal(null);
+          setGlobalDs('unknown');
+          setGlobalStatus({
+            kind: 'failed',
+            reason: e instanceof Error ? e.message : undefined,
+          });
+        }
       } finally {
         if (alive) setGlobalLoading(false);
       }
@@ -287,6 +315,16 @@ const FundFlowPage: React.FC = () => {
           <span>外资 {dsTag(globalDs)}</span>
           {metaLoading && <Text type="secondary" style={{ fontSize: 12 }}>诊断加载中…</Text>}
         </Space>
+        {/* meta 取数失败：放在折叠面板之外，必须说「请求失败」，不能缩进去冒充「暂无诊断信息」 */}
+        {metaStatus && (
+          <div data-testid="fund-flow-meta-failed" data-status={metaStatus.kind} style={{ marginTop: 8 }}>
+            <ApiStatusNotice
+              status={metaStatus}
+              moduleName="资金流诊断"
+              extra="资金流诊断信息获取失败，并非「无数据」。"
+            />
+          </div>
+        )}
         <Collapse ghost size="small" style={{ marginTop: 8 }}>
           <Collapse.Panel key="meta" header="provider 链诊断（/api/fund-flow/meta）">
             {meta ? (
@@ -488,6 +526,15 @@ const FundFlowPage: React.FC = () => {
             )}
             {industryLoading ? (
               <LoadingStateDetail />
+            ) : industryStatus ? (
+              // 请求失败 ≠ 「数据源未取到」：后者是后端如实返回的空态，前者是没取到
+              <div data-testid="fund-flow-industry-failed" data-status={industryStatus.kind}>
+                <ApiStatusNotice
+                  status={industryStatus}
+                  moduleName="行业资金流"
+                  extra="资金流数据获取失败，并非「无数据」；这不代表当日没有行业资金流动。"
+                />
+              </div>
             ) : industryBar.length ? (
               <ResponsiveContainer width="100%" height={Math.max(320, industryBar.length * 22)}>
                 <ComposedChart layout="vertical" data={industryBar} margin={{ top: 8, right: 24, left: 8, bottom: 0 }}>
@@ -536,6 +583,15 @@ const FundFlowPage: React.FC = () => {
       >
         {globalLoading ? (
           <LoadingStateDetail />
+        ) : globalStatus ? (
+          // 请求失败 ≠ 「暂无数据」：后者会被读成「今天真的没有外资流向」
+          <div data-testid="fund-flow-global-failed" data-status={globalStatus.kind}>
+            <ApiStatusNotice
+              status={globalStatus}
+              moduleName="外资/全球资金流"
+              extra="资金流数据获取失败，并非「无数据」；这不代表当日没有外资流向数据。"
+            />
+          </div>
         ) : global ? (
           <Row gutter={[16, 16]}>
             {global?.indicators?.map((ind: GlobalIndicator) => (
