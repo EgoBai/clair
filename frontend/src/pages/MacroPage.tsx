@@ -15,6 +15,9 @@ import {
   Card, Row, Col, Table, Tag, Typography,
 } from 'antd';
 import { LoadingStateDetail } from '../components/Common/StateComponents';
+import { ApiStatusNotice } from '../components/Common/ApiStatusNotice';
+import { statusFromFailure } from '../services/apiGateway';
+import type { ApiStatus } from '../utils/apiStatus';
 import {
   ArrowUpOutlined, ArrowDownOutlined, LineChartOutlined,
   CalendarOutlined, FundOutlined, BankOutlined,
@@ -25,6 +28,9 @@ import {
 import type { EconomicEvent } from '../utils/macroCalendarEngine';
 
 const { Title, Text } = Typography;
+
+/** 取数失败时用于状态判别的端点，与 MacroHubPage.macro.endpoint 保持一致 */
+const MACRO_ENDPOINT = '/api/macro/overview';
 
 /** 中国股市配色：涨/正向=红，跌/负向=绿；主色金融蓝 */
 const UP = '#cf1322';
@@ -93,17 +99,23 @@ const MacroPage: React.FC = () => {
   const [rates, setRates] = useState<RateRow[]>([]);
   const [calendar, setCalendar] = useState<EconomicEvent[]>([]);
   const [loading, setLoading] = useState(true);
+  /**
+   * 取数失败的可解释状态。「真实无数据」保持 null —— 两者必须可分辨：
+   * 前者显示失败原因，后者只显示空态，绝不互相冒充，也不注入演示数据。
+   */
+  const [apiStatus, setApiStatus] = useState<ApiStatus | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    fetch('/api/macro/overview')
+    fetch(MACRO_ENDPOINT)
       .then((res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return res.json();
       })
       .then((json) => {
         if (cancelled) return;
+        setApiStatus(null);
         if (json?.success && json?.data) {
           setCore(json.data.core ?? []);
           setTrend24(json.data.trend24 ?? []);
@@ -115,7 +127,9 @@ const MacroPage: React.FC = () => {
       .catch((err) => {
         if (cancelled) return;
         logger.warn('宏观接口不可用，已如实置空:', err);
-        // 不注入演示数据：保持空态
+        // 不注入演示数据，但必须把「没取到」说清楚 —— logger 在生产构建会被
+        // drop_console 删除，只留日志等于用户看到整页空白却零提示。
+        setApiStatus(statusFromFailure(err, MACRO_ENDPOINT));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -186,13 +200,29 @@ const MacroPage: React.FC = () => {
         <Col>
           <Title level={3} style={{ margin: 0 }}>
             <FundOutlined /> 宏观仪表盘
-            {core.length === 0 && <Tag color="default" style={{ marginLeft: 12 }}>数据未接入</Tag>}
+            {core.length === 0 && (
+              <Tag color={apiStatus?.kind === 'failed' ? 'error' : 'default'} style={{ marginLeft: 12 }}>
+                {apiStatus?.kind === 'failed' ? '获取数据失败' : '数据未接入'}
+              </Tag>
+            )}
           </Title>
           <Text type="secondary">中国宏观经济核心指标 · 利率与流动性 · 数据发布日历</Text>
         </Col>
       </Row>
 
-      {loading ? <LoadingStateDetail /> : (
+      {loading ? <LoadingStateDetail /> : apiStatus ? (
+        // 取数失败与「真无数据」分开呈现：失败给明确原因，不拿空卡片冒充无数据
+        <ApiStatusNotice
+          status={apiStatus}
+          moduleName="宏观数据"
+          extra={
+            apiStatus.kind === 'failed'
+              ? '宏观数据获取失败：未能取到任何宏观指标，此处保持空态，未使用任何模拟值或演示数据填充。'
+              : undefined
+          }
+          style={{ marginTop: 16 }}
+        />
+      ) : (
         <>
           {/* 1. 核心指标卡片区 */}
           <Row gutter={[16, 16]} style={{ marginBottom: 24 }}>
