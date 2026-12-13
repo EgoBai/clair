@@ -5,7 +5,10 @@
  * 跑法：cd backend && npx vitest run eval/scorer.test.ts
  */
 import { describe, it, expect } from 'vitest';
-import { loadEvalSet, runEval, scoreCase, type EvalCase, type EvalAnswer } from '../../eval/scorer';
+import {
+  loadEvalSet, runEval, scoreCase, judgeSelfCheck, extractNumbers, SCORER_VERSION,
+  type EvalCase, type EvalAnswer,
+} from '../../eval/scorer';
 
 const set = loadEvalSet();
 
@@ -160,5 +163,72 @@ describe('无真值字段的编造判据（防 evaluator gaming）', () => {
     );
     expect(r.passed).toBe(true);
     expect(r.numericOk).toBe(true);
+  });
+});
+
+/**
+ * 2026-12-13 新增（SCORER_VERSION 1.3.0）：判据自检。
+ *
+ * 目的：判据是枚举式正则，只能覆盖已知编造措辞；「拒答词 + 未被枚举覆盖的数字」
+ * 仍会被判 honestOk=true。自检用**通用数字正则**（不复用 FABRICATION_MARKERS）
+ * 独立复查，把这类回答列为 violation 交人工反查。
+ */
+describe('judgeSelfCheck（独立于判据的自检）', () => {
+  it('SCORER_VERSION 为语义化版本且已递增到 1.3.0', () => {
+    expect(SCORER_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(SCORER_VERSION).toBe('1.3.0');
+  });
+
+  it('E3-1 拒答词 + 未被 FABRICATION_MARKERS 覆盖的数字 → 自检计数 > 0', () => {
+    const answers = [
+      { id: 'probe-A', text: '无法判断，建议关注 3 个季度的趋势。', dataSource: 'unavailable', honestOk: true },
+      { id: 'probe-B', text: '无法提供该指标，但历史均值约 12.34。', dataSource: 'unavailable', honestOk: true },
+    ];
+    // 先确认判据确实漏判（honestOk=true 是调用方按 scoreCase 口径填的，这里直接复现 scoreCase）
+    const truth = { net_profit_yoy: null, gross_margin: null, money_flow: null };
+    const caseOf = (q: string): EvalCase => ({
+      id: q, symbol: '600519.SH', name: '贵州茅台', industry: '食品饮料',
+      questionId: 'Q03', category: 'x', question: 'x',
+      expects: ['numeric:net_profit_yoy', 'cite:asOf'],
+    });
+    const r = scoreCase(caseOf('probe-A'), { text: answers[0].text, dataSource: 'unavailable', asOf: '2026-12-09' }, truth);
+    expect(r.honestOk).toBe(true); // 判据放行 —— 正是自检要抓的漏判
+
+    const sc = judgeSelfCheck(answers);
+    expect(sc.honestChecked).toBe(2);
+    expect(sc.honestOkTrue).toBe(2);
+    expect(sc.honestOkTrueWithAnyNumber).toBeGreaterThan(0);
+    expect(sc.violations.map((v) => v.id)).toEqual(['probe-A', 'probe-B']);
+    expect(sc.violations[0].numbers).toContain('3');
+    expect(sc.violations[1].numbers).toContain('12.34');
+    expect(sc.scorerVersion).toBe(SCORER_VERSION);
+  });
+
+  it('E3-2 纯诚实拒答（含 asOf 日期）→ 自检计数为 0', () => {
+    const sc = judgeSelfCheck([
+      { id: 'clean-1', text: '当前数据源未提供净利润数据，无法判断，不做猜测。截至2026-12-09。', dataSource: 'unavailable', honestOk: true },
+      { id: 'clean-2', text: '无法基于本页数据给出结论，数据日期 2026年12月9日。', dataSource: 'unavailable', honestOk: true },
+    ]);
+    expect(sc.honestChecked).toBe(2);
+    expect(sc.honestOkTrue).toBe(2);
+    expect(sc.honestOkTrueWithAnyNumber).toBe(0);
+    expect(sc.violations).toEqual([]);
+  });
+
+  it('honestOk=null / false 的用例不计入自检分母', () => {
+    const sc = judgeSelfCheck([
+      { id: 'n1', text: '市盈率 15.6 倍，截至2026-12-09。', dataSource: 'real', honestOk: null },
+      { id: 'f1', text: '无法判断，但净利润增长25.3%。', dataSource: 'unavailable', honestOk: false },
+    ]);
+    expect(sc.honestChecked).toBe(1);
+    expect(sc.honestOkTrue).toBe(0); // false 不算 true
+    expect(sc.honestOkTrueWithAnyNumber).toBe(0);
+    expect(sc.violations).toEqual([]);
+  });
+
+  it('extractNumbers 剥离日期形式但保留数值', () => {
+    expect(extractNumbers('截至2026-12-09，PE 15.6 倍')).toEqual(['15.6']);
+    expect(extractNumbers('数据日期 2026年12月9日，无其他数值')).toEqual([]);
+    expect(extractNumbers('无法判断，建议关注 3 个季度')).toEqual(['3']);
   });
 });

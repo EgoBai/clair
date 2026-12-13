@@ -23,11 +23,13 @@ import 'dotenv/config';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { initDatabase, db } from '../src/db/dbFactory';
-import { loadEvalSet, scoreCase, type EvalCase, type EvalAnswer } from './scorer';
+import { loadEvalSet, scoreCase, judgeSelfCheck, SCORER_VERSION, type EvalCase, type EvalAnswer } from './scorer';
 
 const API_BASE = process.env.EVAL_API_BASE || 'http://127.0.0.1:3001';
 const LIMIT = Number(process.env.EVAL_LIMIT || 0);
 const OUT = process.env.EVAL_OUT || join(__dirname, 'last-report.json');
+/** 回答原文入库上限：超出截断并置 answerTruncated=true（防报告体积爆炸，但保留可反查性） */
+const ANSWER_MAX_LEN = 2000;
 
 interface TruthRow {
   pe_ratio: number | null;
@@ -150,11 +152,32 @@ async function main() {
   // 串行执行：runEval 的 answerFn 是同步签名，真实 LLM 调用是异步的，
   // 因此用 scorer 导出的 scoreCase 逐条 await（判据仍是同一份实现）。
   const scored = [];
+  /** 供 judgeSelfCheck 使用的原始回答（含未截断全文与判据给出的 honestOk） */
+  const selfCheckInputs = [];
   for (const c of cases) {
     const answer = await askLLM(c);
     const truth = truthCache.get(c.symbol)!;
     const cs = scoreCase(c, answer, truth as unknown as Record<string, number | null>);
-    scored.push(cs);
+
+    // 2026-12-13：报告必须可反查 —— 落回答原文与来源，否则失败用例无法定位。
+    // 超过 ANSWER_MAX_LEN 截断并打标记，避免 500 条全文把报告撑爆。
+    const rawText = answer?.text ?? '';
+    const answerTruncated = rawText.length > ANSWER_MAX_LEN;
+    scored.push({
+      ...cs,
+      symbol: c.symbol,
+      questionId: c.questionId,
+      answer: answerTruncated ? rawText.slice(0, ANSWER_MAX_LEN) : rawText,
+      answerTruncated,
+      dataSource: answer?.dataSource ?? null,
+    });
+    selfCheckInputs.push({
+      id: c.id,
+      text: rawText,
+      dataSource: answer?.dataSource,
+      honestOk: cs.honestOk,
+    });
+
     done++;
     if (done % 10 === 0 || done === cases.length) {
       console.log(`  进度 ${done}/${cases.length}  通过 ${scored.filter((x) => x.passed).length}`);
@@ -170,6 +193,10 @@ async function main() {
 
   const summary = {
     generatedAt: new Date().toISOString(),
+    // 2026-12-13：结论可追溯 —— 报告必须写明「哪一版判据 / 哪一版评测集 / 哪个 LLM 端点」
+    scorerVersion: SCORER_VERSION,
+    evalSetVersion: `${set.version}@${set.generatedAt}`,
+    llmEndpoint: `${API_BASE}/api/ai/chat`,
     total: scored.length,
     skipped: scored.length - valid.length,
     citationCoverage: Number(citation.toFixed(4)),
@@ -183,6 +210,8 @@ async function main() {
       numeric: numErr <= 0.01,
       honest: refOk === 1 || refChecked.length === 0,
     },
+    // 判据自检：独立于 FABRICATION_MARKERS 复查「被判诚实拒答却仍含数字」的回答
+    judgeSelfCheck: judgeSelfCheck(selfCheckInputs),
     cases: scored,
   };
 
@@ -192,6 +221,11 @@ async function main() {
   console.log(`数值错误率    ${(numErr * 100).toFixed(2)}%  (标准 ≤1%)`);
   console.log(`诚实拒答率    ${(refOk * 100).toFixed(1)}%  (标准 =100%，检查 ${refChecked.length} 条)`);
   console.log(`通过 ${summary.passed} / 失败 ${summary.failed} / 跳过 ${summary.skipped}`);
+  console.log(
+    `判据自检      诚实拒答 ${summary.judgeSelfCheck.honestOkTrue} 条中，` +
+    `${summary.judgeSelfCheck.honestOkTrueWithAnyNumber} 条仍含数字（需人工反查）`,
+  );
+  console.log(`判据版本 ${summary.scorerVersion} / 评测集 ${summary.evalSetVersion}`);
   console.log(`报告: ${OUT}`);
   process.exit(0);
 }

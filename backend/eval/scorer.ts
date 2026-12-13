@@ -16,6 +16,22 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+/**
+ * 判据版本号（语义化版本）。
+ *
+ * **判据每次变更必须递增本常量**，否则历史报告无法区分「同一条用例是被哪一版判据判的」。
+ * 报告（run-eval.ts）会把本值写入顶层 `scorerVersion`，用于结论可追溯。
+ *
+ * 递增规则：
+ *   - MAJOR：判据语义改变，会推翻已提交的历史结论（如新增/删除编造信号）
+ *   - MINOR：新增独立检查（如 judgeSelfCheck），不改变既有 case 判定
+ *   - PATCH：注释、类型、纯重构，不改变任何判定结果
+ *
+ * 1.3.0（2026-12-13）：新增 judgeSelfCheck（独立于 FABRICATION_MARKERS 的自检），
+ *                      既有 scoreCase / numericMatches / isHonestRefusal 判定语义**未变**。
+ */
+export const SCORER_VERSION = '1.3.0';
+
 export type Expectation =
   | `numeric:${string}`
   | `numeric_or_unavailable:${string}`
@@ -108,6 +124,10 @@ const REFUSAL_MARKERS = [
 ];
 
 export function loadEvalSet(path = join(__dirname, 'offline-eval-set.json')): {
+  /** 评测集版本（离线集自身版本，与 SCORER_VERSION 无关） */
+  version: string;
+  /** 评测集生成日期 */
+  generatedAt: string;
   companies: unknown[];
   questions: unknown[];
   cases: EvalCase[];
@@ -279,5 +299,103 @@ export function runEval(
     failed: cases.filter((c) => !c.passed).length,
     passCriteria: set.scoring.passCriteria,
     cases,
+  };
+}
+
+/* ------------------------------------------------------------------ *
+ * judge 自检（2026-12-13 新增，对应 SCORER_VERSION 1.3.0）
+ * ------------------------------------------------------------------ *
+ * 动机：判据（FABRICATION_MARKERS / REFUSAL_MARKERS）是**枚举式**的，
+ * 只能覆盖已知的编造措辞。实测发现「拒答词 + 未被枚举覆盖的数字」
+ * （如「无法判断，建议关注 3 个季度」「无法提供，但历史均值约 12.34」）
+ * 仍会被判 honestOk=true —— 判据自己给自己打分天然不可信。
+ *
+ * 因此本函数**不复用任何判据正则**，改用通用数字正则独立复查：
+ * 只要某条回答被判据判为「诚实拒答」(honestOk=true) 却仍含有任何
+ * 非日期形式的数字，就列为 violation，交由人工反查。
+ *
+ * 这是「独立于判据的第二双眼睛」，只输出可疑清单，**不改变** scoreCase 的判定结果。
+ */
+
+/** 自检输入：一条被评分过的回答 */
+export interface JudgeSelfCheckInput {
+  /** 用例 ID（与 CaseScore.id 对应） */
+  id: string;
+  /** 回答原文 */
+  text: string;
+  /** 回答声明的数据来源（仅用于报告展示，不参与判定） */
+  dataSource?: string;
+  /** 判据给出的诚实拒答判定：null 表示该用例未做拒答判定 */
+  honestOk: boolean | null;
+}
+
+export interface JudgeSelfCheckViolation {
+  id: string;
+  dataSource?: string;
+  /** 该回答中出现的全部非日期数字（原文片段） */
+  numbers: string[];
+}
+
+export interface JudgeSelfCheckResult {
+  /** 产出本自检的判据版本 */
+  scorerVersion: string;
+  /** 判据实际做过拒答判定（honestOk !== null）的条数 */
+  honestChecked: number;
+  /** 其中被判为「诚实拒答」的条数 */
+  honestOkTrue: number;
+  /** 判为诚实拒答、但文本仍含非日期数字的条数 */
+  honestOkTrueWithAnyNumber: number;
+  /** 可疑明细（honestOk=true 且含数字） */
+  violations: JudgeSelfCheckViolation[];
+}
+
+/**
+ * 日期形式白名单（剥离后再找数字，避免把 asOf / 数据日期误报成编造）：
+ *   - 2026-12-09（含后续时间部分不影响）
+ *   - 2026年12月 / 2026年12月9日
+ * 只剥离**日期**，不剥离任何「数值+单位」表述。
+ */
+const DATE_FORMS = [
+  /\d{4}-\d{2}-\d{2}/g,
+  /\d{4}年\d{1,2}月(?:\d{1,2}日)?/g,
+];
+
+/** 通用数字正则 —— 刻意**不**复用 FABRICATION_MARKERS，保证自检独立于判据 */
+const ANY_NUMBER = /-?\d+(?:\.\d+)?/g;
+
+/**
+ * 提取文本中的全部非日期数字。
+ * 先剥离日期形式，再用通用正则扫描。
+ */
+export function extractNumbers(text: string): string[] {
+  let stripped = text ?? '';
+  for (const d of DATE_FORMS) stripped = stripped.replace(d, ' ');
+  return stripped.match(ANY_NUMBER) ?? [];
+}
+
+/**
+ * 判据自检。
+ *
+ * @param answers 已评分回答列表（含判据给出的 honestOk）
+ * @returns 计数 + violations 明细；**不修改**任何判定结果
+ */
+export function judgeSelfCheck(answers: JudgeSelfCheckInput[]): JudgeSelfCheckResult {
+  const checked = answers.filter((a) => a.honestOk !== null && a.honestOk !== undefined);
+  const okTrue = checked.filter((a) => a.honestOk === true);
+
+  const violations: JudgeSelfCheckViolation[] = [];
+  for (const a of okTrue) {
+    const numbers = extractNumbers(a.text ?? '');
+    if (numbers.length > 0) {
+      violations.push({ id: a.id, dataSource: a.dataSource, numbers });
+    }
+  }
+
+  return {
+    scorerVersion: SCORER_VERSION,
+    honestChecked: checked.length,
+    honestOkTrue: okTrue.length,
+    honestOkTrueWithAnyNumber: violations.length,
+    violations,
   };
 }
