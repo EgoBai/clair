@@ -46,6 +46,13 @@ const COLOR_DOWN = THEME.down;
 const ACCENT = THEME.accent;
 const STORAGE_KEY = 'astock_watchlist_v2';
 
+/**
+ * 行情取数失败提示（P0 诚实红线）：
+ * 请求失败/reject 时 quotes 保持为空，若不给提示，用户会把它读成「这些股票没有行情」。
+ * 失败态必须显式说出来，且不得与「确实没有行情」的正常空态混淆。
+ */
+const QUOTES_FETCH_FAILED_NOTICE = '行情获取失败：未能获取最新行情，页面下方空白不代表「没有行情」。请稍后重试。';
+
 const { Text, Title, Paragraph } = Typography;
 
 /* ─── Interfaces ─── */
@@ -518,6 +525,8 @@ const WatchlistPage: React.FC = () => {
   const [createGroupModalOpen, setCreateGroupModalOpen] = useState(false);
   const [quotes, setQuotes] = useState<Record<string, StockQuote>>({});
   const [quotesLoading, setQuotesLoading] = useState(false);
+  /** 行情查询失败说明；null = 请求完整成功。失败时必须显式提示，不得静默当空态（P0 诚实红线） */
+  const [quotesNotice, setQuotesNotice] = useState<string | null>(null);
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
   const [alertsLoading, setAlertsLoading] = useState(false);
   /** 部分标的查询失败 / 截断的说明；null = 查询完整成功（P0-ALERTFE 诚实红线） */
@@ -569,7 +578,7 @@ const WatchlistPage: React.FC = () => {
 
   /* ─── Fetch quotes ─── */
   const fetchQuotes = useCallback(async () => {
-    if (symbols.length === 0) { setQuotes({}); return; }
+    if (symbols.length === 0) { setQuotes({}); setQuotesNotice(null); return; }
     setQuotesLoading(true);
     try {
       const resp = await apiFetch('/api/stocks/batch/quotes', {
@@ -578,6 +587,12 @@ const WatchlistPage: React.FC = () => {
         body: JSON.stringify({ symbols }),
       });
       const data = await resp.json();
+      // HTTP 200 但业务失败同样是「没取到行情」，不能伪装成空态。
+      if (!data?.success) {
+        setQuotes({});
+        setQuotesNotice(QUOTES_FETCH_FAILED_NOTICE);
+        return;
+      }
       const map: Record<string, StockQuote> = {};
       if (data.success && data.data?.stocks) {
         for (const s of data.data.stocks) {
@@ -598,9 +613,11 @@ const WatchlistPage: React.FC = () => {
         }
       }
       setQuotes(map);
+      setQuotesNotice(null);
       setLastRefresh(new Date());
     } catch {
-      // silent fail
+      // 不能用空 quotes 伪装成「没有行情」：请求未能完成时显式提示。
+      setQuotesNotice(QUOTES_FETCH_FAILED_NOTICE);
     } finally {
       setQuotesLoading(false);
     }
@@ -1189,6 +1206,32 @@ const handleManualRefresh = () => {
             </Col>
           </Row>
         </div>
+
+        {/* ── 行情取数失败横幅 ── */}
+        {/* 失败态必须与真空态可分辨：接口 reject/业务失败时明确告知「取不到」，
+            不让用户把空表格误读成「这些股票没有行情」。深色主题沿用 rgba 叠加。 */}
+        {quotesNotice && (
+          <div
+            role="alert"
+            data-testid="watchlist-quotes-notice"
+            style={{
+              display: 'flex',
+              alignItems: 'flex-start',
+              gap: 8,
+              fontSize: 13,
+              color: '#fca5a5',
+              background: 'rgba(239,68,68,0.12)',
+              border: '1px solid rgba(239,68,68,0.35)',
+              borderRadius: 8,
+              padding: '10px 14px',
+              marginBottom: 20,
+              lineHeight: 1.6,
+            }}
+          >
+            <AlertOutlined style={{ color: '#f87171', marginTop: 3 }} />
+            <span>{quotesNotice}</span>
+          </div>
+        )}
 
         {/* ── Summary Stats ── */}
         <Row gutter={16} style={{ marginBottom: 20 }}>

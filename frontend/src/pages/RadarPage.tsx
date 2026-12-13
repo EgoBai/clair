@@ -137,7 +137,9 @@ const RadarPage: React.FC = () => {
         applyDemo();
         return;
       }
-      // 数据由后端 /api/ai/gems 实时提供；接口异常或为空时如实置空，不做演示兜底
+      // 数据由后端 /api/ai/gems 实时提供；接口异常或为空时如实置空，不做演示兜底。
+      // 异常必须提示：与上方空数据分支同口径，否则「取数失败」被误读成「没有潜力股」。
+      message.error('数据加载失败');
       setGems([]);
       setAiSummary('');
       setModel('');
