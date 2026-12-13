@@ -12,6 +12,8 @@ import { ReloadOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import echarts from '@/utils/echarts';
 const ReactECharts = React.lazy(() => import('echarts-for-react'));
 import { apiFetch } from '../utils/api';
+import { isShowcaseBuild, DEMO_LABEL } from '../utils/showcase';
+import { DEMO_GEMS } from '../utils/demoData';
 import { THEME, GOLD } from '../styles/theme-constants';
 import { TOOLTIP_DARK, RADAR_CONFIG, CHART_COLORS } from '../styles/chart-theme';
 
@@ -87,6 +89,23 @@ const RadarPage: React.FC = () => {
   const [totalAll, setTotalAll] = useState(0);        // 全部(≥40)的总数
   const [scoreFilter, setScoreFilter] = useState<ScoreFilter>('premium');
 
+  /**
+   * 展示模式（VITE_SHOWCASE=1）下的降级标记。
+   * 为 true 时页面渲染的是 DEMO_GEMS，**必须**同时渲染「演示数据」标识（诚实红线）。
+   */
+  const [isDemo, setIsDemo] = useState(false);
+
+  /** 展示模式降级：装填演示数据并打上标识 */
+  const applyDemo = useCallback(() => {
+    setGems(DEMO_GEMS as unknown as GemStock[]);
+    setAiSummary('');
+    setModel(DEMO_LABEL);
+    setTotal(DEMO_GEMS.length);
+    setTotalAll(DEMO_GEMS.length);
+    setSelectedStock((DEMO_GEMS[0] ?? null) as unknown as GemStock | null);
+    setIsDemo(true);
+  }, []);
+
   const fetchData = useCallback(async (filter: ScoreFilter) => {
     setLoading(true);
     try {
@@ -97,7 +116,8 @@ const RadarPage: React.FC = () => {
         body: JSON.stringify({ topN: 50, minScore }),
       });
       const data: GemsResponse = await resp.json();
-      if (data?.success && data.data) {
+      if (data?.success && data.data && (data.data.gems?.length ?? 0) > 0) {
+        setIsDemo(false);
         setGems(data.data.gems || []);
         setAiSummary(data.data.aiSummary || '');
         setModel(data.data.model || '');
@@ -105,10 +125,18 @@ const RadarPage: React.FC = () => {
         if (data.data.gems?.length > 0) {
           setSelectedStock(data.data.gems[0]);
         }
+      } else if (isShowcaseBuild()) {
+        // 展示模式：后端不可达/返回空 → 演示数据（页面会标注「演示数据」）
+        applyDemo();
       } else {
         message.error('数据加载失败');
       }
     } catch {
+      if (isShowcaseBuild()) {
+        // 展示模式：无后端 → 演示数据（页面会标注「演示数据」）
+        applyDemo();
+        return;
+      }
       // 数据由后端 /api/ai/gems 实时提供；接口异常或为空时如实置空，不做演示兜底
       setGems([]);
       setAiSummary('');
@@ -118,7 +146,7 @@ const RadarPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [applyDemo]);
 
   // 初始加载：优质池 + 获取全部总数
   useEffect(() => {
@@ -136,7 +164,8 @@ const RadarPage: React.FC = () => {
           setTotalAll(data.data.total || 0);
         }
       } catch {
-        // 静默失败，不影响主流程
+        // 展示模式：总数请求失败时用演示数据条数，不让标签显示 0
+        if (isShowcaseBuild()) setTotalAll(DEMO_GEMS.length);
       }
     })();
   }, [fetchData]);
@@ -431,6 +460,8 @@ const RadarPage: React.FC = () => {
           <h2 style={{ margin: 0, color: TEXT, fontSize: 22, fontWeight: 700 }}>
             <ThunderboltOutlined style={{ color: GOLD, marginRight: 8 }} />
             潜力股雷达
+            {/* 诚实红线：演示数据必须显式标注，绝不能冒充真实行情 */}
+            {isDemo && <Tag color="gold" style={{ marginLeft: 10, fontSize: 12 }}>{DEMO_LABEL}</Tag>}
           </h2>
           <Button
             icon={<ReloadOutlined />}

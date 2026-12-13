@@ -42,6 +42,20 @@ const RAW_API_BASE: string = import.meta.env.VITE_API_BASE || '';
 /** 是否为 vite dev / 本地开发模式。 */
 export const IS_DEV: boolean = import.meta.env.DEV;
 
+/**
+ * 展示窗口模式（VITE_SHOWCASE=1）：无后端也要让前端尽量可看。
+ *
+ * 本模块的两个 resolve* 在生产且未配置 VITE_API_BASE 时是**模块顶层抛错**，
+ * 而它被 NavigationMenu / services/api.ts 等入口链路 import，
+ * 一旦抛错就是**整站白屏**（不只是某个页面降级）。
+ * 展示模式下改为返回相对路径（`/api` / `''`），请求打向站点自身并失败，
+ * 由各页面降级展示演示数据 —— 产物因此不依赖任何后端地址。
+ *
+ * ⚠️ 非展示模式行为完全不变：仍然抛错，绝不猜地址。
+ */
+export const IS_SHOWCASE: boolean =
+  import.meta.env.VITE_SHOWCASE === '1' || import.meta.env.VITE_SHOWCASE === 'true';
+
 /** 归一化：去掉尾部斜杠，避免拼接 `/api/...` 时出现 `//api/`。 */
 function normalize(raw: string): string {
   return raw.trim().replace(/\/+$/, '');
@@ -57,6 +71,8 @@ function normalize(raw: string): string {
  */
 export function resolveApiBase(): string {
   if (IS_DEV) return '/api';
+  // 展示模式：不抛错（否则整站白屏），退回相对路径；请求会失败并由页面降级为演示数据
+  if (IS_SHOWCASE) return '/api';
 
   const base = normalize(RAW_API_BASE);
   if (!base) {
@@ -85,6 +101,8 @@ export function resolveApiBase(): string {
  */
 export function resolveApiOrigin(): string {
   if (IS_DEV) return '';
+  // 展示模式：同resolveApiBase，不抛错，退回相对路径（根地址为空串）
+  if (IS_SHOWCASE) return '';
 
   const base = normalize(RAW_API_BASE);
   if (!base) {

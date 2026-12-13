@@ -40,12 +40,27 @@ const isHttpUrl = (v: string) => /^https?:\/\/[^\s/]+(:\d+)?(\/\S*)?$/.test(v);
 /** 回显实际值以便一眼定位配错位置；截断 120 字符避免刷爆 CI 日志 */
 const preview = (v: string) => (v.length > 120 ? `${v.slice(0, 120)}…` : v);
 
+/**
+ * 是否为「展示窗口」构建（VITE_SHOWCASE=1）——无后端也要让前端尽量可看。
+ *
+ * 展示模式下**跳过**下面的 throw 守卫（throw 分支原样保留，只是不进入），
+ * 改为 console.warn。守卫本身是刻意设计，非展示模式行为完全不变。
+ *
+ * 与 VITE_API_BASE 同理：shell / CI 环境变量与 frontend/.env 都要认，故用 loadEnv。
+ */
+function isShowcaseEnv(mode: string): boolean {
+  const fileEnv = loadEnv(mode, process.cwd(), 'VITE_')
+  const raw = (process.env.VITE_SHOWCASE ?? fileEnv.VITE_SHOWCASE)?.trim()
+  return raw === '1' || raw === 'true'
+}
+
 function requireApiBasePlugin(command: string, mode: string): Plugin {
   // 只在生产构建时校验；serve（vite dev）永不阻断本地开发
   const isBuild = command === 'build'
   // mode 为 development 时同样视为本地构建（vite build --mode development），
   // 那种场景也不该强制要求线上后端地址
   const isLocalMode = mode === 'development'
+  const isShowcase = isShowcaseEnv(mode)
 
   // ⚠️ 必须用 loadEnv 而非只看 process.env：
   // VITE_API_BASE 既可能来自 shell / CI 环境变量，也可能写在 frontend/.env 里。
@@ -57,6 +72,19 @@ function requireApiBasePlugin(command: string, mode: string): Plugin {
     // buildStart 早于任何模块转换，报错能直接出现在 CI 日志开头
     buildStart() {
       if (!isBuild || isLocalMode) return
+
+      // 展示模式：跳过校验（throw 分支原样保留在下方，只是不可达），只提示。
+      if (isShowcase) {
+        console.warn(
+          [
+            '[showcase] VITE_SHOWCASE=1：展示模式构建，已跳过 VITE_API_BASE 校验。',
+            '  产物**不依赖任何后端**：所有 /api 请求都会失败，',
+            '  取不到数据的页面会降级展示**演示数据**（页面上有「演示数据」标识）。',
+            '  仅用于 GitHub Pages 等无后端的展示窗口，禁止用于生产。',
+          ].join('\n'),
+        )
+        return
+      }
 
       const value = (process.env.VITE_API_BASE ?? fileEnv.VITE_API_BASE)?.trim()
       if (value && isHttpUrl(value)) return
@@ -97,7 +125,9 @@ function requireApiBasePlugin(command: string, mode: string): Plugin {
   }
 }
 
-export default defineConfig(({ mode, command }) => ({
+export default defineConfig(({ mode, command }) => {
+  const isShowcase = isShowcaseEnv(mode)
+  return {
   base: mode === 'github' ? '/clair/' : '/',
   plugins: [
     {
@@ -186,7 +216,9 @@ export default defineConfig(({ mode, command }) => ({
     minify: 'terser',
     terserOptions: {
       compress: {
-        drop_console: true,
+        // 展示模式必须保留 console.warn：进入展示模式的提示与「演示数据」告警
+        // 是诚实红线的一部分，不能被 terser 静默删掉。
+        drop_console: !isShowcase,
         drop_debugger: true,
         pure_funcs: ['console.log', 'console.info'],
       },
@@ -215,4 +247,5 @@ export default defineConfig(({ mode, command }) => ({
     preprocessorOptions: {},
     devSourcemap: true,
   },
-}))
+  }
+})

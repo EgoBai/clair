@@ -77,6 +77,8 @@ import {
 import { renderMarkdown } from '../utils/markdown';
 import { useWatchlistStore } from '../hooks/useWatchlistStore';
 import { API_ORIGIN } from '../config/apiBase';
+import { isShowcaseBuild, DEMO_LABEL } from '../utils/showcase';
+import { DEMO_INDUSTRY_CHAIN, buildIndustryScores } from '../utils/demoData';
 
 const { Title, Text, Paragraph } = Typography;
 const { TabPane } = Tabs;
@@ -315,6 +317,12 @@ const IndustryMapPage: React.FC = () => {
   const [chainLoading, setChainLoading] = useState(false);       // 切换链加载（不遮挡整体）
   // 详情失败原因：失败时不再用硬编码链条冒充，改由错误态 + 重试承接
   const [chainError, setChainError] = useState<string | null>(null);
+  /**
+   * 展示模式（VITE_SHOWCASE=1）降级标记：
+   * chainDemo / sectorsDemo 为 true 时渲染的是演示数据，**必须**同时渲染「演示数据」标识。
+   */
+  const [chainDemo, setChainDemo] = useState(false);
+  const [sectorsDemo, setSectorsDemo] = useState(false);
   const [hotSectors, setHotSectors] = useState<any[]>([]);
   const [question, setQuestion] = useState('');
   const [aiAnswer, setAiAnswer] = useState('');
@@ -344,9 +352,26 @@ const IndustryMapPage: React.FC = () => {
         const data = await resp.json();
         if (data.success) {
           const sorted = (data.data || []).sort((a: any, b: any) => (b.score || 0) - (a.score || 0));
-          setHotSectors(sorted.slice(0, 5));
+          if (sorted.length > 0) {
+            setHotSectors(sorted.slice(0, 5));
+            setSectorsDemo(false);
+            return;
+          }
         }
+        if (isShowcaseBuild()) {
+          // 展示模式：降级为演示板块（带「演示数据」标识）
+          setHotSectors(buildIndustryScores().slice(0, 5));
+          setSectorsDemo(true);
+          return;
+        }
+        setHotSectors([]);
       } catch {
+        if (isShowcaseBuild()) {
+          // 展示模式：接口不可达 → 演示板块（带「演示数据」标识）
+          setHotSectors(buildIndustryScores().slice(0, 5));
+          setSectorsDemo(true);
+          return;
+        }
         // 接口不可达时如实置空，不使用伪造演示数据
         setHotSectors([]);
       }
@@ -394,14 +419,28 @@ const IndustryMapPage: React.FC = () => {
       if (data?.success && chain) {
         setSelectedChain(chain);
         setChainError(null);
+        setChainDemo(false);
+      } else if (isShowcaseBuild()) {
+        // 展示模式：详情不可用 → 演示产业链（带「演示数据」标识）
+        setSelectedChain(DEMO_INDUSTRY_CHAIN as unknown as IndustryChain);
+        setChainError(null);
+        setChainDemo(true);
       } else {
         setSelectedChain(null);
         setChainError('产业链详情加载失败：接口返回数据不完整');
       }
     } catch (error) {
-      console.error('获取产业链详情失败:', error);
-      setSelectedChain(null);
-      setChainError('产业链详情加载失败：接口未响应或返回异常');
+      if (isShowcaseBuild()) {
+        // 展示模式：无后端 → 演示产业链（带「演示数据」标识）
+        console.warn('[showcase] 产业链详情接口不可达，展示演示数据');
+        setSelectedChain(DEMO_INDUSTRY_CHAIN as unknown as IndustryChain);
+        setChainError(null);
+        setChainDemo(true);
+      } else {
+        console.error('获取产业链详情失败:', error);
+        setSelectedChain(null);
+        setChainError('产业链详情加载失败：接口未响应或返回异常');
+      }
     } finally {
       setChainLoading(false);
       // 与 chainError/selectedChain 同一次批处理内结束首屏加载，避免先闪一帧空态再变错误态
@@ -766,6 +805,8 @@ ${marketContext}
         <Title level={2} style={{ color: 'var(--text-primary)', marginBottom: 8, fontSize: 'clamp(18px, 4vw, 30px)' }}>
           <ApartmentOutlined style={{ marginRight: 8 }} />
           AI 产业地图
+          {/* 诚实红线：演示数据必须显式标注，绝不能冒充真实行情 */}
+          {chainDemo && <Tag color="gold" style={{ marginLeft: 10, fontSize: 12, verticalAlign: 'middle' }}>{DEMO_LABEL}</Tag>}
         </Title>
         <Text type="secondary">
           快速了解产业链结构、投资逻辑，发现核心标的
@@ -794,6 +835,7 @@ ${marketContext}
           <Text type="secondary" style={{ fontSize: 11, marginLeft: 8 }}>
             景气度 × 资金流向 Top5
           </Text>
+          {sectorsDemo && <Tag color="gold" style={{ marginLeft: 8, fontSize: 11 }}>{DEMO_LABEL}</Tag>}
         </div>
         <Space wrap size={[8, 8]}>
           {hotSectors.length > 0 ? hotSectors.map((sector: any) => (

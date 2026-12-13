@@ -25,6 +25,15 @@ import {
   type DataSourceState,
 } from '../components/discover/DataSourceIndicator';
 import { loadMultidimAll } from '../components/discover/loadMultidimBatched';
+import { isShowcaseBuild, DEMO_LABEL } from '../utils/showcase';
+import {
+  DEMO_INDICES,
+  DEMO_MARKET_SUMMARY,
+  DEMO_L2_INDUSTRIES,
+  DEMO_STOCKS,
+  buildDemoScores,
+  buildDemoMultidim,
+} from '../utils/demoData';
 import MarketSentiment from '../components/Market/MarketSentiment';
 import MarketBreadthSection from '../components/Market/MarketBreadthSection';
 const EChartsWrapper = React.lazy(() => import('../components/Charts/EChartsWrapper'));
@@ -361,12 +370,20 @@ const getDimTone = (score: number, polarity: DimPolarity = 'positive') => {
 
 const DiscoverPage: React.FC = () => {
   const navigate = useNavigate();
+  /**
+   * 展示模式（VITE_SHOWCASE=1）专用：演示数据源状态。
+   * kind='demo' 会让 DataSourceBanner 渲染「当前展示演示数据 — 非真实行情」，
+   * 并在对应卡片上渲染「演示数据」角标（诚实红线：绝不静默冒充真实数据）。
+   */
+  const demoSource = (error: string): DataSourceState => ({ kind: 'demo', updatedAt: null, error });
   const [indices, setIndices] = useState<IndexData[]>([]);
   const [scores, setScores] = useState<SectorScore[]>([]);
   const [multidimMap, setMultidimMap] = useState<Record<string, MultidimData>>({});
   const [marketSummary, setMarketSummary] = useState<any>(null);
   const [selectedSector, setSelectedSector] = useState<SectorScore | null>(null);
   const [sectorStocks, setSectorStocks] = useState<StockData[]>([]);
+  /** 板块内个股是否为演示数据（展示模式降级），为 true 时必须渲染「演示数据」标识 */
+  const [sectorStocksDemo, setSectorStocksDemo] = useState(false);
   const [view, setView] = useState<'market' | 'sector'>('market');
   const [loading, setLoading] = useState(true);
   const [insight, setInsight] = useState<any>(null);
@@ -430,9 +447,18 @@ const DiscoverPage: React.FC = () => {
         if (results[0].status === 'fulfilled') {
           const list = (results[0].value?.data?.indices || []) as IndexData[];
           // 诚实红线：后端无数据 / 返回空 → 如实置空，绝不注入演示数据；标注为「数据不可用」
-          const st = resolveDataSource(results[0].value, list.length === 0, false);
-          setIndices(list);
-          setIndicesSource(st);
+          // 例外：展示模式（VITE_SHOWCASE=1）无后端，降级为演示数据并显式标注「演示数据」
+          if (list.length === 0 && isShowcaseBuild()) {
+            setIndices(DEMO_INDICES as unknown as IndexData[]);
+            setIndicesSource(demoSource('展示模式：无后端，指数为演示数据'));
+          } else {
+            const st = resolveDataSource(results[0].value, list.length === 0, false);
+            setIndices(list);
+            setIndicesSource(st);
+          }
+        } else if (isShowcaseBuild()) {
+          setIndices(DEMO_INDICES as unknown as IndexData[]);
+          setIndicesSource(demoSource('展示模式：指数接口请求失败'));
         } else {
           setIndices([]);
           setIndicesSource(failedDataSource(false, '指数接口请求失败'));
@@ -444,8 +470,17 @@ const DiscoverPage: React.FC = () => {
         if (results[1].status === 'fulfilled') {
           const secs = (results[1].value?.data?.sectors || []) as SectorScore[];
           // 诚实红线：无数据如实置空，绝不注入演示数据
-          sectorState = resolveDataSource(results[1].value, secs.length === 0, false);
-          finalScores = secs;
+          // 例外：展示模式降级为演示数据（带「演示数据」标识）
+          if (secs.length === 0 && isShowcaseBuild()) {
+            finalScores = buildDemoScores(sectorType) as unknown as SectorScore[];
+            sectorState = demoSource('展示模式：无后端，板块为演示数据');
+          } else {
+            sectorState = resolveDataSource(results[1].value, secs.length === 0, false);
+            finalScores = secs;
+          }
+        } else if (isShowcaseBuild()) {
+          finalScores = buildDemoScores(sectorType) as unknown as SectorScore[];
+          sectorState = demoSource('展示模式：板块接口请求失败');
         } else {
           sectorState = failedDataSource(false, '板块接口请求失败');
           finalScores = [];
@@ -455,7 +490,13 @@ const DiscoverPage: React.FC = () => {
 
         // ---- 多因子：全量分批加载（A-03）----
         // 板块列表为真实数据时，按板块分批加载真实多因子；无数据时不注入演示值，显示 loading 占位。
-        if (finalScores.length > 0) {
+        // 展示模式：板块本身已是演示数据，多因子直接用确定性演示值（与演示板块配套）。
+        if (sectorState.kind === 'demo') {
+          setMultidimTotal(finalScores.length);
+          setMultidimMap(buildDemoMultidim(finalScores) as unknown as Record<string, MultidimData>);
+          setMultidimResolved(new Set(finalScores.map(s => s.industry)));
+          setMultidimSource(demoSource('展示模式：多因子为演示数据'));
+        } else if (finalScores.length > 0) {
           const codes = finalScores.map(s => s.industry);
           setMultidimTotal(codes.length);
           // 不 await：让板块列表先渲染，多因子渐进式补齐
@@ -501,12 +542,34 @@ const DiscoverPage: React.FC = () => {
           if (st.kind === 'unavailable') setMarketSummary(null);
           else setMarketSummary(results[2].value.data);
           setSummarySource(st);
+        } else if (isShowcaseBuild()) {
+          // 展示模式：市场总览降级为演示数据（带「演示数据」标识）
+          setMarketSummary(DEMO_MARKET_SUMMARY);
+          setSummarySource(demoSource('展示模式：市场总览为演示数据'));
         } else {
           setMarketSummary(null);
           setSummarySource(failedDataSource(false, '市场总览接口请求失败'));
         }
       } catch {
         if (ac.signal.aborted) return;
+        if (isShowcaseBuild()) {
+          // 展示模式：整体加载异常 → 全部降级为演示数据（每项都带「演示数据」标识）
+          const demoScores = buildDemoScores(sectorType) as unknown as SectorScore[];
+          setIndices(DEMO_INDICES as unknown as IndexData[]);
+          setScores(demoScores);
+          setMultidimMap(buildDemoMultidim(demoScores) as unknown as Record<string, MultidimData>);
+          setMultidimResolved(new Set(demoScores.map(s => s.industry)));
+          setMultidimTotal(demoScores.length);
+          setMarketSummary(DEMO_MARKET_SUMMARY);
+          const demo = demoSource('展示模式：页面数据加载异常');
+          setIndicesSource(demo);
+          setSectorSource(demo);
+          setMultidimSource(demo);
+          setSummarySource(demo);
+          setLoading(false);
+          setRetrying(false);
+          return;
+        }
         // 诚实红线：异常时如实置空，绝不注入演示数据
         setIndices([]);
         setScores([]);
@@ -562,11 +625,22 @@ const DiscoverPage: React.FC = () => {
         .then(d => {
           const list = (d?.success && d?.data?.industries) ? d.data.industries : [];
           // 诚实红线：无数据如实置空，绝不注入演示数据
+          // 例外：展示模式降级为演示数据（带「演示数据」标识）
+          if (list.length === 0 && isShowcaseBuild()) {
+            setL2Industries(DEMO_L2_INDUSTRIES);
+            setL2Source(demoSource('展示模式：二级行业为演示数据'));
+            return;
+          }
           const st = resolveDataSource(d, list.length === 0, false);
           setL2Industries(list);
           setL2Source(st);
         })
         .catch(() => {
+          if (isShowcaseBuild()) {
+            setL2Industries(DEMO_L2_INDUSTRIES);
+            setL2Source(demoSource('展示模式：二级行业接口请求失败'));
+            return;
+          }
           setL2Industries([]);
           setL2Source(failedDataSource(false, '二级行业接口请求失败'));
         });
@@ -592,7 +666,27 @@ const DiscoverPage: React.FC = () => {
           market: st.market || '',
         };
       }).sort((a: StockData, b: StockData) => (b.changePercent ?? -Infinity) - (a.changePercent ?? -Infinity)));
-    } catch { setSectorStocks([]); }
+      setSectorStocksDemo(false);
+    } catch {
+      if (isShowcaseBuild()) {
+        // 展示模式：板块内个股降级为演示数据（带「演示数据」标识）
+        setSectorStocks(DEMO_STOCKS.map((st) => {
+          const q = st.latestQuote;
+          return {
+            symbol: st.symbol,
+            name: st.name,
+            price: q ? q.closePrice : null,
+            changePercent: q ? q.changePercent : null,
+            turnoverRate: q ? q.turnoverRate : undefined,
+            peRatio: q ? q.peRatio : undefined,
+            market: st.market || '',
+          };
+        }).sort((a, b) => (b.changePercent ?? -Infinity) - (a.changePercent ?? -Infinity)));
+        setSectorStocksDemo(true);
+        return;
+      }
+      setSectorStocks([]);
+    }
   }, []);
 
   const formatBig = (n: number) => n >= 1e8 ? (n / 1e8).toFixed(1) + '亿' : n >= 1e4 ? (n / 1e4).toFixed(1) + '万' : String(n);
@@ -1650,7 +1744,11 @@ const DiscoverPage: React.FC = () => {
               </div>
             )}
 
-            <Title level={5} style={{ color: TEXT, marginBottom: 12 }}>板块内个股 <Badge count={sectorStocks.length} style={{ backgroundColor: ACCENT }} /></Title>
+            <Title level={5} style={{ color: TEXT, marginBottom: 12 }}>
+              板块内个股 <Badge count={sectorStocks.length} style={{ backgroundColor: ACCENT }} />
+              {/* 诚实红线：演示数据必须显式标注 */}
+              {sectorStocksDemo && <Tag color="gold" style={{ marginLeft: 8, fontSize: 11 }}>{DEMO_LABEL}</Tag>}
+            </Title>
             <div style={{ background: CARD_BG, borderRadius: 10, border: `1px solid ${BORDER}`, overflow: 'hidden' }}>
               <Table dataSource={sectorStocks} rowKey="symbol" size="middle" pagination={false} scroll={{ x: "max-content" }}
                 className="dark-table"

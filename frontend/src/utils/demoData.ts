@@ -118,6 +118,18 @@ export function disableDemoMode(): void {
 
 const TODAY = new Date().toISOString().slice(0, 10);
 
+/**
+ * 由 stockId 派生的**确定性**伪随机数（0..1）。
+ *
+ * 原实现用 Math.random() 生成成交量/PE/PB：演示数据每次刷新都在变，
+ * 既无法复现（单测会偶发失败），也更容易被误读成「实时行情」。
+ * 演示数据必须是**固定可复现**的一组数。
+ */
+function deterministicUnit(stockId: number, salt: number): number {
+  const x = Math.sin(stockId * 12.9898 + salt * 78.233) * 43758.5453;
+  return x - Math.floor(x);
+}
+
 function makeQuote(
   stockId: number,
   close: number,
@@ -127,7 +139,7 @@ function makeQuote(
   const open = opts.openPrice ?? close / (1 + changePercent / 100);
   const high = opts.highPrice ?? Math.max(open, close) * 1.015;
   const low = opts.lowPrice ?? Math.min(open, close) * 0.985;
-  const volume = opts.volume ?? Math.floor(50_000_000 + Math.random() * 200_000_000);
+  const volume = opts.volume ?? Math.floor(50_000_000 + deterministicUnit(stockId, 1) * 200_000_000);
   return {
     id: stockId * 10000,
     stockId,
@@ -142,8 +154,8 @@ function makeQuote(
     changePercent: +changePercent.toFixed(2),
     amplitude: +(((high - low) / open) * 100).toFixed(2),
     turnoverRate: +((volume / 1_000_000_000) * 100).toFixed(2),
-    peRatio: opts.peRatio ?? +(15 + Math.random() * 30).toFixed(2),
-    pbRatio: opts.pbRatio ?? +(1.5 + Math.random() * 4).toFixed(2),
+    peRatio: opts.peRatio ?? +(15 + deterministicUnit(stockId, 2) * 30).toFixed(2),
+    pbRatio: opts.pbRatio ?? +(1.5 + deterministicUnit(stockId, 3) * 4).toFixed(2),
     marketCap: opts.marketCap ?? +(close * 5_000_000_000).toFixed(0),
     circulatingMarketCap: opts.circulatingMarketCap ?? +(close * 4_000_000_000).toFixed(0),
   };
@@ -568,6 +580,265 @@ export function markAsDemo<T>(data: T): T & { _isDemo: true } {
   return { ...data, _isDemo: true } as T & { _isDemo: true };
 }
 
+// ==================== 演示潜力雷达（GemStock 兼容结构） ====================
+// RadarPage 的 /api/ai/gems 不可达时的演示兜底。
+// 六轴满分与后端一致：动量20/成交 20 / 估值 15 / 规模 15 / 行业 15 / 质量 15 = 100，
+// 每只票的六轴分之和**必须等于** score（否则雷达图形状与综合分自相矛盾）。
+// 全部为固定值，可复现；展示时页面必须标注「演示数据」。
+
+export interface DemoGemStock {
+  symbol: string;
+  name: string;
+  price: number;
+  changePercent: number;
+  turnoverRate: number;
+  /** 单位：亿（RadarPage 的「市值(亿)」列直接 toFixed(1)） */
+  marketCap: number;
+  peRatio: number | null;
+  industry: string;
+  score: number;
+  momentumScore: number;
+  volumeScore: number;
+  valuationScore: number;
+  sizeScore: number;
+  industryScore: number;
+  qualityScore: number;
+  reasons: string[];
+}
+
+/** 六轴分（动量/成交/估值/规模/行业/质量），合计 = score */
+const DEMO_GEM_AXES: Record<string, [number, number, number, number, number, number]> = {
+  '300750.SZ': [19, 18, 12, 15, 14, 14], // 92
+  '002594.SZ': [18, 17, 12, 14, 13, 14], // 88
+  '600519.SH': [15, 16, 11, 15, 13, 15], // 85
+  '000858.SZ': [15, 14, 11, 13, 12, 13], // 78
+  '601318.SH': [13, 13, 14, 13, 11, 11], // 75
+};
+
+/** 演示市值（亿），固定值，不随行情波动 */
+const DEMO_GEM_MARKET_CAP: Record<string, number> = {
+  '300750.SZ': 8600.5,
+  '002594.SZ': 7130.2,
+  '600519.SH': 21180.0,
+  '000858.SZ': 6060.8,
+  '601318.SH': 8860.4,
+};
+
+export const DEMO_GEMS: DemoGemStock[] = DEMO_RADAR_STOCKS.map((r) => {
+  const stock = DEMO_STOCKS.find((s) => s.symbol === r.symbol);
+  const q = stock?.latestQuote;
+  const axes = DEMO_GEM_AXES[r.symbol] ?? [15, 15, 15, 15, 15, 15];
+  return {
+    symbol: r.symbol,
+    name: r.name,
+    price: q?.closePrice ?? 0,
+    changePercent: q?.changePercent ?? 0,
+    turnoverRate: q?.turnoverRate ?? 0,
+    marketCap: DEMO_GEM_MARKET_CAP[r.symbol] ?? 0,
+    peRatio: q?.peRatio ?? null,
+    industry: r.sector,
+    score: axes.reduce((s, v) => s + v, 0),
+    momentumScore: axes[0],
+    volumeScore: axes[1],
+    valuationScore: axes[2],
+    sizeScore: axes[3],
+    industryScore: axes[4],
+    qualityScore: axes[5],
+    reasons: r.reasons,
+  };
+});
+
+// ==================== 演示指数（DiscoverPage IndexData 兼容结构） ====================
+
+// `MarketSummary.indices` 在 shared/types 里是可选字段，而 DEMO_MARKET_SUMMARY
+// 用了类型标注，字面量里明明给了值也会被放宽成 `T | undefined`。
+// 这里用 `?? []` 收口类型（上方字面量恒有 indices，运行时行为不变）。
+export const DEMO_INDICES = (DEMO_MARKET_SUMMARY.indices ?? []).map((i, idx) => ({
+  name: i.name,
+  symbol: i.symbol,
+  closePrice: i.close_price,
+  changePercent: i.change_percent,
+  // 固定成交量（亿股），不随机
+  volume: [3.21, 4.65, 2.18, 0.94][idx] ?? 1,
+  category: 'index',
+}));
+
+// ==================== 演示产业链（IndustryChain 兼容结构） ====================
+// IndustryMapPage 的 /api/industry-chains/:id 不可达时的演示兜底。
+// 结构与后端一致（layers → segments → companies），价格/涨跌幅一律**不给**，
+// 让页面按诚实红线渲染「—」，避免演示数据被读成真实行情。
+
+export const DEMO_INDUSTRY_CHAIN = {
+  id: 'ai-computing',
+  name: 'AI算力产业链',
+  description: '从芯片到应用的AI算力全链条（演示数据）',
+  theme: 'AI',
+  hotLevel: 95,
+  createdAt: '2026-06-15',
+  updatedAt: '2026-06-15',
+  layers: [
+    {
+      id: 'upstream',
+      name: '上游',
+      type: 'upstream' as const,
+      description: '核心硬件和基础组件',
+      order: 1,
+      segments: [
+        {
+          id: 'optical-chip',
+          name: '光芯片',
+          description: '光通信核心器件',
+          layerId: 'upstream',
+          companies: [
+            { symbol: '688498', name: '源杰科技', position: 'leader' as const },
+          ],
+          characteristics: {
+            marketSize: '约 120 亿元',
+            growthRate: '+28%',
+            competitiveLandscape: '国产替代加速',
+            barriers: ['技术壁垒', '客户认证周期'],
+            keyDrivers: ['800G/1.6T 升级'],
+          },
+          upstreamTo: [],
+          downstreamTo: ['optical-module'],
+        },
+        {
+          id: 'pcb',
+          name: 'PCB/载板',
+          description: '电子元器件基础',
+          layerId: 'upstream',
+          companies: [
+            { symbol: '002916', name: '深南电路', position: 'leader' as const },
+            { symbol: '600183', name: '生益科技', position: 'challenger' as const },
+          ],
+          characteristics: {
+            marketSize: '约 380 亿元',
+            growthRate: '+15%',
+            competitiveLandscape: '集中度较高',
+            barriers: ['产能扩张周期'],
+            keyDrivers: ['高多层板需求'],
+          },
+          upstreamTo: [],
+          downstreamTo: ['server'],
+        },
+      ],
+    },
+    {
+      id: 'midstream',
+      name: '中游',
+      type: 'midstream' as const,
+      description: '核心设备和系统集成',
+      order: 2,
+      segments: [
+        {
+          id: 'optical-module',
+          name: '光模块',
+          description: '光电转换核心器件',
+          layerId: 'midstream',
+          companies: [
+            { symbol: '300308', name: '中际旭创', position: 'leader' as const },
+            { symbol: '300502', name: '新易盛', position: 'challenger' as const },
+          ],
+          characteristics: {
+            marketSize: '约 260 亿元',
+            growthRate: '+35%',
+            competitiveLandscape: '国内厂商全球份额提升',
+            barriers: ['良率', '海外客户认证'],
+            keyDrivers: ['数据中心扩容'],
+          },
+          upstreamTo: ['optical-chip'],
+          downstreamTo: ['switch'],
+        },
+        {
+          id: 'switch',
+          name: '交换机',
+          description: '网络核心设备',
+          layerId: 'midstream',
+          companies: [
+            { symbol: '000063', name: '中兴通讯', position: 'leader' as const },
+          ],
+          characteristics: {
+            marketSize: '约 420 亿元',
+            growthRate: '+18%',
+            competitiveLandscape: '双寡头',
+            barriers: ['芯片自研'],
+            keyDrivers: ['AI 组网需求'],
+          },
+          upstreamTo: ['optical-module'],
+          downstreamTo: ['data-center'],
+        },
+        {
+          id: 'server',
+          name: '服务器',
+          description: '算力载体',
+          layerId: 'midstream',
+          companies: [
+            { symbol: '000977', name: '浪潮信息', position: 'leader' as const },
+            { symbol: '603019', name: '中科曙光', position: 'challenger' as const },
+          ],
+          characteristics: {
+            marketSize: '约 1500 亿元',
+            growthRate: '+22%',
+            competitiveLandscape: '白牌化趋势',
+            barriers: ['供应链整合'],
+            keyDrivers: ['智算中心建设'],
+          },
+          upstreamTo: ['pcb'],
+          downstreamTo: ['data-center'],
+        },
+      ],
+    },
+    {
+      id: 'downstream',
+      name: '下游',
+      type: 'downstream' as const,
+      description: '应用场景',
+      order: 3,
+      segments: [
+        {
+          id: 'data-center',
+          name: '数据中心',
+          description: '算力基础设施',
+          layerId: 'downstream',
+          companies: [
+            { symbol: '603881', name: '数据港', position: 'leader' as const },
+          ],
+          characteristics: {
+            marketSize: '约 2100 亿元',
+            growthRate: '+25%',
+            competitiveLandscape: '能耗指标受限',
+            barriers: ['电力指标', '牌照'],
+            keyDrivers: ['算力租赁需求'],
+          },
+          upstreamTo: ['switch', 'server'],
+          downstreamTo: ['ai-application'],
+        },
+        {
+          id: 'ai-application',
+          name: 'AI应用',
+          description: 'AI技术落地',
+          layerId: 'downstream',
+          companies: [
+            { symbol: '688111', name: '金山办公', position: 'leader' as const },
+          ],
+          characteristics: {
+            marketSize: '约 800 亿元',
+            growthRate: '+40%',
+            competitiveLandscape: '商业模式仍在验证',
+            barriers: ['场景数据'],
+            keyDrivers: ['大模型能力外溢'],
+          },
+          upstreamTo: ['data-center'],
+          downstreamTo: [],
+        },
+      ],
+    },
+  ],
+  relatedConcepts: ['ChatGPT', '大模型', '算力'],
+  relatedPolicies: ['东数西算', '新型基础设施建设'],
+  marketDrivers: ['智算中心建设', '国产替代', '大模型训练需求'],
+};
+
 // ==================== 统一导出 ====================
 
 export const DEMO_DATA = {
@@ -582,6 +853,9 @@ export const DEMO_DATA = {
   radarStocks: DEMO_RADAR_STOCKS,
   concepts: DEMO_CONCEPTS,
   l2Industries: DEMO_L2_INDUSTRIES,
+  gems: DEMO_GEMS,
+  indices: DEMO_INDICES,
+  industryChain: DEMO_INDUSTRY_CHAIN,
 } as const;
 
 export default DEMO_DATA;

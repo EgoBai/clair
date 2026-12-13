@@ -31,6 +31,39 @@ const RAW_API_BASE = import.meta.env.VITE_API_BASE || '';
 const isDev = import.meta.env.DEV;
 
 /**
+ * 展示窗口模式（VITE_SHOWCASE=1）：无后端也要让前端尽量可看。
+ *
+ * 展示模式下**跳过**下面的运行期守卫（throw 分支原样保留，只是不进入），
+ * 改为 console.warn + 页面顶部显性横幅；并且**不安装 fetch 重定向**，
+ * 产物因此不依赖任何后端地址（所有 /api 请求都会失败 → 页面降级展示演示数据）。
+ *
+ * ⚠️ 守卫本身是刻意设计：非展示模式下缺 VITE_API_BASE 仍然必须启动失败。
+ */
+const IS_SHOWCASE =
+  import.meta.env.VITE_SHOWCASE === '1' || import.meta.env.VITE_SHOWCASE === 'true';
+
+if (!isDev && IS_SHOWCASE) {
+  console.warn(
+    '[showcase] 展示模式（VITE_SHOWCASE=1）：未配置后端地址，' +
+      '后端请求将全部失败，页面展示的是**演示数据**（带「演示数据」标识），非真实行情。',
+  );
+  // 页面级显性横幅：terser 可能删 console，且用户不该只靠控制台才知道这是演示站。
+  // 挂在 body 上（不是 #root 里），避免被 React 渲染覆盖。
+  if (typeof document !== 'undefined' && document.body) {
+    const banner = document.createElement('div');
+    banner.setAttribute('data-showcase-banner', '1');
+    banner.style.cssText =
+      'position:fixed;left:0;right:0;bottom:0;z-index:9999;padding:6px 12px;' +
+      'background:#fff7e6;border-top:1px solid #d48806;color:#ad6800;' +
+      'font:12px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;' +
+      'text-align:center;';
+    banner.textContent =
+      '展示模式：当前站点没有后端，页面内容为演示数据，非真实行情，请勿据此决策。';
+    document.body.appendChild(banner);
+  }
+}
+
+/**
  * 后端地址格式校验。
  *
  * 只判「空」是不够的：曾有仓库 Actions 变量把 VITE_API_BASE 配成一段中文说明，
@@ -69,7 +102,7 @@ const buildConfigError = (raw: string): string | null => {
   return null;
 };
 
-if (!isDev) {
+if (!isDev && !IS_SHOWCASE) {
   const configError = buildConfigError(RAW_API_BASE);
   if (configError) {
     // 先把错误画到页面上：terser 生产构建会 drop console.*，
@@ -106,7 +139,7 @@ if (typeof window !== 'undefined') {
   installApiStatusInterceptor();
 }
 
-if (typeof window !== 'undefined' && !isDev) {
+if (typeof window !== 'undefined' && !isDev && !IS_SHOWCASE) {
   const originalFetch = window.fetch;
   window.fetch = function(input: RequestInfo | URL, init?: RequestInit) {
     let url = typeof input === 'string' ? input : input instanceof Request ? input.url : input.toString();
