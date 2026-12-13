@@ -438,36 +438,72 @@ router.post('/watchlist/sync', async (req: Request, res: Response) => {
     if (userId === null) return sendUnauthorized(res);
 
     if (!groups || !Array.isArray(groups)) {
-      res.json({ success: true, message: '无需同步', synced: 0 });
+      res.json({ success: true, synced: 0, failed: 0, message: '无需同步' });
       return;
     }
 
     let synced = 0;
-    
-    // 先清除旧数据再批量插入（简化版，生产环境应用upsert）
-    await db.connection('watchlist').where('user_id', userId).del().catch(() => {});
-    
+    let failed = 0;
+
+    // 诚实红线 + 防丢数据（2026-12-13 修复）：
+    // 旧实现先 `del().catch(()=>{})` 清空用户全部自选股，再逐只 insert 硬写
+    // group_name —— 但本地 watchlist 表根本没有 group_name 列（实测列仅
+    // id/user_id/stock_id/added_at/notes），insert 必然失败，又被 `.catch(()=>{})`
+    // 静默吞掉，synced++ 无条件递增，最终谎报「已同步 N 只」。
+    // 净效果：清空成功 + 插入全失败 = 用户自选股被清空还被告知同步成功。
+    //
+    // 修复策略（选「去掉清空 + 幂等 upsert」，理由见工单汇报）：
+    //   1) 不再无条件 del()：按 (user_id, stock_id) 查存在则跳过，避免任何
+    //      「清成功/插失败」的丢数据窗口；重复同步天然幂等。
+    //   2) 不再写 group_name：分组功能未落地、库里无此列，写死只会让 insert 必失败。
+    //   3) 去掉所有 `.catch(()=>{})` 静默吞错；insert 真成功才 synced++，
+    //      失败（含 symbol 无法解析）计入 failed 并打日志。
+    //   4) 响应如实：success = (failed === 0)，附 synced/failed/明确 message。
+    //      部分失败用 200 + success:false（与仓库 sendHonest 词表一致），不乱用 500。
     for (const group of groups) {
       for (const stock of (group.stocks || [])) {
-        // 查找stock_id
-        const row = await db.connection('stocks')
-          .where('symbol', stock.symbol)
-          .first()
-          .catch(() => null);
-        
-        if (row) {
+        try {
+          const row = await db.connection('stocks')
+            .where('symbol', stock.symbol)
+            .first()
+            .catch(() => null);
+
+          if (!row) {
+            failed++;
+            console.warn('[Watchlist] 同步跳过：股票代码在库中不存在:', stock.symbol);
+            continue;
+          }
+
+          const existing = await db.connection('watchlist')
+            .where('user_id', userId)
+            .where('stock_id', row.id)
+            .first()
+            .catch(() => null);
+
+          if (existing) {
+            // 已在库：幂等视为同步成功，不重复 insert
+            synced++;
+            continue;
+          }
+
           await db.connection('watchlist').insert({
             user_id: userId,
             stock_id: row.id,
-            group_name: group.name || '默认分组',
             added_at: new Date(),
-          }).catch(() => {});
+          });
           synced++;
+        } catch (e) {
+          failed++;
+          console.error('[Watchlist] 同步单只自选股失败:', stock?.symbol, e);
         }
       }
     }
 
-    res.json({ success: true, synced, message: `已同步 ${synced} 只自选股` });
+    const message = failed === 0
+      ? `已同步 ${synced} 只自选股`
+      : `同步未完成：${synced} 只成功、${failed} 只失败`;
+
+    res.json({ success: failed === 0, synced, failed, message });
   } catch (error) {
     console.error('同步自选股失败:', error);
     res.status(500).json({ success: false, error: '同步失败' });
