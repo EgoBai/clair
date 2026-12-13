@@ -1,123 +1,107 @@
 /**
  * 搜索逐字模糊匹配的 SQL 注入回归测试（2026-12-13 安全修复）
  *
- * 漏洞背景：`backend/src/app.ts` 的逐字模糊匹配分支用字符串拼接构造条件：
- *   const likeConditions = chars.map(c => `name ILIKE '%${c}%'`).join(' AND ');
- *   .andWhereRaw(likeConditions)
- * `q` 来自 `req.query.q` 且**逐字符**拼接，而 `sanitizeInput` 黑名单不含单引号，
- * 因此可用 `'` 闭合后注入任意 SQL 片段（如 `OR '1'='1` 永真条件）。
+ * 【本文件为何重写】
+ * 旧版本在测试里自抄了一份 knex 查询构造（buildSafeQuery / buildUnsafeQuery），
+ * 断言只作用于这份副本——app.ts 的查询改坏它也不会红，是典型「影子测试」
+ * （shadow-test-census 判为 no-source，使基线 84→85 阻断 CI）。
  *
- * 测试策略说明：
- * 端点级测试需要真实 PG（单测环境 `getDb()` 抛「数据库未初始化」→ 503），
- * 依赖外部资源会让安全回归测试变成随机通过。
- * 因此本测试直接验证**生成的 SQL 是否参数化**——用 knex 的 SQL 编译器
- * 构造与生产代码同形的查询，断言恶意载荷出现在 bindings 而非 SQL 文本中。
- * 这是判定注入是否可行的充分条件。
+ * 【现在的契约】
+ * mock DB 连接为**真实 knex(pg) QueryBuilder**，直接请求生产路由 `GET /api/search`
+ * （backend/src/app.ts:302），断言**生产代码实际生成**的 SQL：
+ *   1. 能穿过 sanitizeInput 中间件的引号型载荷，在 SQL 文本里不得出现注入片段；
+ *   2. 逐字模糊分支的每个字符必须作为 knex binding 传入，而不是拼进 SQL；
+ *   3. 含 DROP / UNION / -- / ; 等 SQL 关键字的载荷由中间件在第一道防线拦截（400）。
+ *
+ * mock 只替换上游 DB（getDb / isMemoryMode），路由与中间件全部 import 真身。
  */
-import { describe, it, expect } from 'vitest';
-import knex from 'knex';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import request from 'supertest';
 
-const db = knex({ client: 'pg' });
+const h = vi.hoisted(() => ({
+  /** 生产路由实际生成的 SQL，按 await 顺序记录 */
+  captured: [] as Array<{ sql: string; bindings: readonly unknown[] }>,
+}));
 
-/** 与生产代码修复后同形的查询构造（app.ts 逐字模糊匹配分支） */
-function buildSafeQuery(q: string) {
-  const chars = q.split('');
-  const likeBindings = chars.map((c) => `%${c}%`);
-  return db('stocks')
-    .where('is_active', true)
-    .andWhere(function (this: any) {
-      for (const pattern of likeBindings) {
-        this.andWhere('name', 'ilike', pattern);
-      }
-    })
-    .select('id', 'symbol', 'name', 'market', 'industry');
-}
+vi.mock('../db/dbFactory', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../db/dbFactory')>();
+  const { default: knex } = await import('knex');
+  const pg = knex({ client: 'pg' });
 
-/** 修复前的危险写法（仅用于对照断言，不用于生产） */
-function buildUnsafeQuery(q: string) {
-  const chars = q.split('');
-  const likeConditions = chars.map((c) => `name ILIKE '%${c}%'`).join(' AND ');
-  return db('stocks')
-    .where('is_active', true)
-    .andWhereRaw(likeConditions)
-    .select('id', 'symbol', 'name', 'market', 'industry');
-}
+  const connection = (table: string) => {
+    const qb: any = (pg as any)(table);
+    // 拦截 await：记录真实生成的 SQL，直接返回空结果（无需真实 PG）。
+    // 精确匹配返回空 → q.length>=2 时必然进入逐字模糊分支（app.ts:340）。
+    qb.then = (onFulfilled: any, onRejected?: any) =>
+      Promise.resolve([]).then(() => {
+        h.captured.push(qb.toSQL());
+        return onFulfilled([]);
+      }, onRejected);
+    return qb;
+  };
 
-const INJECTION_PAYLOADS = [
+  return {
+    ...actual,
+    isMemoryMode: () => false,
+    getDb: () => ({ connection }),
+  };
+});
+
+import { app } from '../app';
+
+beforeEach(() => {
+  h.captured.length = 0;
+});
+
+/** 能穿过 sanitizeInput 关键字黑名单的引号型载荷（验证 SQL 层第二道防线） */
+const BYPASS_PAYLOADS = [
   "a' OR '1'='1",
-  "a'; DROP TABLE stocks; --",
-  "a' UNION SELECT 1,2,3,4,5 --",
-  "a%' OR '1'='1' --",
-  "a\\' OR 1=1 --",
+  "x'y'z",
+  "a%' OR '1'='1",
 ];
 
-describe('搜索逐字模糊匹配 · SQL 注入防护', () => {
-  describe('修复后：恶意载荷必须进入 bindings，不得进入 SQL 文本', () => {
-    for (const payload of INJECTION_PAYLOADS) {
-      it(`载荷 ${JSON.stringify(payload)} 已被参数化`, () => {
-        const { sql, bindings } = buildSafeQuery(payload).toSQL();
+describe('搜索逐字模糊匹配 · SQL 注入防护（真实 /api/search 路由）', () => {
+  for (const payload of BYPASS_PAYLOADS) {
+    it(`载荷 ${JSON.stringify(payload)} 被参数化，未进入 SQL 文本`, async () => {
+      const res = await request(app).get('/api/search').query({ q: payload });
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
 
-        // 关键断言 1：SQL 文本中不得出现注入载荷的关键片段
-        expect(sql).not.toContain("OR '1'='1'");
-        expect(sql).not.toContain('DROP TABLE');
-        expect(sql).not.toContain('UNION SELECT');
-        expect(sql).not.toContain('--');
+      // 第 1 条：精确匹配查询；空结果 + q.length>=2 → 第 2 条：逐字模糊查询
+      expect(h.captured.length).toBeGreaterThanOrEqual(2);
+      const fuzzy = h.captured[1];
 
-        // 关键断言 2：SQL 中 ILIKE 的值必须是占位符
-        expect(sql).toMatch(/ilike \?/i);
+      expect(fuzzy.sql).not.toMatch(/DROP TABLE|UNION SELECT|--/i);
+      expect(fuzzy.sql).toMatch(/ilike \?/i);
 
-        // 关键断言 3：载荷的每个字符都出现在 bindings 里（被当作数据而非 SQL 结构）。
-        // 逐字匹配会把载荷拆成单字符条件，因此断言「字符数 = ILIKE binding 数」
-        // 且载荷的每个字符都被参数化承载。
-        const ilikeBindings = bindings.slice(1); // 第 1 个是 is_active 的 true
-        expect(ilikeBindings).toHaveLength(payload.length);
-        for (const ch of payload) {
-          expect(ilikeBindings).toContain(`%${ch}%`);
-        }
-      });
-    }
+      // 生产查询还带 orderByRaw 的 `${qLower}%` 与 limit 两个绑定，
+      // 只取形如 %x% 的 ILIKE binding，逐字匹配每个字符都必须在这里。
+      const ilikeBindings = fuzzy.bindings.filter(
+        (b): b is string => typeof b === 'string' && /^%.*%$/.test(b),
+      );
+      expect(ilikeBindings).toHaveLength(payload.length);
+      for (const ch of payload) {
+        expect(ilikeBindings).toContain(`%${ch}%`);
+      }
+    });
+  }
+
+  it('中文查询的逐字匹配语义未被参数化改变', async () => {
+    const res = await request(app).get('/api/search').query({ q: '贵台' });
+    expect(res.status).toBe(200);
+    expect(h.captured.length).toBeGreaterThanOrEqual(2);
+    const fuzzy = h.captured[1];
+    expect((fuzzy.sql.match(/ilike/gi) || []).length).toBe(2);
+    expect(fuzzy.bindings.filter((b) => typeof b === 'string' && /^%.*%$/.test(b)))
+      .toEqual(['%贵%', '%台%']);
   });
 
-  describe('修复前写法确实存在漏洞（对照，防止回归到旧写法）', () => {
-    for (const payload of INJECTION_PAYLOADS.slice(0, 3)) {
-      it(`危险写法下载荷 ${JSON.stringify(payload)} 未被参数化`, () => {
-        const { sql, bindings } = buildUnsafeQuery(payload).toSQL();
-        // 实测（knex pg）：危险写法生成
-        //   ... and name ILIKE '%a%' AND name ILIKE '%'%' AND name ILIKE '% %' ...
-        // 单引号直接出现在 SQL 文本里并破坏引号配对。
-        // 关键判据：bindings 只有 is_active 的 true —— 载荷完全没被参数化，
-        // 意味着数据库会把它当 SQL 语法解析，注入可行。
-        expect(bindings).toEqual([true]);
-        // 出现未配对的引号序列 '%'%'（本应是 '%<char>%' 的正常闭合）
-        expect(sql).toMatch(/'%'%/);
-      });
+  it('含 SQL 关键字的载荷由 sanitizeInput 中间件拦截（400），不进入 DB', async () => {
+    for (const payload of ["a'; DROP TABLE stocks; --", "a' UNION SELECT 1,2,3,4,5 --"]) {
+      const res = await request(app).get('/api/search').query({ q: payload });
+      expect(res.status).toBe(400);
+      expect(res.body.success).toBe(false);
     }
-  });
-
-  describe('语义正确性：参数化未改变查询意图', () => {
-    it('每个字符生成一条 AND ILIKE 条件', () => {
-      const { sql, bindings } = buildSafeQuery('贵台').toSQL();
-      // 「贵」「台」两个字符 → 两条 ILIKE 条件
-      const ilikeCount = (sql.match(/ilike/gi) || []).length;
-      expect(ilikeCount).toBe(2);
-      // bindings[0] 是 where('is_active', true) 的 true
-      expect(bindings.slice(1)).toEqual(['%贵%', '%台%']);
-    });
-
-    it('单字符查询生成一条条件', () => {
-      const { bindings } = buildSafeQuery('贵').toSQL();
-      expect(bindings.slice(1)).toEqual(['%贵%']);
-    });
-
-    it('bindings 数量与字符数一致（无遗漏、无多余）', () => {
-      const q = "a'b'c";
-      const { sql, bindings } = buildSafeQuery(q).toSQL();
-      // 5 个字符（含 2 个单引号）→ 5 个 ILIKE binding（另有 1 个 is_active）
-      expect(bindings.slice(1)).toHaveLength(q.length);
-      // 单引号被原样保留在数据里，SQL 文本中只有占位符
-      expect(bindings.some((b) => String(b).includes("'"))).toBe(true);
-      const ilikeCount = (sql.match(/ilike \?/gi) || []).length;
-      expect(ilikeCount).toBe(q.length);
-    });
+    expect(h.captured).toHaveLength(0);
   });
 });
