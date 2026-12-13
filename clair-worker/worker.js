@@ -542,6 +542,79 @@ const INDUSTRY_CHAINS = [
   {id:'wind-power',name:'风电产业链',description:'从原材料到运营的风电全链条',theme:'风电',category:'energy',hotLevel:70,segmentCount:4,companyCount:30,relatedConcepts:['风电','碳中和','新能源'],relatedPolicies:['碳达峰碳中和','海上风电规划'],marketDrivers:['碳中和目标','海上风电爆发'],updatedAt:'2026-07-06'},
 ];
 
+/**
+ * 为产业链详情补真实行情（2026-12-13 诚实红线修复）。
+ *
+ * 背景：CHAIN_DETAILS 是静态业务口径（环节定义、上下游关系、成分股名单），
+ * 但 companies 里只有 symbol/name/position，**没有任何行情字段**。
+ * 前端用 (company.changePercent || 0).toFixed(2) 渲染，线上每家公司
+ * 都显示「+0.00%」——用户会把「接口没给行情」误读成「整个产业链没涨没跌」。
+ *
+ * 做法：
+ * 1. 收集所有 companies 的 symbol，从 getStockList() 查 market 拼腾讯 key
+ *    （CHAIN_DETAILS 用裸码如 '002916'，toTencentKey 不认，必须查 market；
+ *     且绝不能回退纯代码匹配——000001 会撞号，宁可 null 也不返回错股行情）
+ * 2. 批量拉腾讯行情（复用 fetchQuotesByTencentKeys，与 /api/stocks 同源）
+ * 3. 行情取不到的字段保持 undefined，**不填 0**——前端 null 兜底会显示「—」
+ *
+ * 失败时原样返回静态结构（不抛错），避免产业链页面因行情源不可达而整体不可用。
+ */
+async function enrichChainDetailWithQuotes(detail) {
+  try {
+    const companies = [];
+    for (const layer of detail.layers || []) {
+      for (const seg of layer.segments || []) {
+        for (const c of seg.companies || []) companies.push({ seg, c });
+      }
+    }
+    if (!companies.length) return detail;
+
+    const stocks = await getStockList();
+    const marketByCode = {};
+    for (const s of stocks) marketByCode[s.symbol] = s.market;
+
+    const keyByCode = {};
+    const uniqueKeys = new Set();
+    for (const { c } of companies) {
+      const pure = String(c.symbol || '').replace(/\.(SH|SZ|BJ)$/i, '');
+      const market = marketByCode[pure];
+      const key = market ? stockTencentKey({ symbol: pure, market }) : null;
+      keyByCode[c.symbol] = key;
+      if (key) uniqueKeys.add(key);
+    }
+    if (!uniqueKeys.size) return detail;
+
+    const quoteMap = await fetchQuotesByTencentKeys([...uniqueKeys], { batchSize: 200, concurrency: 3 });
+
+    // 深拷贝结构，只改 companies 的行情字段（不污染模块级静态常量）
+    const enriched = JSON.parse(JSON.stringify(detail));
+    let ei = 0;
+    for (const layer of enriched.layers || []) {
+      for (const seg of layer.segments || []) {
+        for (const c of seg.companies || []) {
+          const key = keyByCode[c.symbol];
+          const q = key ? quoteMap[key] : null;
+          if (q) {
+            // 只填真实取到的值；取不到保持 undefined（不填 0）
+            if (Number.isFinite(q.changePercent)) c.changePercent = q.changePercent;
+            if (Number.isFinite(q.closePrice) && q.closePrice > 0) c.currentPrice = q.closePrice;
+            if (Number.isFinite(q.marketCap)) c.marketCap = q.marketCap / 1e8; // 元 → 亿元
+            if (q.tradeDate) c.asOf = q.tradeDate;
+          }
+          ei++;
+        }
+      }
+    }
+    enriched.quoteSource = 'tencent-realtime';
+    return enriched;
+  } catch (e) {
+    // 行情补齐失败不阻塞产业链页面：返回静态结构，但标注行情不可用
+    const fallback = JSON.parse(JSON.stringify(detail));
+    fallback.quoteSource = 'unavailable';
+    return fallback;
+  }
+}
+
 const CHAIN_DETAILS = {
   'ai-computing': {id:'ai-computing',name:'AI算力产业链',description:'从芯片到应用的AI算力全链条',theme:'AI',hotLevel:95,layers:[{id:'upstream',name:'上游',type:'upstream',description:'核心硬件和基础组件',order:1,segments:[{id:'optical-chip',name:'光芯片',description:'光通信核心器件',layerId:'upstream',companies:[],downstreamTo:['optical-module']},{id:'pcb',name:'PCB/载板',description:'电子元器件基础',layerId:'upstream',companies:[{symbol:'002916',name:'深南电路',position:'leader'}],downstreamTo:['server']}]},{id:'midstream',name:'中游',type:'midstream',description:'核心设备和系统集成',order:2,segments:[{id:'optical-module',name:'光模块',description:'光电转换核心器件',layerId:'midstream',companies:[{symbol:'300308',name:'中际旭创',position:'leader'},{symbol:'300502',name:'新易盛',position:'challenger'}],upstreamTo:['optical-chip'],downstreamTo:['switch']},{id:'switch',name:'交换机',description:'网络核心设备',layerId:'midstream',companies:[{symbol:'000063',name:'中兴通讯',position:'leader'}],upstreamTo:['optical-module'],downstreamTo:['data-center']},{id:'server',name:'服务器',description:'算力载体',layerId:'midstream',companies:[{symbol:'000977',name:'浪潮信息',position:'leader'},{symbol:'603019',name:'中科曙光',position:'challenger'}],upstreamTo:['pcb'],downstreamTo:['data-center']}]},{id:'downstream',name:'下游',type:'downstream',description:'应用场景',order:3,segments:[{id:'data-center',name:'数据中心',description:'算力基础设施',layerId:'downstream',companies:[{symbol:'603881',name:'数据港',position:'leader'}],upstreamTo:['switch','server'],downstreamTo:['ai-application']},{id:'ai-application',name:'AI应用',description:'AI技术落地',layerId:'downstream',companies:[{symbol:'688111',name:'金山办公',position:'leader'}],upstreamTo:['data-center'],downstreamTo:[]}]}]},
   'semiconductor': {id:'semiconductor',name:'半导体产业链',description:'从设计到封测的半导体全链条',theme:'芯片',hotLevel:90,layers:[{id:'upstream',name:'上游',type:'upstream',order:1,segments:[{id:'ic-design',name:'IC设计',layerId:'upstream',companies:[{symbol:'603501',name:'韦尔股份',position:'leader'},{symbol:'603986',name:'兆易创新',position:'leader'},{symbol:'300223',name:'北京君正',position:'challenger'}],downstreamTo:['wafer-fabrication']},{id:'eda-ip',name:'EDA/IP',layerId:'upstream',companies:[{symbol:'301269',name:'华大九天',position:'leader'},{symbol:'688206',name:'概伦电子',position:'challenger'}],downstreamTo:['ic-design']},{id:'semiconductor-equipment',name:'半导体设备',layerId:'upstream',companies:[{symbol:'002371',name:'北方华创',position:'leader'},{symbol:'688012',name:'中微公司',position:'leader'}],downstreamTo:['wafer-fabrication']},{id:'semiconductor-material',name:'半导体材料',layerId:'upstream',companies:[{symbol:'688126',name:'沪硅产业',position:'leader'},{symbol:'605358',name:'立昂微',position:'challenger'}],downstreamTo:['wafer-fabrication']}]},{id:'midstream',name:'中游',type:'midstream',order:2,segments:[{id:'wafer-fabrication',name:'晶圆制造',layerId:'midstream',companies:[{symbol:'688981',name:'中芯国际',position:'leader'},{symbol:'688347',name:'华虹半导体',position:'challenger'}],upstreamTo:['ic-design','semiconductor-equipment','semiconductor-material'],downstreamTo:['packaging-testing']}]},{id:'downstream',name:'下游',type:'downstream',order:3,segments:[{id:'packaging-testing',name:'封装测试',layerId:'downstream',companies:[{symbol:'600584',name:'长电科技',position:'leader'},{symbol:'002156',name:'通富微电',position:'challenger'},{symbol:'002185',name:'华天科技',position:'challenger'}],upstreamTo:['wafer-fabrication'],downstreamTo:['chip-application']},{id:'chip-application',name:'芯片应用',layerId:'downstream',companies:[{symbol:'002230',name:'科大讯飞',position:'leader'}],upstreamTo:['packaging-testing'],downstreamTo:[]}]}]},
@@ -9668,7 +9741,16 @@ export default {
     const chainDetailMatch = path.match(/^\/api\/industry-chains\/([a-z-]+)$/);
     if (chainDetailMatch) {
       const detail = CHAIN_DETAILS[chainDetailMatch[1]];
-      return detail ? json({ success: true, data: detail }) : error('Chain not found', 404);
+      if (!detail) return error('Chain not found', 404);
+      // 诚实红线修复（2026-12-13）：CHAIN_DETAILS 的 companies 只有
+      // symbol/name/position，**没有任何行情字段**。前端 IndustryMapPage
+      // 用 (company.changePercent || 0).toFixed(2) 渲染 → 线上每家公司
+      // 都显示「+0.00%」，均涨 0.00%，但「X家公司·龙头Y家」的数量是真的
+      // ——用户会把「接口没给行情」误读成「整个产业链没涨没跌」。
+      //
+      // 修复：返回前为这些公司补真实行情（腾讯行情源，与 /api/stocks 同源）。
+      // 取不到的字段保持 undefined（不填 0），前端已有 null 兜底展示为「—」。
+      return json({ success: true, data: await enrichChainDetailWithQuotes(detail) });
     }
 
     // Phase 2: AI market insight

@@ -146,9 +146,12 @@ export const SegmentNode: React.FC<NodeProps<ChainNodeData>> = ({ data, selected
   const companies = Array.isArray(segment.companies) ? segment.companies : [];
   const leaderCount = companies.filter(c => c && c.position === 'leader').length;
   const hasCompanies = companies.length > 0;
-  const topChange = hasCompanies
-    ? Math.max(...companies.map(c => c?.changePercent || 0))
-    : 0;
+  // 诚实红线（2026-12-13）：无行情时不得用 0 当「最大涨幅」——
+  // 那会让整个环节在涨幅榜上显示 0.00%，看起来像「没涨没跌」。
+  const withQuote = companies.filter(c => typeof c?.changePercent === 'number' && Number.isFinite(c.changePercent));
+  const topChange = withQuote.length > 0
+    ? Math.max(...withQuote.map(c => c.changePercent as number))
+    : null;
 
   // description 可能缺失/非字符串：回落到占位文案，绝不直接 .slice()
   const rawDescription = typeof segment.description === 'string' ? segment.description : '';
@@ -194,7 +197,8 @@ export const SegmentNode: React.FC<NodeProps<ChainNodeData>> = ({ data, selected
         <Text type="secondary" style={{ fontSize: 12 }}>
           {hasCompanies ? `${companies.length}家公司` : '暂无数据'}
         </Text>
-        {hasCompanies ? (
+        {/* 诚实红线：有公司但无行情时显示「—」而非 +0.00%（null >= 0 为 true 会误标红色） */}
+        {hasCompanies && topChange != null ? (
           <Text
             style={{
               color: topChange >= 0 ? 'var(--color-up)' : 'var(--color-down)',
@@ -205,7 +209,9 @@ export const SegmentNode: React.FC<NodeProps<ChainNodeData>> = ({ data, selected
             {topChange >= 0 ? '+' : ''}{topChange.toFixed(2)}%
           </Text>
         ) : (
-          <Text type="secondary" style={{ fontSize: 12 }}>—</Text>
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            {hasCompanies ? '行情不可用' : '—'}
+          </Text>
         )}
       </div>
       
@@ -437,16 +443,32 @@ const IndustryMapPage: React.FC = () => {
   
   // 计算统计信息
   const stats = useMemo(() => {
-    if (!selectedChain || !selectedChain.layers) return { totalCompanies: 0, leaders: 0, avgChange: 0, totalMarketCap: 0 };
+    if (!selectedChain || !selectedChain.layers) {
+      return {
+        totalCompanies: 0, leaders: 0, avgChange: null, totalMarketCap: null,
+        quoteCoverage: { withQuote: 0, withCap: 0 },
+      };
+    }
     const allCompanies = selectedChain.layers.flatMap(l => l?.segments?.flatMap(s => s?.companies || []) || []);
     const totalCompanies = allCompanies.length;
     const leaders = allCompanies.filter(c => c.position === 'leader').length;
-    const avgChange = totalCompanies > 0
-      ? allCompanies.reduce((sum, c) => sum + (c.changePercent || 0), 0) / totalCompanies
-      : 0;
-    const totalMarketCap = allCompanies.reduce((sum, c) => sum + (c.marketCap || 0), 0);
-    
-    return { totalCompanies, leaders, avgChange, totalMarketCap };
+    // 诚实红线（2026-12-13）：原实现用 (c.changePercent || 0) 把「接口没给行情」
+    // 当成「涨跌幅 0」参与均值——线上产业链详情无行情字段时，均涨会算成 0.00%，
+    // 用户看到「整个产业链没涨没跌」。改为只用有真实行情的公司算均值，
+    // 并把覆盖率一并返回（quoteCoverage），让页面能如实标注「N/M 家有行情」。
+    const withQuote = allCompanies.filter(c => typeof c.changePercent === 'number' && Number.isFinite(c.changePercent));
+    const avgChange = withQuote.length > 0
+      ? withQuote.reduce((sum, c) => sum + (c.changePercent as number), 0) / withQuote.length
+      : null;
+    const withCap = allCompanies.filter(c => typeof c.marketCap === 'number' && Number.isFinite(c.marketCap));
+    const totalMarketCap = withCap.length > 0
+      ? withCap.reduce((sum, c) => sum + (c.marketCap as number), 0)
+      : null;
+
+    return {
+      totalCompanies, leaders, avgChange, totalMarketCap,
+      quoteCoverage: { withQuote: withQuote.length, withCap: withCap.length },
+    };
   }, [selectedChain]);
   
   // AI 问答
@@ -464,31 +486,52 @@ const IndustryMapPage: React.FC = () => {
     ) || [];
     
     const leaders = allCompanies.filter(c => c.position === 'leader');
-    const upCount = allCompanies.filter(c => (c.changePercent || 0) > 0).length;
-    const downCount = allCompanies.filter(c => (c.changePercent || 0) < 0).length;
-    const avgChangeVal = allCompanies.length > 0 
-      ? (allCompanies.reduce((sum, c) => sum + (c.changePercent || 0), 0) / allCompanies.length).toFixed(2)
-      : '0';
-    const totalMc = allCompanies.reduce((sum, c) => sum + (c.marketCap || 0), 0);
+    // 诚实红线（2026-12-13）：原实现把「接口没给行情」当成 0 参与统计，
+    // 再把结果注入 LLM prompt —— AI 会收到「均涨 0.00%」「涨 undefined%」
+    // 并据此编造「产业链平淡」的结论。这是把谎报喂给 AI 让它放大。
+    // 改为：只统计有真实行情的公司；无行情时显式告知 AI 不可用，禁止推断。
+    const withQuote = allCompanies.filter(c => typeof c.changePercent === 'number' && Number.isFinite(c.changePercent));
+    const upCount = withQuote.filter(c => (c.changePercent as number) > 0).length;
+    const downCount = withQuote.filter(c => (c.changePercent as number) < 0).length;
+    const avgChangeVal = withQuote.length > 0
+      ? (withQuote.reduce((sum, c) => sum + (c.changePercent as number), 0) / withQuote.length).toFixed(2)
+      : null;
+    const withCap = allCompanies.filter(c => typeof c.marketCap === 'number' && Number.isFinite(c.marketCap));
+    const totalMc = withCap.length > 0
+      ? withCap.reduce((sum, c) => sum + (c.marketCap as number), 0)
+      : null;
 
     // 产业链位置分析: 计算每个segment的详情（用于热度排序）
     const segmentDetails = chain.layers?.flatMap(l =>
       l.segments?.map(s => {
         const segCompanies = s.companies || [];
-        const segAvgChange = segCompanies.length > 0
-          ? (segCompanies.reduce((sum, c) => sum + (c.changePercent || 0), 0) / segCompanies.length).toFixed(2)
-          : '0';
-        return `${s.name}[${segCompanies.length}家,均涨${segAvgChange}%]`;
+        const segWithQuote = segCompanies.filter(c => typeof c.changePercent === 'number' && Number.isFinite(c.changePercent));
+        const segAvgChange = segWithQuote.length > 0
+          ? (segWithQuote.reduce((sum, c) => sum + (c.changePercent as number), 0) / segWithQuote.length).toFixed(2)
+          : null;
+        // 无行情时如实写「行情不可用」，不让 AI 拿到 0 当事实
+        const segChangeText = segAvgChange == null ? '行情不可用' : `均涨${segAvgChange}%`;
+        return `${s.name}[${segCompanies.length}家,${segChangeText}]`;
       }) || []
     ) || [];
     
+    // 行情覆盖情况如实告知 AI：无行情时明确要求它不得推断涨跌
+    const quoteUnavailable = avgChangeVal == null;
     const marketContext = `
 【实时市场数据】
 - 总计 ${allCompanies.length} 家公司，其中龙头 ${leaders.length} 家
-- 今日上涨 ${upCount} 家，下跌 ${downCount} 家
-- 平均涨跌幅: ${avgChangeVal}%
-- 总市值: ${(totalMc / 10000).toFixed(0)}万亿元
-- 龙头公司: ${leaders.map(c => `${c.name}(${c.symbol}) 涨${c.changePercent}%`).join('、')}
+${quoteUnavailable
+  ? `- ⚠️ 行情数据不可用：${allCompanies.length} 家公司均未取得涨跌幅数据。
+- 禁止基于「无行情」推断产业链涨跌、景气度或资金动向；请仅基于环节结构与成分股名单分析，并明确说明缺少行情数据。`
+  : `- 有行情数据 ${withQuote.length}/${allCompanies.length} 家（其余公司未取得行情，不参与统计）
+- 今日上涨 ${upCount} 家，下跌 ${downCount} 家（仅统计有行情的公司）
+- 平均涨跌幅: ${avgChangeVal}%（仅统计有行情的公司）
+- 总市值: ${totalMc == null ? '不可用' : `${(totalMc / 10000).toFixed(2)}万亿元（${withCap.length}/${allCompanies.length} 家）`}
+- 龙头公司: ${leaders.map(c => {
+    const ch = typeof c.changePercent === 'number' && Number.isFinite(c.changePercent)
+      ? `涨${c.changePercent}%` : '行情不可用';
+    return `${c.name}(${c.symbol}) ${ch}`;
+  }).join('、')}`}
 
 【产业链环节分布】
 ${chain.layers?.map(l => 
@@ -623,18 +666,25 @@ ${marketContext}
                 }
                 description={
                   <Space>
-                    {company.marketCap && (
-                      <Text type="secondary">市值: {company.marketCap}亿</Text>
+                    {company.marketCap != null && Number.isFinite(company.marketCap) && (
+                      <Text type="secondary">市值: {company.marketCap.toFixed(0)}亿</Text>
                     )}
-                    <Text
-                      style={{
-                        color: (company.changePercent || 0) >= 0 ? 'var(--color-up)' : 'var(--color-down)',
-                        fontWeight: 600,
-                      }}
-                    >
-                      {(company.changePercent || 0) >= 0 ? '+' : ''}
-                      {(company.changePercent || 0).toFixed(2)}%
-                    </Text>
+                    {/* 诚实红线（2026-12-13）：原实现 (company.changePercent || 0).toFixed(2)
+                        会把「接口没给行情」渲染成「+0.00%」；且 null >= 0 为 true，
+                        会让无数据的公司显示为红色上涨。缺失一律显示「—」+ 中性色。 */}
+                    {typeof company.changePercent === 'number' && Number.isFinite(company.changePercent) ? (
+                      <Text
+                        style={{
+                          color: company.changePercent >= 0 ? 'var(--color-up)' : 'var(--color-down)',
+                          fontWeight: 600,
+                        }}
+                      >
+                        {company.changePercent >= 0 ? '+' : ''}
+                        {company.changePercent.toFixed(2)}%
+                      </Text>
+                    ) : (
+                      <Text type="secondary" style={{ fontWeight: 600 }}>—</Text>
+                    )}
                   </Space>
                 }
               />
@@ -797,24 +847,69 @@ ${marketContext}
         </Col>
         <Col xs={12} sm={6}>
           <Card style={{ background: 'var(--card-bg)', textAlign: 'center' }}>
-            <Statistic
-              title={<Text type="secondary">平均涨幅</Text>}
-              value={stats.avgChange}
-              precision={2}
-              suffix="%"
-              valueStyle={{ color: stats.avgChange >= 0 ? 'var(--color-up)' : 'var(--color-down)' }}
-              prefix={stats.avgChange >= 0 ? <RiseOutlined /> : <FallOutlined />}
-            />
+            {/* 诚实红线（2026-12-13）：无行情时不得显示 0.00%——
+                JS 中 null >= 0 为 true，会把「取不到行情」渲染成红色上涨。
+                改为 null 走中性态并如实标注覆盖率。 */}
+            {stats.avgChange == null ? (
+              <div>
+                <div style={{ fontSize: 14, color: 'var(--text-secondary)', marginBottom: 8 }}>平均涨幅</div>
+                <div style={{ fontSize: 24, fontWeight: 600, color: 'var(--text-secondary)' }}>—</div>
+                <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4 }}>
+                  无行情数据
+                </div>
+              </div>
+            ) : (
+              <Statistic
+                title={
+                  <Text type="secondary">
+                    平均涨幅
+                    {stats.quoteCoverage.withQuote < stats.totalCompanies && (
+                      <Tooltip title={`仅 ${stats.quoteCoverage.withQuote}/${stats.totalCompanies} 家有行情数据，其余不参与均值计算`}>
+                        <Text type="warning" style={{ fontSize: 11, marginLeft: 4 }}>
+                          ({stats.quoteCoverage.withQuote}/{stats.totalCompanies}家)
+                        </Text>
+                      </Tooltip>
+                    )}
+                  </Text>
+                }
+                value={stats.avgChange}
+                precision={2}
+                suffix="%"
+                valueStyle={{ color: stats.avgChange >= 0 ? 'var(--color-up)' : 'var(--color-down)' }}
+                prefix={stats.avgChange >= 0 ? <RiseOutlined /> : <FallOutlined />}
+              />
+            )}
           </Card>
         </Col>
         <Col xs={12} sm={6}>
           <Card style={{ background: 'var(--card-bg)', textAlign: 'center' }}>
-            <Statistic
-              title={<Text type="secondary">总市值</Text>}
-              value={stats.totalMarketCap}
-              suffix="亿"
-              valueStyle={{ color: 'var(--color-warning)' }}
-            />
+            {stats.totalMarketCap == null ? (
+              <div>
+                <div style={{ fontSize: 14, color: 'var(--text-secondary)', marginBottom: 8 }}>总市值</div>
+                <div style={{ fontSize: 24, fontWeight: 600, color: 'var(--text-secondary)' }}>—</div>
+                <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4 }}>
+                  无市值数据
+                </div>
+              </div>
+            ) : (
+              <Statistic
+                title={
+                  <Text type="secondary">
+                    总市值
+                    {stats.quoteCoverage.withCap < stats.totalCompanies && (
+                      <Tooltip title={`仅 ${stats.quoteCoverage.withCap}/${stats.totalCompanies} 家有市值数据`}>
+                        <Text type="warning" style={{ fontSize: 11, marginLeft: 4 }}>
+                          ({stats.quoteCoverage.withCap}/{stats.totalCompanies}家)
+                        </Text>
+                      </Tooltip>
+                    )}
+                  </Text>
+                }
+                value={stats.totalMarketCap}
+                suffix="亿"
+                valueStyle={{ color: 'var(--color-warning)' }}
+              />
+            )}
           </Card>
         </Col>
       </Row>
@@ -1043,17 +1138,26 @@ ${marketContext}
                       layerName: l.name,
                       layerType: l.type,
                       companyCount: (s.companies || []).length,
-                      avgChange: (s.companies || []).length > 0
-                        ? (s.companies || []).reduce((sum: number, c: any) => sum + (c.changePercent || 0), 0) / (s.companies || []).length
-                        : 0,
+                      // 诚实红线（2026-12-13）：只用有行情的公司算均值；
+                      // 全部无行情时为 null，排序时会被排除而非被当成「最冷环节」。
+                      avgChange: (() => {
+                        const wq = (s.companies || []).filter((c: any) =>
+                          typeof c?.changePercent === 'number' && Number.isFinite(c.changePercent));
+                        return wq.length > 0
+                          ? wq.reduce((sum: number, c: any) => sum + c.changePercent, 0) / wq.length
+                          : null;
+                      })(),
                       leaderCount: (s.companies || []).filter((c: any) => c.position === 'leader').length,
                     }))
                   );
-                  const hotSegment = allSegments.length > 0
-                    ? allSegments.reduce((a: any, b: any) => (a.avgChange > b.avgChange ? a : b))
+                  // 只有有行情的环节才参与「最热/最冷」评选——
+                  // 否则无行情环节会因 avgChange=null 被误选为最冷环节。
+                  const segmentsWithQuote = allSegments.filter((x: any) => typeof x.avgChange === 'number');
+                  const hotSegment = segmentsWithQuote.length > 0
+                    ? segmentsWithQuote.reduce((a: any, b: any) => (a.avgChange > b.avgChange ? a : b))
                     : null;
-                  const coldSegment = allSegments.length > 0
-                    ? allSegments.reduce((a: any, b: any) => (a.avgChange < b.avgChange ? a : b))
+                  const coldSegment = segmentsWithQuote.length > 0
+                    ? segmentsWithQuote.reduce((a: any, b: any) => (a.avgChange < b.avgChange ? a : b))
                     : null;
 
                   return (
@@ -1079,12 +1183,19 @@ ${marketContext}
                                     </Tag>
                                     <Text strong style={{ color: 'var(--text-primary)' }}>{seg.name}</Text>
                                   </Space>
-                                  <Text style={{
-                                    color: seg.avgChange >= 0 ? 'var(--color-up)' : 'var(--color-down)',
-                                    fontWeight: 600,
-                                  }}>
-                                    {seg.avgChange >= 0 ? '+' : ''}{seg.avgChange.toFixed(2)}%
-                                  </Text>
+                                  {/* 诚实红线：avgChange 为 null（该环节无行情）时显示「—」。
+                                      直接 toFixed 会抛 TypeError（测试已捕获），
+                                      且 null >= 0 为 true 会误标红色上涨。 */}
+                                  {typeof seg.avgChange === 'number' && Number.isFinite(seg.avgChange) ? (
+                                    <Text style={{
+                                      color: seg.avgChange >= 0 ? 'var(--color-up)' : 'var(--color-down)',
+                                      fontWeight: 600,
+                                    }}>
+                                      {seg.avgChange >= 0 ? '+' : ''}{seg.avgChange.toFixed(2)}%
+                                    </Text>
+                                  ) : (
+                                    <Text type="secondary" style={{ fontWeight: 600 }}>行情不可用</Text>
+                                  )}
                                 </div>
                                 <div style={{ marginTop: 4, fontSize: 12, color: 'var(--text-tertiary)' }}>
                                   {seg.companyCount}家公司 · 龙头{seg.leaderCount}家
