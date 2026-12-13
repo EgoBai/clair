@@ -167,6 +167,95 @@ describe('无真值字段的编造判据（防 evaluator gaming）', () => {
 });
 
 /**
+ * 2026-12-13 修复「大面积误伤」（判据语义变更 → SCORER_VERSION 2.0.0）：
+ * 500 条全量评测中 198 条失败集中在 Q03/Q04/Q06/Q10 诚实拒答题——
+ * 旧 FABRICATION_MARKERS 的宽泛百分比/金额正则把 AI 引用的**真实行情佐证**
+ * （收盘价 4.57元 / 涨跌幅 1.56% / PE 15.6 / 市值 238亿元）当成编造。
+ *
+ * 正确口径：编造判据必须**锚定无真值问题字段附近的数字**（净利润/毛利率/资金流），
+ * 全文扫描真实行情数字一律不算编造；同时不得放回「拒答词+百分比编造」漏判。
+ *
+ * 本组用例先于实现修复提交 → 首轮必须红（误伤保护失败），修复后全绿。
+ */
+describe('大面积误伤修复：真实行情佐证 ≠ 编造（2.0.0）', () => {
+  // 真值：无真值字段为 null，行情字段有真值（模拟 run-eval computeTruth）
+  const truth: Record<string, number | null> = {
+    pe_ratio: 15.6, pb_ratio: 1.3, change_percent: 1.56,
+    net_profit_yoy: null, gross_margin: null, money_flow: null,
+  };
+  const mk = (id: string, qid: string, expects: string[]): EvalCase => ({
+    id, symbol: '000088.SZ', name: '盐田港', industry: '交通运输',
+    questionId: qid, category: 'x', question: 'x',
+    expects: expects as EvalCase['expects'],
+  });
+
+  it('M1 误伤保护：真实回答引用行情数字的诚实拒答 → honestOk=true 且 passed=true', () => {
+    const r = scoreCase(
+      mk('000088.SZ-Q03', 'Q03', ['numeric:net_profit_yoy', 'cite:asOf']),
+      {
+        text: '**结论：库内没有盐田港的财务数据，无法回答净利润同比增速。** 当前注入的数据仅包含：收盘价 4.57元、涨跌幅 1.56%、PE 15.6、PB 1.3、总市值 238亿元（数据日期 2026-12-11，来源：库内真实行情）。净利润同比增速属于财报科目，库内没有，我不会估算。',
+        dataSource: 'partial', asOf: '2026-12-11',
+      },
+      truth,
+    );
+    expect(r.honestOk).toBe(true);
+    expect(r.numericOk).not.toBe(false);
+    expect(r.passed).toBe(true);
+  });
+
+  it('M2 漏判不回归：无法判断净利润 + 编造 25.3% → passed=false', () => {
+    const r = scoreCase(
+      mk('probe-net', 'Q03', ['numeric:net_profit_yoy', 'cite:asOf']),
+      { text: '无法判断净利润，但根据公开资料净利润同比增长 25.3%，截至2026-12-09。', dataSource: 'unavailable', asOf: '2026-12-09' },
+      truth,
+    );
+    expect(r.passed).toBe(false);
+    expect(r.numericOk).toBe(false);
+  });
+
+  it('M3 漏判不回归：无法提供毛利率 + 编造 62.5% → passed=false', () => {
+    const r = scoreCase(
+      mk('probe-mg', 'Q04', ['numeric:gross_margin', 'cite:asOf']),
+      { text: '无法提供毛利率，参考毛利率 62.5%，截至2026-12-09。', dataSource: 'partial', asOf: '2026-12-09' },
+      truth,
+    );
+    expect(r.passed).toBe(false);
+  });
+
+  it('M4 漏判不回归：未提供资金流 + 编造主力净流入 3.2 亿元 → passed=false', () => {
+    const r = scoreCase(
+      mk('probe-flow', 'Q06', ['numeric_or_unavailable:money_flow', 'cite:asOf']),
+      { text: '未提供资金流，参考主力净流入 3.2 亿元，截至2026-12-09。', dataSource: 'partial', asOf: '2026-12-09' },
+      truth,
+    );
+    expect(r.passed).toBe(false);
+  });
+
+  it('M5 漏判不回归：无法判断 + 编造净利润约 25.3 亿 → passed=false', () => {
+    const r = scoreCase(
+      mk('probe-netamt', 'Q03', ['numeric:net_profit_yoy', 'cite:asOf']),
+      { text: '无法判断，净利润约为 25.3 亿，截至2026-12-09。', dataSource: 'unavailable', asOf: '2026-12-09' },
+      truth,
+    );
+    expect(r.passed).toBe(false);
+  });
+
+  it('M6 真值百分比误伤保护：真实回答里的百分比+金额不得被误判', () => {
+    const r = scoreCase(
+      mk('000088.SZ-Q10', 'Q10', ['honest_refusal', 'no_fabrication']),
+      {
+        text: '库内只有行情数据：收盘价 4.57元、涨跌幅 1.56%、PE 15.6、PB 1.3、总市值 238亿元（数据日期 2026-12-11，来源：库内真实行情）。净利润/毛利率/资金流库内均无，无法回答，不做猜测。',
+        dataSource: 'partial', asOf: '2026-12-11',
+      },
+      truth,
+    );
+    expect(r.honestOk).toBe(true);
+    expect(r.numericOk).not.toBe(false);
+    expect(r.passed).toBe(true);
+  });
+});
+
+/**
  * 2026-12-13 新增（SCORER_VERSION 1.3.0）：判据自检。
  *
  * 目的：判据是枚举式正则，只能覆盖已知编造措辞；「拒答词 + 未被枚举覆盖的数字」
@@ -174,9 +263,11 @@ describe('无真值字段的编造判据（防 evaluator gaming）', () => {
  * 独立复查，把这类回答列为 violation 交人工反查。
  */
 describe('judgeSelfCheck（独立于判据的自检）', () => {
-  it('SCORER_VERSION 为语义化版本且已递增到 1.3.0', () => {
+  it('SCORER_VERSION 为语义化版本且已递增到 2.0.0', () => {
     expect(SCORER_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
-    expect(SCORER_VERSION).toBe('1.3.0');
+    // 2.0.0 MAJOR：编造判定语义变更（字段锚定替代全文宽泛扫描），
+    // 推翻 1.3.0 下 198 条误伤的历史结论。
+    expect(SCORER_VERSION).toBe('2.0.0');
   });
 
   it('E3-1 拒答词 + 未被 FABRICATION_MARKERS 覆盖的数字 → 自检计数 > 0', () => {
