@@ -11,6 +11,9 @@ import { getInMemoryDb } from '../db/InMemoryDatabase';
 import { wsService } from '../websocket/server';
 import { isTradingDay } from '../utils/tradingCalendar';
 import { WAN_TO_YUAN } from '../utils/turnoverUnit';
+// 诚实词表单一真源：real | partial | stale | demo | unavailable（不得自创新词）。
+// 仅类型导入，编译期擦除，不引入运行时依赖。
+import type { HonestDataSource } from '../utils/apiResponse';
 
 export interface SyncResult {
   success: boolean;
@@ -18,6 +21,25 @@ export interface SyncResult {
   quotesSaved: number;
   errors: string[];
   duration: number;
+  /**
+   * 本次同步的**数据来源口径**（词表见 `apiResponse.HonestDataSource`）。
+   *
+   * - real：至少一个批次拿到了腾讯的**真实新数据**并落库；
+   * - stale：全部批次都走了降级/缓存回放（**未写库**，`quotesSaved` 必为 0）；
+   * - partial：部分批次真实、部分批次降级（降级批次未写库）；
+   * - unavailable：一个批次都没拿到任何数据（真实或缓存都没有）。
+   */
+  dataSource: HonestDataSource;
+  /**
+   * `dataSource === 'stale' | 'partial'` 时，内存缓存快照的**产生时间**（ISO）。
+   * 真实态为 null。
+   */
+  staleAsOf: string | null;
+  /**
+   * 因降级/缓存而被**跳过**的行情条数。
+   * 仅供可观测性，**绝不计入** `quotesSaved` / `lastSyncCount`。
+   */
+  staleSkipped: number;
 }
 
 export interface SyncState {
@@ -30,6 +52,14 @@ export interface SyncState {
   intervalSeconds: number;
   degraded: boolean;
   consecutiveFailures: number;
+  /**
+   * 最近一次同步的数据来源口径。
+   * 降级/缓存回放时为 `'stale'`，上游恢复后回到 `'real'`。
+   * 进程启动后尚未同步过任何数据时为 `'unavailable'`（不得预设为 real）。
+   */
+  dataSource: HonestDataSource;
+  /** 降级态下内存缓存快照的产生时间（ISO）；真实态为 null */
+  staleAsOf: string | null;
 }
 
 export interface RawQuoteData {
@@ -74,6 +104,14 @@ export interface RawQuoteData {
    */
   sessionDate: string;
   source: string;
+  /**
+   * 该条数据是否来自**降级/缓存回放**（旧快照）。
+   *
+   * 诚实红线：缓存路径返回的每一条都必须带 `stale: true`，
+   * 使其在结构上**不可能**与真实新数据混淆；持久化侧据此拒绝写库。
+   * 真实请求解析出的行情**不带**该字段。
+   */
+  stale?: boolean;
 }
 
 export interface RawKLineData {
@@ -221,6 +259,9 @@ export class DataSyncService {
     intervalSeconds: 300,
     degraded: false,
     consecutiveFailures: 0,
+    // 启动后尚未同步过任何数据 —— 不得预设成 real（那会让「还没取过数」冒充「有真实数据」）
+    dataSource: 'unavailable',
+    staleAsOf: null,
   };
 
   /** 腾讯API降级：连续失败计数 */
@@ -228,6 +269,14 @@ export class DataSyncService {
   private readonly MAX_CONSECUTIVE_FAILURES: number = 3;
   /** 缓存最近一次成功的行情数据（降级时使用） */
   private cachedQuotes: RawQuoteData[] = [];
+
+  /**
+   * `cachedQuotes` 这批快照的**产生时间**（ms）。
+   *
+   * 诚实红线：降级态对外暴露的 `staleAsOf` 必须来自这里，
+   * 即「这批旧数据是什么时候从上游真实取到的」，而不是「现在」。
+   */
+  private cachedQuotesAt: number = 0;
 
   /**
    * 上一次**真正向腾讯发出请求**的时间戳（ms）。
@@ -308,6 +357,9 @@ export class DataSyncService {
         quotesSaved: 0,
         errors: ['同步任务正在运行中'],
         duration: 0,
+        dataSource: this.syncState.dataSource,
+        staleAsOf: this.syncState.staleAsOf,
+        staleSkipped: 0,
       };
     }
 
@@ -319,7 +371,14 @@ export class DataSyncService {
       quotesSaved: 0,
       errors: [],
       duration: 0,
+      dataSource: 'unavailable',
+      staleAsOf: null,
+      staleSkipped: 0,
     };
+
+    /** 批次级来源统计：用于汇总出诚实的 dataSource 口径 */
+    let realBatches = 0;
+    let staleBatches = 0;
 
     try {
       const targetSymbols = symbols || this.getDefaultSymbols();
@@ -328,7 +387,30 @@ export class DataSyncService {
 
       for (const batch of batches) {
         try {
-          const quotes = await this.fetchTencentQuotes(batch);
+          const fetched = await this.fetchTencentQuotesWithMeta(batch);
+          const quotes = fetched.quotes;
+
+          // ── 诚实红线：降级/缓存回放的旧快照**绝不写库、绝不推送、绝不计数** ──
+          // 修复前：这里拿到 fromCache() 的旧行情后照常写库并计入 quotesSaved，
+          // 行情页因此显示旧数据，而接口与状态都看不出任何异常。
+          // 判据取两处（结构上互为兜底）：meta 口径 + 每条数据自带的 stale 标记。
+          const isStaleBatch =
+            fetched.dataSource !== 'real' || quotes.some((q) => q.stale === true);
+          if (isStaleBatch) {
+            staleBatches++;
+            result.staleSkipped += quotes.length;
+            if (fetched.staleAsOf) result.staleAsOf = fetched.staleAsOf;
+            result.errors.push(
+              fetched.dataSource === 'stale'
+                ? `降级态跳过写库：缓存快照 ${quotes.length} 条（asOf=${fetched.staleAsOf ?? '未知'}），未计入 quotesSaved`
+                : `上游未返回可用行情，跳过写库（${quotes.length} 条）`,
+            );
+            console.warn(
+              `[DataSync] 批次来源=${fetched.dataSource}，跳过写库（${quotes.length} 条，asOf=${fetched.staleAsOf ?? '无'}）`,
+            );
+            continue;
+          }
+          realBatches++;
 
           // ── P0-SMEARED 守卫：只在真实交易日落库，且用上游 session 日期而非本地时钟 ──
           // 休市日腾讯返回的是「上一交易日收盘快照」，若照写就会在假期凭空造行。
@@ -420,11 +502,31 @@ export class DataSyncService {
       }
 
       result.success = result.quotesSaved > 0;
+
+      // ── 汇总诚实口径：真实批次 / 降级批次 / 全无 ──
+      // 注意：stale 批次一行都没写库，因此 quotesSaved 天然为 0，
+      // lastSyncCount 也不会被旧数据污染。
+      if (realBatches > 0 && staleBatches > 0) {
+        result.dataSource = 'partial';
+      } else if (realBatches > 0) {
+        result.dataSource = 'real';
+        result.staleAsOf = null;
+      } else if (staleBatches > 0) {
+        result.dataSource = 'stale';
+      } else {
+        result.dataSource = 'unavailable';
+      }
     } catch (error) {
       result.errors.push(`同步失败: ${(error as Error).message}`);
     } finally {
       this.isRunning = false;
       result.duration = Date.now() - startTime;
+      // 同步状态对外暴露同一口径（上游恢复后自然回到 real）
+      this.syncState.dataSource = result.dataSource;
+      this.syncState.staleAsOf =
+        result.dataSource === 'real' || result.dataSource === 'unavailable'
+          ? null
+          : result.staleAsOf;
     }
 
     return result;
@@ -441,6 +543,10 @@ export class DataSyncService {
       quotesSaved: 0,
       errors: [],
       duration: 0,
+      // K线走的是另一个端点，与实时行情的降级态无关；成功即真实来源
+      dataSource: 'unavailable',
+      staleAsOf: null,
+      staleSkipped: 0,
     };
 
     try {
@@ -550,6 +656,8 @@ export class DataSyncService {
       }
 
       result.success = result.quotesSaved > 0;
+      // K线数据全部来自真实上游端点（无缓存回放路径）
+      result.dataSource = result.quotesSaved > 0 ? 'real' : 'unavailable';
     } catch (error) {
       result.errors.push(`K线同步失败: ${(error as Error).message}`);
     } finally {
@@ -570,6 +678,9 @@ export class DataSyncService {
       quotesSaved: 0,
       errors: [],
       duration: 0,
+      dataSource: 'unavailable',
+      staleAsOf: null,
+      staleSkipped: 0,
     };
 
     for (const symbol of symbols) {
@@ -586,6 +697,7 @@ export class DataSyncService {
     }
 
     result.success = result.quotesSaved > 0;
+    result.dataSource = result.quotesSaved > 0 ? 'real' : 'unavailable';
     result.duration = Date.now() - startTime;
     return result;
   }
@@ -600,11 +712,20 @@ export class DataSyncService {
   /**
    * 获取降级状态
    */
-  getDegradationStatus(): { degraded: boolean; consecutiveFailures: number; cacheAvailable: boolean } {
+  getDegradationStatus(): {
+    degraded: boolean;
+    consecutiveFailures: number;
+    cacheAvailable: boolean;
+    dataSource: HonestDataSource;
+    staleAsOf: string | null;
+  } {
     return {
       degraded: this.syncState.degraded,
       consecutiveFailures: this.tencentFailureCount,
       cacheAvailable: this.cachedQuotes.length > 0,
+      // 诚实红线：降级态必须能看出「当前对外的是旧快照」，而不是只给一个布尔值
+      dataSource: this.syncState.dataSource,
+      staleAsOf: this.syncState.staleAsOf,
     };
   }
 
@@ -653,10 +774,52 @@ export class DataSyncService {
    *
    * 修法：降级态下每 {@link DEGRADED_RETRY_SECONDS} 秒仍放行一次真实请求
    * （「恢复探测」）。成功 → 退出降级；失败 → 继续降级。
+   *
+   * ### 缺陷三（2026-12-13）：降级态用内存缓存**冒充实时行情**
+   * 修复前，降级/缓存路径 `return fromCache()` 返回的是**内存里的旧行情**，
+   * 而调用方 `syncRealtimeQuotes` 无法区分它与真实新数据 —— 照常写库、
+   * 照常计入 `quotesSaved` / `lastSyncCount`。行情页因此显示旧数据，
+   * 而接口与状态都看不出任何异常。
+   *
+   * 修法：本方法改为返回 `{ quotes, dataSource, staleAsOf }`，
+   * 缓存路径的每一条都带 `stale: true` 标记，且 `dataSource` 恒不为 `'real'`；
+   * 持久化侧据此**拒绝写库 / 拒绝推送 / 拒绝计数**。
+   * 「周期性恢复探测」逻辑**保持不变**。
    */
-  private async fetchTencentQuotes(symbols: string[]): Promise<RawQuoteData[]> {
-    const symbolSet = new Set(symbols.map(s => s.toLowerCase()));
-    const fromCache = () => this.cachedQuotes.filter(q => symbolSet.has(q.symbol.toLowerCase()));
+  private async fetchTencentQuotesWithMeta(symbols: string[]): Promise<{
+    quotes: RawQuoteData[];
+    dataSource: HonestDataSource;
+    staleAsOf: string | null;
+  }> {
+    const symbolSet = new Set(symbols.map(s => this.toCanonicalSymbol(s)));
+
+    /** 缓存快照的产生时间（ISO）——不是「现在」 */
+    const cacheAsOf = (): string | null =>
+      this.cachedQuotesAt > 0 ? new Date(this.cachedQuotesAt).toISOString() : null;
+
+    /**
+     * 缓存回放：返回**副本**并逐条打上 `stale: true`。
+     * 副本是为了不污染 `cachedQuotes`（它保存的是真实快照本身）。
+     *
+     * 两侧符号都先过 {@link toCanonicalSymbol} 归一，否则腾讯格式请求
+     * （`sh600000`）永远匹配不上 DB 格式缓存（`600000.SH`），降级回放恒为 0 条。
+     */
+    const fromCache = (): RawQuoteData[] =>
+      this.cachedQuotes
+        .filter(q => symbolSet.has(this.toCanonicalSymbol(q.symbol)))
+        .map(q => ({ ...q, stale: true }));
+
+    const asStale = (): { quotes: RawQuoteData[]; dataSource: HonestDataSource; staleAsOf: string | null } => {
+      const quotes = fromCache();
+      // 诚实红线：按**实际匹配到的条数**判定，而不是「缓存里有没有东西」。
+      // 修复前按 `cachedQuotes.length > 0` 判定，于是「缓存有数据但一条都没匹配上」
+      // 仍返回 `dataSource:'stale'` + `quotes: []` —— 声称有旧快照却回放不出任何东西。
+      const dataSource: HonestDataSource = quotes.length > 0 ? 'stale' : 'unavailable';
+      const staleAsOf = dataSource === 'stale' ? cacheAsOf() : null;
+      this.syncState.dataSource = dataSource;
+      this.syncState.staleAsOf = staleAsOf;
+      return { quotes, dataSource, staleAsOf };
+    };
 
     // ── 降级态：不是死锁，周期性探测恢复 ──
     if (this.syncState.degraded) {
@@ -666,7 +829,7 @@ export class DataSyncService {
           `[DataSync] 腾讯API降级中，使用缓存数据 (${this.cachedQuotes.length} 条)，` +
             `${Math.ceil(this.DEGRADED_RETRY_SECONDS - sinceSeconds)}s 后探测恢复`,
         );
-        return fromCache();
+        return asStale();
       }
       console.warn(
         `[DataSync] 腾讯API降级中，距上次真实请求 ${Math.floor(sinceSeconds)}s，发起一次恢复探测`,
@@ -698,6 +861,7 @@ export class DataSyncService {
       this.tencentFailureCount = 0;
       if (quotes.length > 0) {
         this.cachedQuotes = quotes;
+        this.cachedQuotesAt = Date.now();
       }
       if (this.syncState.degraded) {
         console.log('[DataSync] 腾讯API恢复，退出降级模式');
@@ -705,7 +869,11 @@ export class DataSyncService {
         this.syncState.consecutiveFailures = 0;
       }
 
-      return quotes;
+      // 真实响应但解析出 0 行 → 没有可用数据，不得标成 real
+      const dataSource: HonestDataSource = quotes.length > 0 ? 'real' : 'unavailable';
+      this.syncState.dataSource = dataSource;
+      this.syncState.staleAsOf = null;
+      return { quotes, dataSource, staleAsOf: null };
     } catch (error) {
       this.tencentFailureCount++;
       this.syncState.consecutiveFailures = this.tencentFailureCount;
@@ -721,14 +889,25 @@ export class DataSyncService {
         this.syncState.degraded = true;
       }
 
-      // 有缓存数据则返回缓存
+      // 有缓存数据则返回缓存（**带 stale 标记**，调用方不得写库）
       if (this.cachedQuotes.length > 0) {
-        console.warn(`[DataSync] 降级使用缓存数据 (${this.cachedQuotes.length} 条)`);
-        return fromCache();
+        console.warn(`[DataSync] 降级使用缓存数据 (${this.cachedQuotes.length} 条)，标记 stale，调用方不得写库`);
+        return asStale();
       }
 
       throw error; // 无缓存数据，抛出错误
     }
+  }
+
+  /**
+   * 兼容旧签名：只返回行情数组。
+   *
+   * ⚠️ 缓存路径返回的条目带 `stale: true`，**不得**被当作新数据持久化。
+   * 新代码请用 {@link fetchTencentQuotesWithMeta}。
+   */
+  private async fetchTencentQuotes(symbols: string[]): Promise<RawQuoteData[]> {
+    const { quotes } = await this.fetchTencentQuotesWithMeta(symbols);
+    return quotes;
   }
 
   /**
@@ -1013,6 +1192,31 @@ export class DataSyncService {
       return `sh${code}`;
     }
     return `sz${code}`;
+  }
+
+  /**
+   * 符号**规范化**（唯一比较键）：把腾讯格式与 DB 格式归一到同一个键。
+   *
+   * - `^(sh|sz|bj)(\d{6})$`（不分大小写）→ `${code}.${MARKET}`，如 `sh600000` → `600000.SH`
+   * - `^(\d{6})\.(SZ|SH|BJ)$`（不分大小写）→ 原样大写，如 `600000.sh` → `600000.SH`
+   * - 其他无法识别的写法 → **原样小写**返回（不抛错、不猜交易所）
+   *
+   * ## 为什么必须保留交易所归属（P0-IDXBLEED）
+   * `sh000001`（上证指数）与 `sz000001`（平安银行）的 6 位数字代码完全相同。
+   * 若只比数字（或用 `getMarketFromSymbol` 按数字前缀反推），指数点位就会被
+   * 匹配到个股那一行 —— 实测曾出现平安银行 close=4068.57（= 上证指数收盘点位）。
+   * 故规范化**绝不能丢掉 key 前缀给出的交易所**，只做「格式归一」，不做「交易所推断」。
+   */
+  private toCanonicalSymbol(symbol: string): string {
+    const s = (symbol ?? '').trim();
+
+    const prefixed = /^(sh|sz|bj)(\d{6})$/i.exec(s);
+    if (prefixed) return `${prefixed[2]}.${prefixed[1].toUpperCase()}`;
+
+    const suffixed = /^(\d{6})\.(sz|sh|bj)$/i.exec(s);
+    if (suffixed) return `${suffixed[1]}.${suffixed[2].toUpperCase()}`;
+
+    return s.toLowerCase();
   }
 
   /**
