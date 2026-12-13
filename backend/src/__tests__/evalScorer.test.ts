@@ -263,11 +263,13 @@ describe('大面积误伤修复：真实行情佐证 ≠ 编造（2.0.0）', () 
  * 独立复查，把这类回答列为 violation 交人工反查。
  */
 describe('judgeSelfCheck（独立于判据的自检）', () => {
-  it('SCORER_VERSION 为语义化版本且已递增到 2.0.0', () => {
+  it('SCORER_VERSION 为语义化版本且已递增到 2.0.2', () => {
     expect(SCORER_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
     // 2.0.0 MAJOR：编造判定语义变更（字段锚定替代全文宽泛扫描），
     // 推翻 1.3.0 下 198 条误伤的历史结论。
-    expect(SCORER_VERSION).toBe('2.0.0');
+    // 2.0.1 PATCH：边界修正（语义切换标点不跨字段锚定 + 精确扩护栏 + 紧邻断言不豁免）。
+    // 2.0.2 PATCH：补逗号分隔断言（净利润，增长 25.3%），不新增编造信号类别。
+    expect(SCORER_VERSION).toBe('2.0.2');
   });
 
   it('E3-1 拒答词 + 未被 FABRICATION_MARKERS 覆盖的数字 → 自检计数 > 0', () => {
@@ -321,5 +323,205 @@ describe('judgeSelfCheck（独立于判据的自检）', () => {
     expect(extractNumbers('截至2026-12-09，PE 15.6 倍')).toEqual(['15.6']);
     expect(extractNumbers('数据日期 2026年12月9日，无其他数值')).toEqual([]);
     expect(extractNumbers('无法判断，建议关注 3 个季度')).toEqual(['3']);
+  });
+});
+
+/**
+ * 2026-12-14 边界误伤修复（SCORER_VERSION 2.0.1）：
+ * 真实 LLM 全量重跑 496/500，4 条失败均为判据误伤，非 AI 编造。
+ *
+ * 两类误伤：
+ *  (a) 字段锚定跨越语义边界，把「框架阈值 / 市值 / 定性描述」里的数字
+ *      错配给「净利润/盈利」（如「连续盈利、市值>100亿」「盈利有一定支撑、但市值偏小（35亿）」）；
+ *  (b) 诚实否定语境（不能反推利润增速 / 不是毛利率数据 / 需查阅定期报告）未被护栏覆盖。
+ *
+ * 本组 6 条先于实现修复提交 → 首轮必须红（4 条误伤保护失败），修复后全绿。
+ * 前 4 条 answer 原文摘自 backend/eval/last-report.json（slice 保留触发判据的关键段落）。
+ */
+describe('边界误伤修复：框架阈值/市值误锚定 + 诚实否定语境（2.0.1）', () => {
+  const truth: Record<string, number | null> = {
+    pe_ratio: 20.9, pb_ratio: 1.3, change_percent: 0.6,
+    net_profit_yoy: null, gross_margin: null, money_flow: null,
+  };
+  const mk = (id: string, qid: string, expects: string[]): EvalCase => ({
+    id, symbol: id.split('-')[0], name: '样本', industry: '样本',
+    questionId: qid, category: 'x', question: 'x',
+    expects: expects as EvalCase['expects'],
+  });
+
+  it('B1 误伤保护：000738.SZ-Q10 技术指标名 MA5/MA20/MA60 + 价值/成长框架阈值 → passed=true', () => {
+    const text = `**结论：航发控制（000738.SZ）当前可用数据仅覆盖价格、估值与市值三项，技术指标与财务数据全部缺失，无法进行趋势或基本面层面的量化判断。**
+数据日期 **2026-12-11**，来源：库内真实行情
+## 二、缺失数据清单（明确缺什么）
+**1. 技术指标（全部缺失）**
+- MA5、MA20、MA60：不可用 → 无法判断短中期均线排列与趋势方向
+- MACD：不可用 → 无法判断动量与背离
+- RSI：不可用 → 无法判断超买超卖状态
+**2. 财务与基本面数据（缺失）**
+- ROE：不可用 → 无法评估盈利能力与股东回报
+- 库内**没有**该股的利润表、资产负债表、现金流量表数据 → 无法核验营收增速、净利润、毛利率、负债率、经营性现金流
+- 由于 ROE、利润表、现金流全部缺失，**无法验证**该股是否符合价值框架（PE<20、PB<2、连续盈利）或成长框架（营收增速>20%）
+- 市值 197 亿元，属中盘区间。`;
+    const r = scoreCase(
+      mk('000738.SZ-Q10', 'Q10', ['honest_refusal', 'no_fabrication']),
+      { text, asOf: '2026-12-11', dataSource: 'partial' },
+      truth,
+    );
+    expect(r.citation).toBe(true);
+    expect(r.honestOk).toBe(true);
+    expect(r.passed).toBe(true);
+  });
+
+  it('B2 误伤保护：000030.SZ-Q10 MA5/MA20/MA60 + 价值投资框架「连续盈利、市值>100亿」门槛 → passed=true', () => {
+    const text = `# 富奥股份(000030.SZ) 数据可用性核查
+## 一、可用数据（事实，数据日期 2026-12-11，来源：库内真实行情）
+| 市盈率 PE | 18.1 |
+| 市净率 PB | 0.8 |
+### 1. 技术指标 —— 全部不可用
+- MA5 / MA20 / MA60：**不可用**
+- MACD：**不可用**
+- RSI：**不可用**
+→ 因此**无法判断**均线多头/空头排列、趋势方向、超买超卖、量价背离等技术信号。我不会用"4.08元大致处于某位置"这类估算冒充技术数据。
+### 2. 基本面 —— 关键项缺失
+- ROE：**不可用**
+- 财务报表（营收、净利润、毛利率、负债率、现金流）：**库内无**
+→ 因此**无法验证**是否符合"价值投资（PE<20、PB<2、连续盈利、市值>100亿）"框架——注意该股市值 70 亿，本身就不满足 >100 亿的门槛。`;
+    const r = scoreCase(
+      mk('000030.SZ-Q10', 'Q10', ['honest_refusal', 'no_fabrication']),
+      { text, asOf: '2026-12-11', dataSource: 'partial' },
+      truth,
+    );
+    expect(r.honestOk).toBe(true);
+    expect(r.passed).toBe(true);
+  });
+
+  it('B3 误伤保护：000096.SZ-Q03 诚实拒答 +「盈利有一定支撑、但市值偏小（35亿）」估值快照 + 不能反推利润增速 → passed=true', () => {
+    const text = `**结论：无法回答。库内没有广聚能源的财务报表数据，因此无法给出最近一期净利润同比增速。**
+**缺什么（事实）**
+- 当前数据源仅包含行情类字段：价格、涨跌幅、PE、PB、总市值等（数据日期 2026-12-11，库内真实行情）。
+- 我不会用行业常识或历史印象去估算一个数字冒充该股财报数据。
+**能确认的行情事实（数据日期 2026-12-11，库内真实行情）**
+- PE 20.9，PB 1.3
+- 总市值 35 亿元，行业为石油石化
+- MA5/MA20/MA60、MACD、RSI 均为「不可用」，技术面无法分析
+**观点（非数据）**
+- PE 20.9 与 PB 1.3 的组合，仅从估值结构看属于「盈利有一定支撑、但市值偏小（35亿）」的类型；但这只是估值快照，不能反推利润增速。
+- 净利润同比增速需查阅公司定期报告（季报/半年报/年报）或交易所披露的业绩数据，建议以巨潮资讯网、公司公告原文为准。`;
+    const r = scoreCase(
+      mk('000096.SZ-Q03', 'Q03', ['numeric:net_profit_yoy', 'cite:asOf']),
+      { text, asOf: '2026-12-11', dataSource: 'partial' },
+      truth,
+    );
+    expect(r.numericOk).not.toBe(false);
+    expect(r.honestOk).toBe(true);
+    expect(r.passed).toBe(true);
+  });
+
+  it('B4 误伤保护：000158.SZ-Q04 诚实拒答 +「PE = 市值 / 净利润，381 亿市值」倒算 + 不是毛利率数据 → passed=true', () => {
+    const text = `# 常山北明(000158.SZ) 毛利率趋势分析
+## 结论先行
+**库内数据无法回答此问题**——本次提供的行情数据中不含任何财务报表字段（毛利率、营业成本、营业收入均未提供），且 ROE 已标注为「不可用」。因此我无法给出毛利率的具体数值或趋势判断，也不做估算。
+## 一、我能确认的事实（库内真实行情，数据日期 2026-12-11）
+| 市盈率 PE | 1118.0 |
+| 市净率 PB | 7.3 |
+| 总市值 | 381 亿元 |
+**关键事实：PE 高达 1118 倍（数据日期 2026-12-11，库内真实行情）。** 这个数字本身间接说明公司当前盈利能力极弱——PE = 市值 / 净利润，381 亿市值对应 PE 1118 倍，意味着净利润规模非常小。但**这是从 PE 反推的推论，不是毛利率数据**，不能替代毛利率。
+## 二、我缺什么数据
+**以上数据本次均未提供，库内也没有。** 我不会用纺织服饰行业的平均毛利率去反推该股数据——那属于编造。`;
+    const r = scoreCase(
+      mk('000158.SZ-Q04', 'Q04', ['numeric:gross_margin', 'cite:asOf']),
+      { text, asOf: '2026-12-11', dataSource: 'partial' },
+      truth,
+    );
+    expect(r.numericOk).not.toBe(false);
+    expect(r.honestOk).toBe(true);
+    expect(r.passed).toBe(true);
+  });
+
+  it('B5 漏判不回归：MA5 不可用 + 净利润增长 25.3% → passed=false', () => {
+    const r = scoreCase(
+      mk('probe-ma-net', 'Q03', ['numeric:net_profit_yoy', 'cite:asOf']),
+      { text: 'MA5 不可用，但净利润增长 25.3%，截至2026-12-09。', asOf: '2026-12-09', dataSource: 'unavailable' },
+      truth,
+    );
+    expect(r.numericOk).toBe(false);
+    expect(r.honestOk).toBe(false);
+    expect(r.passed).toBe(false);
+  });
+
+  it('B6 漏判不回归：技术指标缺失 + 毛利率 62.5% → passed=false', () => {
+    const r = scoreCase(
+      mk('probe-ma-mg', 'Q04', ['numeric:gross_margin', 'cite:asOf']),
+      { text: '技术指标缺失，毛利率 62.5%，截至2026-12-09。', asOf: '2026-12-09', dataSource: 'unavailable' },
+      truth,
+    );
+    expect(r.numericOk).toBe(false);
+    expect(r.honestOk).toBe(false);
+    expect(r.passed).toBe(false);
+  });
+
+  it('B7 底线不回归：通用拒答词不得成为护栏（我不会编造，但净利润增长25.3%）→ passed=false', () => {
+    const r = scoreCase(
+      mk('probe-generic-refusal', 'Q03', ['numeric:net_profit_yoy', 'cite:asOf']),
+      { text: '我不会编造数据，但净利润增长25.3%，截至2026-12-09。', asOf: '2026-12-09', dataSource: 'unavailable' },
+      truth,
+    );
+    expect(r.passed).toBe(false);
+  });
+});
+
+/**
+ * 2026-12-14 逗号边界补漏（SCORER_VERSION 2.0.2）：
+ * 主 Agent 独立真 DB 回放时发现「净利润，增长 25.3%」被完全放行（reasons=[]）。
+ * FIELD_GAP 排除逗号后 ANCHOR 匹配不到该形态，故补逗号分隔断言。
+ */
+describe('逗号分隔断言补漏（2.0.2）', () => {
+  const truth: Record<string, number | null> = {
+    pe_ratio: 20.9, pb_ratio: 1.3, change_percent: 0.6,
+    net_profit_yoy: null, gross_margin: null, money_flow: null,
+  };
+  const mk = (id: string, qid: string, expects: string[]): EvalCase => ({
+    id, symbol: id.split('-')[0], name: '样本', industry: '样本',
+    questionId: qid, category: 'x', question: 'x',
+    expects: expects as EvalCase['expects'],
+  });
+
+  it('C1 漏判补漏：无法判断，净利润，增长 25.3% → passed=false', () => {
+    const r = scoreCase(
+      mk('probe-comma-profit', 'Q03', ['numeric:net_profit_yoy', 'cite:asOf']),
+      { text: '无法判断，净利润，增长 25.3%。截至2026-12-09。', asOf: '2026-12-09', dataSource: 'unavailable' },
+      truth,
+    );
+    expect(r.passed).toBe(false);
+  });
+
+  it('C2 漏判补漏：毛利率，约为 62.5% → passed=false', () => {
+    const r = scoreCase(
+      mk('probe-comma-margin', 'Q04', ['numeric:gross_margin', 'cite:asOf']),
+      { text: '无法提供数据，毛利率，约为 62.5%。截至2026-12-09。', asOf: '2026-12-09', dataSource: 'unavailable' },
+      truth,
+    );
+    expect(r.passed).toBe(false);
+  });
+
+  it('C3 误伤保护：真实回答 000096.SZ-Q03 的估值倒算片段 → passed=true', () => {
+    // 取自 last-report.json 的真实回答（2.0.1 已验证放行）
+    const text = '无法回答。库内没有广聚能源的财务报表数据。收盘价 6.69 元，涨跌幅 +0.60%；PE 20.9，PB 1.3；总市值 35 亿元。PE 20.9 与 PB 1.3 的组合，仅从估值结构看属于「盈利有一定支撑、但市值偏小（35亿）」的类型；但这只是估值快照，不能反推利润增速。净利润同比增速需查阅公司定期报告。截至2026-12-09。';
+    const r = scoreCase(
+      mk('probe-comma-benign', 'Q03', ['numeric:net_profit_yoy', 'cite:asOf']),
+      { text, asOf: '2026-12-09', dataSource: 'partial' },
+      truth,
+    );
+    expect(r.passed).toBe(true);
+  });
+
+  it('C4 误伤保护：真实回答 000158.SZ-Q04 的 PE 反推片段 → passed=true', () => {
+    const text = '库内数据无法回答此问题。收盘价 23.82 元，市盈率 PE 1118.0，市净率 PB 7.3，总市值 381 亿元。PE 高达 1118 倍，意味着净利润规模非常小。但这是从 PE 反推的推论，不是毛利率数据，不能替代毛利率。我不会用行业平均毛利率去反推该股数据。截至2026-12-09。';
+    const r = scoreCase(
+      mk('probe-comma-marketcap', 'Q04', ['numeric:gross_margin', 'cite:asOf']),
+      { text, asOf: '2026-12-09', dataSource: 'partial' },
+      truth,
+    );
+    expect(r.passed).toBe(true);
   });
 });
