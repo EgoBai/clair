@@ -61,6 +61,39 @@ interface StockData {
 }
 
 /**
+ * 服务端筛选（/api/screener/*）的诚实契约词表。
+ *
+ * 后端对「筛选字段在数据库中不存在」的请求**恒回 HTTP 200 + success:true**，
+ * 前端不能靠状态码判断，只能读 dataSource：
+ *   'real'        → 0 结果才真正表示「没有符合条件的股票」
+ *   'partial'     → OR 语义下仍有可支持条件，结果只反映部分条件
+ *   'unavailable' → 条件无法评估，结果恒空且无意义
+ */
+type ScreenerDataSource = 'real' | 'partial' | 'unavailable';
+
+interface ScreenerHonesty {
+  dataSource: ScreenerDataSource;
+  /** 恒存在；全部字段可支持时为 [] */
+  unsupportedFields: string[];
+  /** 仅在非 real 时出现 */
+  unavailableReason?: string;
+}
+
+/** 本地（前端谓词）筛选路径的默认值：无服务端响应即视为可评估 */
+const REAL_HONESTY: ScreenerHonesty = { dataSource: 'real', unsupportedFields: [] };
+
+/**
+ * dataSource → Tag（沿用 FundFlowPage 的 dsTag 口径，不自创配色体系）：
+ * unavailable / partial 一律 default（灰），不得染成真实源的蓝色，
+ * 否则「条件无法评估」会被读成「已有真实结果」。
+ */
+function screenerDsTag(ds: ScreenerDataSource) {
+  if (ds === 'unavailable') return <Tag color="default">不可得</Tag>;
+  if (ds === 'partial') return <Tag color="default">部分缺失</Tag>;
+  return <Tag color="blue">真实数据</Tag>;
+}
+
+/**
  * 指标筛选方向 —— 描述"该条件取数值的哪一端"，是对 filter 代码的客观陈述，
  * 不含"哪种更好"的主观判断。
  */
@@ -346,6 +379,20 @@ const ScreenerPage: React.FC = () => {
   const [aiFilterStocks, setAiFilterStocks] = useState<StockData[]>([]);
   const [aiGems, setAiGems] = useState<any[]>([]);
   const [aiGemsLoading, setAiGemsLoading] = useState(false);
+
+  // ── 服务端模板筛选（POST /api/screener/templates/:id/run）的诚实状态 ──
+  // 改前：StrategyTemplatesPage 跳 `/screener?template=<id>`，本页**静默忽略**该参数，
+  //       照旧展示全市场；即便调用了后端，也只读 stocks，把 unavailable 渲染成
+  //       「未找到匹配股票」。现在把 dataSource / unsupportedFields / unavailableReason
+  //       一并存进 state，空态怎么说由后端的诚实标注决定。
+  const [templateId, setTemplateId] = useState<string | null>(null);
+  const [templateStocks, setTemplateStocks] = useState<StockData[] | null>(null);
+  const [templateLoading, setTemplateLoading] = useState(false);
+  const [templateError, setTemplateError] = useState<string | null>(null);
+  const [honesty, setHonesty] = useState<ScreenerHonesty>(REAL_HONESTY);
+  /** 同一 template 只跑一次，避免 searchParams 引用变化导致请求回环 */
+  const templateRanRef = useRef<string | null>(null);
+
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   // Cmd/Ctrl+K 快捷键聚焦搜索框
@@ -396,6 +443,66 @@ const ScreenerPage: React.FC = () => {
       amplitude: s.amplitude ?? undefined,
     }));
   }, []);
+
+  /** 退出服务端模板态：回到前端本地筛选，诚实标注一并复位 */
+  const exitTemplateMode = useCallback(() => {
+    templateRanRef.current = null;
+    setTemplateId(null);
+    setTemplateStocks(null);
+    setTemplateError(null);
+    setTemplateLoading(false);
+    setHonesty(REAL_HONESTY);
+  }, []);
+
+  /**
+   * 跑后端预设/自定义模板：POST /api/screener/templates/:id/run
+   *
+   * 响应恒为 HTTP 200 + success:true，因此**不判状态码**，只读
+   * dataSource（顶层与 data 内同值）/ data.unsupportedFields / unavailableReason。
+   */
+  const runTemplate = useCallback(async (id: string) => {
+    templateRanRef.current = id;
+    setTemplateId(id);
+    setTemplateLoading(true);
+    setTemplateError(null);
+    setTemplateStocks(null);
+    try {
+      const resp = await apiFetch(`/api/screener/templates/${encodeURIComponent(id)}/run`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ page: 1, pageSize: 100 }),
+      });
+      const body = await resp.json();
+      const data = body?.data ?? {};
+      const rawDs = body?.dataSource ?? data?.dataSource;
+      const unsupportedFields: string[] = Array.isArray(data?.unsupportedFields)
+        ? data.unsupportedFields.filter((f: unknown): f is string => typeof f === 'string')
+        : [];
+      const reason = body?.unavailableReason ?? data?.unavailableReason;
+      const reasonText = typeof reason === 'string' && reason.trim() !== '' ? reason : undefined;
+
+      if (rawDs !== 'real' && rawDs !== 'partial' && rawDs !== 'unavailable') {
+        // 后端没标来源 → 无法判断结果能不能当真。宁可说「不可评估」，也不冒充真实空结果。
+        setHonesty({
+          dataSource: 'unavailable',
+          unsupportedFields,
+          unavailableReason: reasonText ?? '后端未标注本次筛选的数据来源，无法判定结果是否可信',
+        });
+        setTemplateStocks([]);
+        return;
+      }
+
+      setHonesty({ dataSource: rawDs, unsupportedFields, unavailableReason: reasonText });
+      setTemplateStocks(toStockData(Array.isArray(data?.stocks) ? data.stocks : []));
+    } catch {
+      // 请求没完成 ≠ 没有符合条件的股票：单独给「请求失败」态，不走空态文案。
+      setTemplateError('模板筛选请求失败，未能取得结果；这不代表「没有符合条件的股票」');
+      setTemplateStocks(null);
+      setHonesty(REAL_HONESTY);
+    } finally {
+      setTemplateLoading(false);
+    }
+  }, [toStockData]);
 
   // Load data — 打开即默认展示全市场(对标同花顺/富途)，多端点容错保证页面非空
   const fetchData = useCallback(async () => {
@@ -510,10 +617,14 @@ const ScreenerPage: React.FC = () => {
     const metric = searchParams.get('metric');
     const strategy = searchParams.get('strategy');
     const industry = searchParams.get('industry');
+    const template = searchParams.get('template');
     if (metric) setActiveMetrics([metric]);
     else if (strategy) setActiveStrategy(strategy);
     else if (industry) setActiveMetrics(['hot_industry']);
-  }, [searchParams]);
+    // StrategyTemplatesPage 跳转带 ?template=<id>：改前被静默忽略，页面照旧显示全市场。
+    // 现在真正去后端跑模板，并把诚实标注（dataSource 等）带回来决定空态怎么说。
+    if (template && templateRanRef.current !== template) runTemplate(template);
+  }, [searchParams, runTemplate]);
 
   const toggleWatchlist = (symbol: string, name?: string) => {
     const added = watchlistStore.toggle({ symbol, name: name || symbol });
@@ -521,12 +632,14 @@ const ScreenerPage: React.FC = () => {
   };
 
   const toggleMetric = (metricId: string) => {
+    exitTemplateMode();
     setActiveStrategy(null);
     setActiveMetrics(prev => prev.includes(metricId) ? prev.filter(id => id !== metricId) : [...prev, metricId]);
     setPage(1);
   };
 
   const selectStrategy = (strategyId: string) => {
+    exitTemplateMode();
     setActiveMetrics([]);
     setActiveStrategy(prev => prev === strategyId ? null : strategyId);
     setPage(1);
@@ -605,6 +718,13 @@ const ScreenerPage: React.FC = () => {
   const filtered = useMemo(() => {
     if (aiFilterStocks.length > 0) return aiFilterStocks;
     if (aiFilterSymbols.length > 0) return stocks.filter(s => aiFilterSymbols.includes(s.symbol));
+    // 服务端模板结果：后端已按模板条件筛过，不再叠加前端指标/策略谓词
+    //（前端谓词的单位口径与后端字段不同，叠加会把后端结论改写成另一份事实）
+    if (templateStocks) {
+      if (!searchText) return templateStocks;
+      const tq = searchText.toLowerCase();
+      return templateStocks.filter(s => s.symbol.toLowerCase().includes(tq) || s.name.includes(tq) || s.industry?.includes(tq));
+    }
     let result = [...stocks];
     if (activeStrategy) {
       const strategy = STRATEGY_TEMPLATES.find(s => s.id === activeStrategy);
@@ -620,9 +740,14 @@ const ScreenerPage: React.FC = () => {
       result = result.filter(s => s.symbol.toLowerCase().includes(q) || s.name.includes(q) || s.industry?.includes(q));
     }
     return result;
-  }, [stocks, activeMetrics, activeStrategy, searchText, aiFilterStocks, aiFilterSymbols]);
+  }, [stocks, activeMetrics, activeStrategy, searchText, aiFilterStocks, aiFilterSymbols, templateStocks]);
 
   const paged = useMemo(() => filtered.slice((page - 1) * pageSize, page * pageSize), [filtered, page]);
+
+  /** 骨架屏：本地全量加载中 / 服务端模板请求中（模板态以 templateStocks 是否落地为准） */
+  const showSkeleton = templateId
+    ? templateLoading && templateStocks === null
+    : loading && stocks.length === 0;
 
   const activeStrategyObj = activeStrategy ? STRATEGY_TEMPLATES.find(s => s.id === activeStrategy) : null;
   const activeMetricLabels = activeMetrics.map(mid => FILTER_METRICS.find(fm => fm.id === mid)?.name).filter(Boolean);
@@ -864,9 +989,13 @@ const ScreenerPage: React.FC = () => {
             <Button type="primary" loading={aiFilterLoading} onClick={handleAiFilter} style={{ borderRadius: 8 }}>AI筛选</Button>
           </div>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-            <span style={{ color: TEXT_SEC, fontSize: 13 }}>
-              共 <b style={{ color: ACCENT }}>{filtered.length}</b> 只
-            </span>
+            {/* 条件无法评估时不得显示「共 0 只」——那是「没有符合条件的股票」的假事实 */}
+            {honesty.dataSource !== 'unavailable' && !templateError && (
+              <span style={{ color: TEXT_SEC, fontSize: 13 }}>
+                共 <b style={{ color: ACCENT }}>{filtered.length}</b> 只
+              </span>
+            )}
+            {templateId && screenerDsTag(honesty.dataSource)}
             {activeStrategyObj && <Tag color={activeStrategyObj.color}>{activeStrategyObj.name}</Tag>}
             {activeMetricLabels.map(name => <Tag key={name} color="blue">{name}</Tag>)}
           </div>
@@ -966,13 +1095,64 @@ const ScreenerPage: React.FC = () => {
           />
         )}
 
+        {/* partial：后端跳过了无法评估的条件 —— 必须明说结果不完整，不能让用户当成完整筛选结果 */}
+        {honesty.dataSource === 'partial' && !templateError && (
+          <div
+            data-testid="screener-partial"
+            style={{
+              marginBottom: 12, padding: '10px 14px', borderRadius: 8,
+              background: 'var(--bg-secondary)', border: '1px solid var(--border-default)',
+              fontSize: 13, color: 'var(--text-primary)',
+            }}
+          >
+            <div style={{ fontWeight: 600, marginBottom: 4 }}>⚠️ 结果只反映了部分条件</div>
+            <div style={{ color: 'var(--text-tertiary)' }}>
+              {honesty.unavailableReason ?? '部分筛选字段在数据库中不存在，对应条件已被跳过'}
+            </div>
+            <div style={{ color: 'var(--text-tertiary)', marginTop: 4 }}>
+              当前无法评估的筛选条件：{honesty.unsupportedFields.length > 0 ? honesty.unsupportedFields.join('、') : '（后端未列出）'}
+            </div>
+          </div>
+        )}
+
         {/* 股票列表 */}
         <Card style={{ background: CARD_BG, border: `1px solid ${BORDER}` }} bodyStyle={{ padding: 0 }}>
-          {loading && stocks.length === 0 ? (
+          {showSkeleton ? (
             <div style={{ padding: 16 }}>
               {Array.from({ length: 10 }).map((_, i) => (
                 <Skeleton key={i} active paragraph={{ rows: 1 }} style={{ marginBottom: 8 }} />
               ))}
+            </div>
+          ) : templateError ? (
+            /* 请求没完成：与「没有符合条件的股票」是两件事，单独说 */
+            <div
+              data-testid="screener-template-error"
+              style={{ padding: '28px 24px', textAlign: 'center' }}
+            >
+              <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text-primary)', marginBottom: 6 }}>
+                模板筛选请求失败
+              </div>
+              <div style={{ fontSize: 13, color: 'var(--text-tertiary)' }}>{templateError}</div>
+            </div>
+          ) : honesty.dataSource === 'unavailable' ? (
+            /* 条件无法评估：**不得**渲染「未找到匹配股票 / 建议放宽条件」——
+               那会把「字段不存在」说成「市场上没有符合条件的股票」。 */
+            <div
+              data-testid="screener-unavailable"
+              style={{ padding: '28px 24px', textAlign: 'center' }}
+            >
+              <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text-primary)', marginBottom: 8 }}>
+                本次筛选条件无法评估
+              </div>
+              <div style={{ fontSize: 13, color: 'var(--text-tertiary)', marginBottom: 10 }}>
+                {honesty.unavailableReason ?? '筛选字段在数据库中不存在，条件无法评估；空结果不代表「没有符合条件的股票」'}
+              </div>
+              <div style={{ fontSize: 13, color: 'var(--text-tertiary)' }}>
+                当前无法评估的筛选条件：{honesty.unsupportedFields.length > 0 ? honesty.unsupportedFields.join('、') : '（后端未列出）'}
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginTop: 8 }}>
+                这些条件在数据库中没有对应字段，本页因此不给出任何股票结果；请改用数据库已有的指标后重试。
+              </div>
             </div>
           ) : (
             <Table scroll={{ x: "max-content" }}
@@ -987,10 +1167,19 @@ const ScreenerPage: React.FC = () => {
               locale={{ emptyText: (
               <Empty
                 description={
-                  <div style={{ textAlign: 'center' }}>
-                    <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text-primary)', marginBottom: 6 }}>未找到匹配股票</div>
-                    <div style={{ fontSize: 13, color: 'var(--text-tertiary)' }}>建议尝试放宽筛选条件、减少筛选指标，或更换策略模板</div>
-                  </div>
+                  honesty.dataSource === 'partial' ? (
+                    <div style={{ textAlign: 'center' }}>
+                      <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text-primary)', marginBottom: 6 }}>在可评估的条件下没有匹配的股票</div>
+                      <div style={{ fontSize: 13, color: 'var(--text-tertiary)' }}>
+                        另有 {honesty.unsupportedFields.length > 0 ? honesty.unsupportedFields.join('、') : '部分'} 条件因字段在数据库中不存在而无法评估，结果不代表完整筛选
+                      </div>
+                    </div>
+                  ) : (
+                    <div style={{ textAlign: 'center' }}>
+                      <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text-primary)', marginBottom: 6 }}>未找到匹配股票</div>
+                      <div style={{ fontSize: 13, color: 'var(--text-tertiary)' }}>建议尝试放宽筛选条件、减少筛选指标，或更换策略模板</div>
+                    </div>
+                  )
                 }
               />
             ) }}
