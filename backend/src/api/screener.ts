@@ -10,7 +10,7 @@ import { FabricatedDataRefusedError } from '../db/FabricatedDataRefusedError';
 import { queryCache } from '../utils/queryCache';
 import { validateBody, schemas } from '../middleware/validation';
 
-import { sendHonest } from '../utils/apiResponse';
+import { sendHonest, type HonestDataSource } from '../utils/apiResponse';
 /**
  * 诚实数据契约发送器（本文件统一出口）：顶层 dataSource 与 data 内同源。
  *
@@ -405,12 +405,84 @@ function columnExists(dbField: string, schema: ScreenerSchema): boolean {
   return !dbField.startsWith('dq.') || schema.dq.has(columnNameOf(dbField));
 }
 
+// ==================== 缺列诚实标注（诚实红线） ====================
+
+/**
+ * 收集一次请求中**无法评估**的条件字段（去重，保持出现顺序）。
+ *
+ * 两类都算「不支持」：
+ * 1. FIELD_MAP 有映射，但真实库 daily_quotes 没有该列（如 roe / ps_ratio / eps）；
+ * 2. FIELD_MAP 根本没有映射（如 Joi 白名单放行的 rsi / macd / ma5）——这类条件
+ *    此前被**静默丢弃**，用户以为筛选生效了，同样是静默失败。
+ *
+ * 背景（2026-12-13 实测）：applyConditionToQuery 对缺列条件施加 `1 = 0`，
+ * AND 语义下整个结果恒空，但响应仍标 dataSource:'real'，
+ * 用户无法区分「没有符合条件的股票」与「这个字段根本不存在」。
+ */
+function collectUnsupportedFields(conditions: ScreenerCondition[], schema: ScreenerSchema): string[] {
+  const out: string[] = [];
+  for (const cond of conditions ?? []) {
+    if (!cond || typeof cond.field !== 'string') continue;
+    const dbField = FIELD_MAP[cond.field];
+    const unsupported = !dbField || !columnExists(dbField, schema);
+    if (unsupported && !out.includes(cond.field)) out.push(cond.field);
+  }
+  return out;
+}
+
+interface ScreenerHonesty {
+  dataSource: HonestDataSource;
+  unsupportedFields: string[];
+  /** 仅在非 real 时给出，说明为什么结果不能当真 */
+  unavailableReason?: string;
+}
+
+/**
+ * 依据「本次请求是否含无法评估的字段」决定 dataSource。
+ *
+ * - 无不支持字段 → 'real'（「0 结果」此时才真正表示「无符合条件的股票」）
+ * - AND 语义含不支持字段 → 整个结果恒空且无意义 → 'unavailable'
+ * - OR 语义含不支持字段但仍有可支持条件 → 结果只反映部分条件 → 'partial'
+ * - OR 语义全部不支持 → 'unavailable'
+ *
+ * 词表取自 utils/apiResponse.ts 的 HonestDataSource，不自创新词。
+ */
+function decideScreenerHonesty(
+  conditions: ScreenerCondition[],
+  logic: 'and' | 'or',
+  schema: ScreenerSchema,
+): ScreenerHonesty {
+  const unsupportedFields = collectUnsupportedFields(conditions, schema);
+  if (unsupportedFields.length === 0) return { dataSource: 'real', unsupportedFields: [] };
+
+  const hasSupported = (conditions ?? []).some((c) => {
+    const dbField = c && typeof c.field === 'string' ? FIELD_MAP[c.field] : undefined;
+    return !!dbField && columnExists(dbField, schema);
+  });
+  const list = unsupportedFields.join('、');
+
+  if (logic === 'or' && hasSupported) {
+    return {
+      dataSource: 'partial',
+      unsupportedFields,
+      unavailableReason: `筛选字段 ${list} 在数据库中不存在，对应条件已被跳过，结果仅反映其余条件`,
+    };
+  }
+  return {
+    dataSource: 'unavailable',
+    unsupportedFields,
+    unavailableReason: `筛选字段 ${list} 在数据库中不存在，条件无法评估；空结果不代表「没有符合条件的股票」`,
+  };
+}
+
 // ==================== 辅助函数 ====================
 
 function applyConditionToQuery(query: any, cond: ScreenerCondition, schema: ScreenerSchema): any {
   const dbField = FIELD_MAP[cond.field];
   if (!dbField) return query;
-  // 真实库无此列 → 条件不可满足（AND 语义下整个结果为空）
+  // 真实库无此列 → 条件不可满足（AND 语义下整个结果为空）。
+  // ⚠️ 结果为空**不得**被当成「无符合条件的股票」：调用方必须用
+  // decideScreenerHonesty() 把这类字段计入 unsupportedFields 并降级 dataSource。
   if (!columnExists(dbField, schema)) return query.whereRaw('1 = 0');
 
   switch (cond.operator) {
@@ -601,6 +673,7 @@ router.post('/screener/filter', validateBody(schemas.screenerFilter), async (req
       cacheKey,
       async () => {
         const schema = await getScreenerSchema();
+        const honesty = decideScreenerHonesty(conditions || [], logic, schema);
         let query = buildBaseQuery(logic);
         query = applyConditions(query, conditions || [], logic, schema);
 
@@ -633,23 +706,28 @@ router.post('/screener/filter', validateBody(schemas.screenerFilter), async (req
             hasPrevPage: safePage > 1,
           },
           sortConfig: { sortBy, sortOrder, secondarySort },
+          honesty,
         };
       },
       30000 // 30秒缓存
     );
 
-    res.json({
-      success: true,
-      data: {
-        ...result,
-        dataSource: 'real',
-      },
-    });
+    // 诚实契约：请求含「库内不存在 / 无映射」的字段时，结果不得以 'real' 背书。
+    // AND → 'unavailable'（整体不可评估）；OR 且仍有可支持条件 → 'partial'。
+    // dataSource 顶层与 data 内双写同值（sendHonest 不变式）。
+    const { honesty, ...rest } = result;
+    sendHonest(
+      res,
+      honesty.dataSource,
+      { ...rest, unsupportedFields: honesty.unsupportedFields },
+      honesty.unavailableReason,
+    );
   } catch (error) {
     console.error('选股筛选失败:', error);
     // 内存库降级态（R0′-9 后无行情/估值来源）：筛选字段全部依赖行情数据，
     // 无法真实评估 → 诚实标注 unavailable。PostgreSQL 模式下查询真实执行，
-    // 空结果语义为「无符合条件股票」，dataSource 仍为 'real'。
+    // 此时「空结果」只有在**所有条件字段都真实存在**时才表示「无符合条件股票」
+    // （见 decideScreenerHonesty：含缺列字段时改标 unavailable/partial）。
     if (error instanceof FabricatedDataRefusedError || isMemoryMode()) {
       const body = req.body as ScreenerRequest;
       const fallbackPageSize = Math.min(Math.max(body.pageSize ?? 50, 1), 200);
@@ -729,6 +807,7 @@ router.post('/screener/templates/:id/run', validateBody(schemas.screenerTemplate
       cacheKey,
       async () => {
         const schema = await getScreenerSchema();
+        const honesty = decideScreenerHonesty(template.conditions, 'and', schema);
         let query = buildBaseQuery('and');
         query = applyConditions(query, template.conditions, 'and', schema);
 
@@ -754,17 +833,19 @@ router.post('/screener/templates/:id/run', validateBody(schemas.screenerTemplate
             pageSize,
             totalCount,
             totalPages: Math.ceil(totalCount / pageSize),
-            hasNextPage: page * pageSize < totalCount,
-            hasPrevPage: page > 1,
           },
+          honesty,
         };
       },
       30000
     );
 
-    res.json({
-      success: true,
-      data: {
+    // 模板条件里含「库内不存在 / 无映射」的字段时同样不得标 'real'（与 /screener/filter 同口径）
+    const { honesty, ...rest } = result;
+    sendHonest(
+      res,
+      honesty.dataSource,
+      {
         template: {
           id: template.id,
           name: template.name,
@@ -773,9 +854,11 @@ router.post('/screener/templates/:id/run', validateBody(schemas.screenerTemplate
           category: template.category,
           icon: template.icon,
         },
-        ...result,
+        ...rest,
+        unsupportedFields: honesty.unsupportedFields,
       },
-    });
+      honesty.unavailableReason,
+    );
   } catch (error) {
     console.error('模板筛选失败:', error);
     res.status(500).json({
@@ -921,6 +1004,7 @@ router.post('/screener/quick', async (req: Request, res: Response) => {
       cacheKey,
       async () => {
         const schema = await getScreenerSchema();
+        const honesty = decideScreenerHonesty(filter.conditions, 'and', schema);
         let query = buildBaseQuery('and');
         query = applyConditions(query, filter.conditions, 'and', schema);
 
@@ -947,12 +1031,20 @@ router.post('/screener/quick', async (req: Request, res: Response) => {
             totalCount,
             totalPages: Math.ceil(totalCount / safePageSize),
           },
+          honesty,
         };
       },
       15000
     );
 
-    res.json({ success: true, data: { preset, ...result } });
+    // 与 /screener/filter 同口径：含无法评估字段时不得标 'real'
+    const { honesty, ...rest } = result;
+    sendHonest(
+      res,
+      honesty.dataSource,
+      { preset, ...rest, unsupportedFields: honesty.unsupportedFields },
+      honesty.unavailableReason,
+    );
   } catch (error) {
     console.error('快速筛选失败:', error);
     res.status(500).json({ success: false, error: '快速筛选失败' });
