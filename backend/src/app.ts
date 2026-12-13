@@ -16,6 +16,7 @@ import { createLogger } from './utils/logger';
 // db is a lazy proxy, initialized via initDatabase()
 const log = createLogger('App');
 import stockRouter from './api/stock';
+import valuationRouter from './api/valuation';
 import indicatorRouter from './api/indicators';
 import sectorRouter from './api/sectors';
 import sectorMultidimRouter from './api/sector-multidim';
@@ -216,6 +217,10 @@ app.use('/api/market', marketRouter);
 app.use('/api/news', apiCache.middleware({ ttl: 60 }) as import('express').RequestHandler);
 
 app.use('/api', stockRouter);
+// P0-VALUATION：前端 ValuationPanel 恒请求 /api/valuation/:symbol，此前后端无此路由 →
+// 个股详情「估值」tab 恒 404。新增端点只读 daily_quotes 的真实 pe/pb/market_cap，
+// 不可得字段一律 null（不填 0），详见 api/valuation.ts。
+app.use('/api', valuationRouter);
 app.use('/api', indicatorRouter);
 app.use('/api', sectorRouter);
 app.use('/api', sectorMultidimRouter);

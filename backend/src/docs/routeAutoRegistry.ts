@@ -142,6 +142,7 @@ const pathMetadata: Record<string, { tag: string; summary: string; description?:
   'GET /api/market/index-constituents/:symbol': { tag: '股票', summary: '获取指数成分股', description: '东财/深证信/库内口径真实成分清单；未验证指数诚实 unavailable' },
   'GET /api/market/index-top-movers/:symbol': { tag: '股票', summary: '获取指数成分股涨跌榜', description: '库内最新交易日行情 × 成分清单 join' },
   'GET /api/stocks/:symbol/latest': { tag: '股票', summary: '获取股票最新行情' },
+  'GET /api/valuation/:symbol': { tag: '股票', summary: '获取个股估值', description: 'PE/PB/总市值取自 daily_quotes 最新交易日真实列；年报指标不可得一律 null' },
   'POST /api/stocks/batch/quotes': { tag: '股票', summary: '批量获取行情' },
 
   // 技术指标

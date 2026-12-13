@@ -39,11 +39,14 @@ interface DbStock {
   symbol: string;
   name: string;
   industry: string;
-  marketCap: number;
-  changePercent: number;
-  currentPrice: number;
-  turnoverRate: number;
-  peRatio: number;
+  // 数值字段可为 null（2026-12-13）：查询侧已去掉 COALESCE(..., 0) 兜底，
+  // 让「库内无该字段」如实传到下游，而不是被 0 顶替。
+  // 声明为 number 会让 null-safe 处理在类型层被掩盖。
+  marketCap: number | null;
+  changePercent: number | null;
+  currentPrice: number | null;
+  turnoverRate: number | null;
+  peRatio: number | null;
 }
 
 /**
@@ -67,10 +70,19 @@ async function queryStocksByFilter(filter: StockFilter): Promise<DbStock[]> {
       's.name',
       's.industry',
       knex.raw('COALESCE(dq.market_cap, s.market_cap) as market_cap'),
-      knex.raw('COALESCE(dq.change_percent, 0) as change_percent'),
+      // 诚实红线（2026-12-13）：原 `COALESCE(dq.change_percent, 0)` 在 DB 层就把
+      // null 变成 0 —— 下游无论怎么 null-safe 都拿不到「缺失」信号，
+      // 产业地图会把「无涨跌幅数据」显示成「0.00%」。
+      // 去掉 0 兜底，让 null 一路传到前端（前端已改为 null 显示「—」）。
+      knex.raw('dq.change_percent as change_percent'),
       knex.raw('COALESCE(dq.close_price, s.current_price) as current_price'),
-      knex.raw('COALESCE(dq.turnover_rate, 0) as turnover_rate'),
-      knex.raw('s.pe_ratio')
+      // turnoverRate 同理：COALESCE(..., 0) 会把「无换手率」伪装成「换手率 0」
+      knex.raw('dq.turnover_rate as turnover_rate'),
+      // P0-PE：改取 daily_quotes 的真实 pe_ratio。
+      // 原实现选 s.pe_ratio（stocks 表），实测该列全库为 NULL（0/5546），
+      // 经 `parseFloat(...) || 0` 后产业地图公司 PE 恒为 0。
+      // 本 JOIN 已限定 dq.trade_date = 该股最新交易日。
+      knex.raw('dq.pe_ratio as pe_ratio')
     );
   
   // 行业过滤
@@ -107,16 +119,22 @@ async function queryStocksByFilter(filter: StockFilter): Promise<DbStock[]> {
   query = query.limit(limit);
   
   const rows = await query;
-  
+
+  // 诚实红线（2026-12-13）：原 `parseFloat(r.x) || 0` 把 NaN/null 变成 0，
+  // 下游无法区分「市值 0」与「无市值数据」。保留 null。
+  const numOrNull = (v: unknown): number | null => {
+    const n = typeof v === 'number' ? v : parseFloat(String(v));
+    return Number.isFinite(n) ? n : null;
+  };
   return rows.map((r: any) => ({
     symbol: r.symbol.replace(/\.(SH|SZ|BJ)$/, ''),
     name: (r.name || '').trim(),
     industry: r.industry || '',
-    marketCap: parseFloat(r.market_cap) || 0,
-    changePercent: parseFloat(r.change_percent) || 0,
-    currentPrice: parseFloat(r.current_price) || 0,
-    turnoverRate: parseFloat(r.turnover_rate) || 0,
-    peRatio: parseFloat(r.pe_ratio) || 0,
+    marketCap: numOrNull(r.market_cap),
+    changePercent: numOrNull(r.change_percent),
+    currentPrice: numOrNull(r.current_price),
+    turnoverRate: numOrNull(r.turnover_rate),
+    peRatio: numOrNull(r.pe_ratio),
   }));
 }
 
@@ -126,14 +144,28 @@ async function queryStocksByFilter(filter: StockFilter): Promise<DbStock[]> {
  */
 function dbStocksToCompanies(stocks: DbStock[], leaderCount: number = 3) {
   // 过滤掉ST、退市等
-  const valid = stocks.filter(s => !s.name.includes('ST') && !s.name.includes('退') && s.marketCap > 0);
-  
+  // 诚实红线（2026-12-13）：原 `s.marketCap > 0` 在 marketCap 为 null 时
+  // （null > 0 === false）会把公司整条丢弃——库内无市值的公司会从成分股名单里消失，
+  // 用户看到的公司数量比真实少。改为只过滤 ST/退市，市值缺失的公司保留但字段为 null。
+  const valid = stocks.filter(s => !s.name.includes('ST') && !s.name.includes('退'));
+
+  // 数值字段 null-safe：原实现 Math.round(null / 1e4) 与 Math.round(null * 100) / 100
+  // 都会得到 0 —— 把「接口没给行情」变成「市值 0 / 涨跌幅 0.00%」。
+  // 这与前端 IndustryMapPage 已修的 `|| 0` 是同一个诚实缺陷的后端版本。
+  const num = (v: unknown, digits = 2): number | null =>
+    typeof v === 'number' && Number.isFinite(v) ? Number(v.toFixed(digits)) : null;
+  const capYi = (v: unknown): number | null =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.round(v / 1e4) : null; // 万元→亿
+
   return valid.map((s, i) => ({
     symbol: s.symbol,
     name: s.name,
-    marketCap: Math.round(s.marketCap / 1e4), // 万元→亿
-    changePercent: Math.round(s.changePercent * 100) / 100,
-    currentPrice: Math.round(s.currentPrice * 100) / 100,
+    marketCap: capYi(s.marketCap),
+    changePercent: num(s.changePercent),
+    currentPrice: num(s.currentPrice),
+    // peRatio 此前完全没输出——前端拿不到 PE，产业地图 PE 恒空。
+    // 数据源已在查询侧改为 dq.pe_ratio（stocks.pe_ratio 实测全 NULL 0/5546）。
+    peRatio: num(s.peRatio, 1),
     position: i < leaderCount ? 'leader' : 'other',
     competitiveAdvantage: i < leaderCount ? `市值${s.industry}第${i+1}` : undefined,
   }));
@@ -162,22 +194,31 @@ async function queryStocksByConcept(chainId: string, segmentId: string): Promise
       .select(
         's.symbol', 's.name', 's.industry',
         knex.raw('COALESCE(dq.market_cap, s.market_cap) as market_cap'),
-        knex.raw('COALESCE(dq.change_percent, 0) as change_percent'),
+        // 诚实红线（2026-12-13）：去掉 COALESCE(..., 0) 兜底，与 queryStocksByFilter 同口径
+        knex.raw('dq.change_percent as change_percent'),
         knex.raw('COALESCE(dq.close_price, s.current_price) as current_price'),
-        knex.raw('COALESCE(dq.turnover_rate, 0) as turnover_rate'),
-        knex.raw('s.pe_ratio')
+        knex.raw('dq.turnover_rate as turnover_rate'),
+        // P0-PE：同上，改取 daily_quotes 最新交易日的真实 pe_ratio（stocks.pe_ratio 全 NULL）
+        knex.raw('dq.pe_ratio as pe_ratio')
       )
       .orderBy(knex.raw('COALESCE(dq.market_cap, s.market_cap)'), 'desc');
     
+    // 诚实红线（2026-12-13）：原 `parseFloat(r.x) || 0` 把「库内无该字段」
+    // 变成 0（NaN → 0），下游无法区分「市值 0」与「无市值数据」。
+    // 改为保留 null，由 dbStocksToCompanies 统一 null-safe 处理。
+    const numOrNull = (v: unknown): number | null => {
+      const n = typeof v === 'number' ? v : parseFloat(String(v));
+      return Number.isFinite(n) ? n : null;
+    };
     return rows.map((r: any) => ({
       symbol: r.symbol.replace(/\.(SH|SZ|BJ)$/, ''),
       name: (r.name || '').trim(),
       industry: r.industry || '',
-      marketCap: parseFloat(r.market_cap) || 0,
-      changePercent: parseFloat(r.change_percent) || 0,
-      currentPrice: parseFloat(r.current_price) || 0,
-      turnoverRate: parseFloat(r.turnover_rate) || 0,
-      peRatio: parseFloat(r.pe_ratio) || 0,
+      marketCap: numOrNull(r.market_cap),
+      changePercent: numOrNull(r.change_percent),
+      currentPrice: numOrNull(r.current_price),
+      turnoverRate: numOrNull(r.turnover_rate),
+      peRatio: numOrNull(r.pe_ratio),
     }));
   }
   

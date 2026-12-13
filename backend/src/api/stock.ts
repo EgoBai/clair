@@ -67,7 +67,9 @@ const router = Router();
  * 故此处按 Worker 契约**显式改名**，不做任何推算：
  *   - 六个行情字段全部来自同一行真实列，缺失即 null；
  *   - 六个字段全缺失时 `latestQuote` 整体为 null（与 Worker「查不到该标的」同语义）；
- *   - 不返回 change / 昨收 / marketCap —— Worker 也不返回，前端已按「算不出来」处理。
+ *   - 仍不返回 change / 昨收 —— 前端已按「算不出来」处理；
+ *   - **marketCap 自 P0-MCAP 起补齐**（此前缺失导致列表页市值列恒「—」），
+ *     口径见下方 `quoteWithCap` 注释。
  */
 function toWorkerStockItem(row: Record<string, unknown>): Record<string, unknown> {
   const n = (v: unknown): number | null => {
@@ -84,12 +86,31 @@ function toWorkerStockItem(row: Record<string, unknown>): Record<string, unknown
     turnover: n(row.turnover),
   };
   const hasQuote = Object.values(quote).some((v) => v !== null);
+  // P0-MCAP：补 marketCap（此前本函数漏映射，股票列表页市值列与「总市值(亿)」恒为「—」）。
+  //
+  // 单位口径（已核实，非猜测）：
+  //   · 本行来自 db.getStocks()，其 market_cap = COALESCE(dq.market_cap, s.market_cap)，
+  //     库内单位是**万元**（实测 daily_quotes.market_cap max=6,468,703,000 万元）；
+  //   · 前端 frontend/src/store/useStockStore.ts 的 formatMarketCapYi / marketCapYi
+  //     期望的是**亿元**（实测样本 marketCap=2940.5 → 渲染「2940.50亿」，
+  //     StockListPage「总市值(亿)」亦按亿求和）。
+  //   故此处 **万元 ÷ 1e4 = 亿元**（WAN_TO_YUAN 恰为 1e4，方向单一、无第二真源）。
+  //
+  // 诚实约束：取不到就**不写入该键**（前端 numOrNull(undefined) → null → 渲染「—」），
+  // 绝不用 0 顶替（「市值 0」会被读成真的零市值）。
+  const marketCapWan = n(row.market_cap ?? row.marketCap);
+  const quoteWithCap = marketCapWan === null
+    ? quote
+    : { ...quote, marketCap: marketCapWan / WAN_TO_YUAN };
+  // 只有市值、没有其余行情字段的行也算「有行情」——否则市值会被连同 latestQuote 一起丢掉。
+  const hasAnyQuote = hasQuote || marketCapWan !== null;
+
   return {
     symbol: row.symbol,
     name: row.name,
     market: row.market,
     industry: typeof row.industry === 'string' ? row.industry : null,
-    latestQuote: hasQuote ? quote : null,
+    latestQuote: hasAnyQuote ? quoteWithCap : null,
   };
 }
 

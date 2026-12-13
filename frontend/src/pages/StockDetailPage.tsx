@@ -573,12 +573,17 @@ const StockDetailPage: React.FC = () => {
         )}
 
         {/* ===== 资金流向（CapitalFlowPanel，上游不可用时整体隐藏）===== */}
-        {/* 三档净额必须都是真实数字才渲染：任一为 null 说明上游缺档，
+        {/* P0-FUNDFLOW：字段名此前与后端契约全不匹配 —— 后端 /api/fund-flow/:symbol 返回
+            data.current（字段 mainNet / superLargeNet / largeNet / mediumNet / smallNet），
+            而这里读的是 fundFlow.latest.mainNet / .midNet / .smallNet，
+            latest 与 midNet 都不存在 → 三个 Number.isFinite 恒 false → 整卡恒隐藏。
+            现改读后端既有契约字段（不改后端，避免影响其它消费方）。
+            三档净额必须都是真实数字才渲染：任一为 null 说明上游缺档，
             整卡隐藏，绝不把缺失当 0（诚实红线）。 */}
-        {fundFlow && fundFlow.latest &&
-          Number.isFinite(fundFlow.latest.mainNet) &&
-          Number.isFinite(fundFlow.latest.midNet) &&
-          Number.isFinite(fundFlow.latest.smallNet) && (
+        {fundFlow && fundFlow.current &&
+          Number.isFinite(fundFlow.current.mainNet) &&
+          Number.isFinite(fundFlow.current.mediumNet) &&
+          Number.isFinite(fundFlow.current.smallNet) && (
           <Card
             size="small"
             title={<span style={{ fontWeight: 700, color: TEXT_PRIMARY, fontSize: 14 }}>资金流向 <span style={{ fontSize: 11, color: TEXT_SECONDARY, fontWeight: 400 }}>当日主力/散户净额（东财口径）</span></span>}
@@ -587,11 +592,11 @@ const StockDetailPage: React.FC = () => {
             <CapitalFlowPanel
               flowData={[{
                 timestamp: Date.now(),
-                mainInflow: Math.max(fundFlow.latest.mainNet, 0),
-                mainOutflow: Math.max(-fundFlow.latest.mainNet, 0),
-                retailInflow: Math.max(fundFlow.latest.midNet + fundFlow.latest.smallNet, 0),
-                retailOutflow: Math.max(-(fundFlow.latest.midNet + fundFlow.latest.smallNet), 0),
-                netMainFlow: fundFlow.latest.mainNet,
+                mainInflow: Math.max(fundFlow.current.mainNet, 0),
+                mainOutflow: Math.max(-fundFlow.current.mainNet, 0),
+                retailInflow: Math.max(fundFlow.current.mediumNet + fundFlow.current.smallNet, 0),
+                retailOutflow: Math.max(-(fundFlow.current.mediumNet + fundFlow.current.smallNet), 0),
+                netMainFlow: fundFlow.current.mainNet,
               }]}
               sectorFlows={fundFlow.sectorFlows || []}
             />

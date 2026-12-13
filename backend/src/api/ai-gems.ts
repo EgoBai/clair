@@ -107,7 +107,12 @@ router.post('/ai/gems', asyncHandler(async (req: Request, res: Response) => {
       'dq.change_percent',
       'dq.turnover_rate',
       'dq.market_cap',
-      's.pe_ratio'
+      // P0-PE：改取 daily_quotes 的真实 pe_ratio。
+      // 原实现选 s.pe_ratio（stocks 表），实测该列全库为 NULL（0/5546），
+      // 于是下方 valuationRaw 恒落 -0.8 分支 → 估值维度 15 分对所有标的完全同值，
+      // 百分位排序退化（全部并列），模型实际退化为 3 因子。
+      // 本 JOIN 已限定 dq.trade_date = 该股最新交易日，故取到的就是最新真实 PE。
+      'dq.pe_ratio as pe_ratio'
     )
     .limit(5000);
 
@@ -121,7 +126,12 @@ router.post('/ai/gems', asyncHandler(async (req: Request, res: Response) => {
     const changePercent = Number(s.change_percent) || 0;
     const turnoverRate = Number(s.turnover_rate) || 0;
     const marketCap = Number(s.market_cap) || 0;
-    const peRatio = s.pe_ratio ? Number(s.pe_ratio) : null;
+    // PG numeric 列经 knex 返回字符串；必须显式判有限数，
+    // 否则 Number('abc') → NaN 会同时骗过下面 `> 0` 与 `<= 0` 两个分支。
+    const peNum = s.pe_ratio === null || s.pe_ratio === undefined || s.pe_ratio === ''
+      ? null
+      : Number(s.pe_ratio);
+    const peRatio = peNum !== null && Number.isFinite(peNum) ? peNum : null;
     const industry = String(s.industry || '');
     const capYi = marketCap / 1e4;
 
