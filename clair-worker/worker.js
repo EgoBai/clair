@@ -4748,6 +4748,244 @@ function extractJsonObject(text) {
   try { return JSON.parse(t.slice(start, end + 1)); } catch { return null; }
 }
 
+// ==================== POST /api/ai/chat —— 在线 AI 对话（移植 backend/src/api/ai-chat.ts 核心） ====================
+// 线上 4 处生产调用点（aiClient.chatStream / aiClient.chat、WatchlistPage、IndustryMapPage）
+// 全部打到 Worker；此前无路由 → 必 404。Worker 无 Express 后端可转发，故在此复用
+// callDeepSeek 同源的 DeepSeek 调用 + 真实行情（腾讯）注入，严格对齐 Express 契约：
+//   · body { message, context?:[{role,content}], stream?:boolean(默认true), symbol?, symbols? }
+//   · stream:false → JSON { success, dataSource, content, model, usage, timestamp }
+//   · stream:true  → SSE  data:{"content":...}\n\n … 终止帧 … data: [DONE]\n\n
+//   · 失败一律 HTTP 200 + success:false + dataSource:'unavailable' + code + 中文 message，
+//     且**绝不携带 content**（前端 readSseFrame/readAiResponse 会把 warning 当正文的概率降到零）。
+
+/** 从自然语言识别股票代码（逐字移植 backend/src/api/ai-chat.ts:406-416 的词表） */
+function extractChatSymbol(message) {
+  if (typeof message !== 'string') return null;
+  const suffix = message.match(/\b([036]\d{5})\.(SH|SZ|BJ)\b/i);
+  if (suffix) return `${suffix[1]}.${suffix[2].toUpperCase()}`;
+  const plain = message.match(/(?:^|[^\d.])([036]\d{5})(?![\d.])/);
+  return plain ? plain[1] : null;
+}
+
+/** 把 symbol 规范成腾讯行情 key（sh600519 / sz000001 / bj920047） */
+function chatSymbolToTencentKey(symbol) {
+  const raw = String(symbol || '').trim().toUpperCase().replace(/\.(SH|SZ|BJ)$/, '');
+  if (!/^\d{6}$/.test(raw)) return null;
+  const suffix = String(symbol).trim().toUpperCase().match(/\.(SH|SZ|BJ)$/);
+  const market = suffix ? suffix[1] : (raw[0] === '6' || raw[0] === '9' ? 'SH' : (raw[0] === '8' || raw[0] === '4' ? 'BJ' : 'SZ'));
+  return (market === 'SH' ? 'sh' : market === 'BJ' ? 'bj' : 'sz') + raw;
+}
+
+/** 行情快照时间戳（YYYYMMDDHHMMSS）→ 真实交易日 asOf；取不到就是 '不可用' */
+function chatQuoteAsOf(quoteTime) {
+  const s = String(quoteTime || '');
+  if (!/^\d{14}$/.test(s)) return '不可用';
+  return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
+}
+
+const AI_CHAT_UNAVAILABLE_MESSAGE = 'AI 对话服务暂时不可用，未生成任何回答，请稍后再试。';
+function aiChatUnavailableBody(error) {
+  return {
+    success: false,
+    dataSource: 'unavailable',
+    code: 'UPSTREAM_UNAVAILABLE',
+    error: error || 'AI 服务暂时不可用',
+    message: AI_CHAT_UNAVAILABLE_MESSAGE,
+    timestamp: new Date().toISOString(),
+  };
+}
+
+/** 多轮消息版 DeepSeek 调用（callDeepSeek 只支持 system+user 两条，chat 需带 context 历史） */
+async function callDeepSeekMessages(env, messages, opts = {}) {
+  if (!env || !env.DEEPSEEK_API_KEY) throw new Error('DEEPSEEK_API_KEY 未配置');
+  const resp = await fetch('https://api.deepseek.com/chat/completions', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${env.DEEPSEEK_API_KEY}`,
+    },
+    body: JSON.stringify({
+      model: opts.model || 'deepseek-chat',
+      messages,
+      temperature: opts.temperature ?? 0.7,
+      max_tokens: opts.maxTokens ?? 1200,
+      stream: false,
+    }),
+  });
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => '');
+    throw new Error(`DeepSeek API ${resp.status}: ${errText.slice(0, 200)}`);
+  }
+  const data = await resp.json();
+  const content = data?.choices?.[0]?.message?.content;
+  if (!content) throw new Error('DeepSeek 返回空内容');
+  return { content, model: data?.model || 'deepseek-chat', usage: data?.usage || null };
+}
+
+/** 真流式 DeepSeek：从上游 SSE 逐帧取 delta.content，交给 handler 重新封装为前端契约帧 */
+async function* streamDeepSeekChat(env, messages, opts = {}) {
+  if (!env || !env.DEEPSEEK_API_KEY) throw new Error('DEEPSEEK_API_KEY 未配置');
+  const resp = await fetch('https://api.deepseek.com/chat/completions', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${env.DEEPSEEK_API_KEY}`,
+    },
+    body: JSON.stringify({
+      model: opts.model || 'deepseek-chat',
+      messages,
+      temperature: opts.temperature ?? 0.7,
+      max_tokens: opts.maxTokens ?? 1200,
+      stream: true,
+    }),
+  });
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => '');
+    throw new Error(`DeepSeek API ${resp.status}: ${errText.slice(0, 200)}`);
+  }
+  const reader = resp.body && resp.body.getReader ? resp.body.getReader() : null;
+  if (!reader) throw new Error('DeepSeek 流式响应无 body');
+  const decoder = new TextDecoder();
+  let buffer = '';
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let idx;
+      while ((idx = buffer.indexOf('\n\n')) >= 0) {
+        const raw = buffer.slice(0, idx);
+        buffer = buffer.slice(idx + 2);
+        const dataLine = raw.split('\n').find(l => l.startsWith('data:'));
+        if (!dataLine) continue;
+        const payload = dataLine.slice(dataLine.indexOf(':') + 1).trim();
+        if (!payload || payload === '[DONE]') continue;
+        let obj;
+        try { obj = JSON.parse(payload); } catch { continue; }
+        const delta = obj?.choices?.[0]?.delta?.content;
+        if (typeof delta === 'string' && delta) yield delta;
+      }
+    }
+  } finally {
+    try { reader.cancel(); } catch { /* ignore */ }
+  }
+}
+
+async function handleAiChat(request, env) {
+  let body = {};
+  try { body = await request.json(); } catch { body = {}; }
+  const message = typeof body.message === 'string' ? body.message.trim() : '';
+  if (!message) {
+    return json({ success: false, error: 'Message is required', message: '请提供对话内容。' }, 400);
+  }
+  const stream = body.stream !== false;
+  const context = Array.isArray(body.context) ? body.context.slice(-20) : [];
+  const messages = context
+    .filter(m => m && typeof m.content === 'string' && ['user', 'assistant', 'system'].includes(m.role))
+    .map(m => ({ role: m.role, content: m.content }));
+
+  // 个股上下文注入：优先显式 symbol，其次从自然语言识别；真实行情来自腾讯，
+  // 缺失字段写「不可用」而非 0，且显式给出 asOf 与来源，禁止模型编造数值。
+  let stockContext = '';
+  try {
+    const explicit = typeof body.symbol === 'string' && body.symbol.trim() ? body.symbol.trim() : null;
+    const symbol = explicit || extractChatSymbol(message);
+    if (symbol) {
+      const key = chatSymbolToTencentKey(symbol);
+      let q = null;
+      if (key) {
+        const map = await fetchQuotesByTencentKeys([key]);
+        q = map[key] || null;
+      }
+      if (q && Number(q.price) > 0) {
+        const fmt = (v, unit = '') => (v == null || v === '' || !Number.isFinite(Number(v)) || Number(v) <= 0 ? '不可用' : `${v}${unit}`);
+        stockContext = `\n\n【当前股票真实行情】${q.name || symbol}(${q.symbol || symbol})`
+          + `\n- 现价 ${fmt(q.price, '元')}，涨跌幅 ${fmt(q.changePercent, '%')}`
+          + `\n- 市盈率(PE) ${fmt(q.peRatio)}，市净率(PB) ${fmt(q.pbRatio)}，总市值 ${fmt(q.marketCap, '亿元')}，换手率 ${fmt(q.turnoverRate, '%')}`
+          + `\n- 数据日期 asOf：${chatQuoteAsOf(q.quoteTime)}`
+          + `\n- 数据来源：腾讯实时行情（真实）`;
+      } else {
+        stockContext = `\n\n【当前股票】${symbol} — 行情源未返回该股实时数据；禁止编造任何价格/PE/PB/市值数值。`;
+      }
+    }
+    const symbols = Array.isArray(body.symbols) ? body.symbols.slice(0, 30).map(String) : [];
+    if (symbols.length) {
+      stockContext += `\n\n【用户自选股代码】${symbols.join('、')}（仅代码，未取得行情，不得据此推断涨跌）`;
+    }
+  } catch (e) {
+    // 数据注入失败不阻塞对话，但**不写任何伪造数值**。
+    console.warn('[ai/chat] 个股上下文注入失败:', e);
+  }
+
+  const system = `${stockContext}
+
+你是澄观智能投顾的A股对话助手。请基于可用数据回答用户问题，必须遵守：
+1. 凡引用上方注入的数值（价格、PE、PB、市值、涨跌幅等），必须标注数据日期（asOf）与来源；标注为「不可用」或缺省的字段不得给出任何具体数值，也不得用行业常识估算后当成该股数据。
+2. 用户消息里自带的行情数据（若有）可作为真实事实引用，并说明其来源为「用户提供」。
+3. 上游没有的数据（财务报表、资金流等）明确说明缺失并拒绝编造。
+4. 区分事实与观点：真实数据是事实，行业推断是观点，分开表述。
+5. 结尾注明：以上为AI分析，不构成投资建议。`;
+  messages.unshift({ role: 'system', content: system });
+  messages.push({ role: 'user', content: message });
+
+  if (!stream) {
+    try {
+      const r = await callDeepSeekMessages(env, messages, { temperature: 0.7, maxTokens: 1200 });
+      return json({ success: true, dataSource: 'real', content: r.content, model: r.model, usage: r.usage, timestamp: new Date().toISOString() });
+    } catch (e) {
+      console.error('[ai/chat] 非流式失败:', e && e.message ? e.message : String(e));
+      // 业务性降级：HTTP 200（前端 if(!res.ok) throw 会绕过 body 的诚实标注）。
+      return json(aiChatUnavailableBody('AI 对话失败: ' + (e && e.message ? e.message : String(e))), 200);
+    }
+  }
+
+  // 流式：SSE 契约与 backend/src/api/ai-chat.ts:208-248 逐字对齐。
+  const encoder = new TextEncoder();
+  const frame = (obj) => encoder.encode(`data: ${JSON.stringify(obj)}\n\n`);
+  const degradedFrame = () => frame({
+    content: `\n\n⚠️ ${AI_CHAT_UNAVAILABLE_MESSAGE}`,
+    done: true,
+    success: false,
+    dataSource: 'unavailable',
+    code: 'UPSTREAM_UNAVAILABLE',
+    error: 'AI 服务暂时不可用',
+    message: AI_CHAT_UNAVAILABLE_MESSAGE,
+  });
+  const sseBody = new ReadableStream({
+    async start(controller) {
+      let hasContent = false;
+      try {
+        for await (const chunk of streamDeepSeekChat(env, messages, { temperature: 0.7, maxTokens: 1200 })) {
+          controller.enqueue(frame({ content: chunk }));
+          hasContent = true;
+        }
+        if (!hasContent) {
+          // 上游断流且无任何内容 → 结构化降级，绝不把半截流当成功。
+          controller.enqueue(degradedFrame());
+        } else {
+          controller.enqueue(frame({ content: '', done: true, dataSource: 'real' }));
+        }
+      } catch (e) {
+        console.error('[ai/chat] 流式失败:', e && e.message ? e.message : String(e));
+        controller.enqueue(degradedFrame());
+      } finally {
+        controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+        try { controller.close(); } catch { /* ignore */ }
+      }
+    },
+  });
+  return new Response(sseBody, {
+    status: 200,
+    headers: {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache',
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type',
+    },
+  });
+}
+
 // POST /api/ai/gems — AI 潜力发现 (v3.0 百分位排序 + 负向惩罚)
 // 返回 { success, data: { gems: [...], total, model, distribution, over80, aiSummary, factors, scoring } }
 async function handleAiGems(request, env) {
@@ -9867,6 +10105,10 @@ export default {
     }
     if (path === '/api/ai/watchlist-summary' && request.method === 'POST') {
       return handleAiWatchlistSummary(request, env);
+    }
+    // AI 对话（aiClient.chat/chatStream、WatchlistPage、IndustryMapPage 4 处生产调用）
+    if (path === '/api/ai/chat' && request.method === 'POST') {
+      return handleAiChat(request, env);
     }
 
     return error('Not found', 404);

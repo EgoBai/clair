@@ -2172,6 +2172,155 @@ await test('列表最新行情带总市值：/api/stocks?pageSize=3 的 latestQu
   assert.ok(Number.isFinite(first.marketCap) && first.marketCap > 0, 'latestQuote.marketCap 应为有限正数（亿元），实际 ' + first.marketCap);
 });
 
+// ============================================================
+// E3: POST /api/ai/chat —— 线上 4 处生产调用点（aiClient.chatStream / aiClient.chat、
+// WatchlistPage.fetchAiRecommendations、IndustryMapPage）全部打到 Worker，此前必 404。
+// 红绿：本组用例先于实现加入 → 首跑应见「期望 200，实际 404」。
+// ============================================================
+
+console.log('\nPOST /api/ai/chat（线上 4 处 AI 调用，Worker 此前必 404）');
+
+async function callAiChat(body, env) {
+  return worker.fetch(
+    new Request('https://clair-api.pages.dev/api/ai/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+    { ...envStub(), ...(env || {}) },
+    {},
+  );
+}
+
+// 桩 DeepSeek（流式/非流式）+ 腾讯行情；捕获 system 提示以验证个股上下文与 asOf 注入。
+async function withStubbedAiChatFetch(fn, opts = {}) {
+  const original = globalThis.fetch;
+  const captured = { system: '', user: '', deepSeekBody: null };
+  const reply = opts.reply || '这是基于真实行情的测试回答。数据日期 2026-11-04（来源：腾讯实时行情）。以上为AI分析，不构成投资建议。';
+  globalThis.fetch = async function (input, init) {
+    const u = String(input);
+    if (u.startsWith('https://qt.gtimg.cn/q=')) {
+      const syms = u.slice('https://qt.gtimg.cn/q='.length).split(',').filter(Boolean);
+      return new Response(Buffer.from(syms.map(fakeQuoteLine).join('\n'), 'latin1'), { status: 200 });
+    }
+    if (u.startsWith('https://api.deepseek.com/')) {
+      const payload = JSON.parse(init.body);
+      captured.deepSeekBody = payload;
+      captured.system = (payload.messages.find((m) => m.role === 'system') || {}).content || '';
+      captured.user = payload.messages.filter((m) => m.role === 'user').map((m) => m.content).join('\n');
+      if (payload.stream) {
+        const enc = new TextEncoder();
+        const mid = Math.floor(reply.length / 2);
+        const chunks = [reply.slice(0, mid), reply.slice(mid)];
+        const s = new ReadableStream({
+          start(c) {
+            for (const ch of chunks) {
+              c.enqueue(enc.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: ch }, index: 0, finish_reason: null }] })}\n\n`));
+            }
+            c.enqueue(enc.encode('data: [DONE]\n\n'));
+            c.close();
+          },
+        });
+        return new Response(s, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+      }
+      return new Response(JSON.stringify({
+        model: 'deepseek-chat',
+        choices: [{ message: { content: reply } }],
+        usage: { total_tokens: 10 },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return original(input, init);
+  };
+  try { return await fn(captured); } finally { globalThis.fetch = original; }
+}
+
+await test('路由已注册：POST /api/ai/chat（无 key、stream:false）返回 200，不再是 404', async () => {
+  const res = await callAiChat({ message: '你好', stream: false });
+  assert.equal(res.status, 200, `期望 200（缺路由会是 404），实际 ${res.status}`);
+});
+
+await test('无 key + stream:false：200 + success:false + unavailable + 中文 message，content 不得编造', async () => {
+  const res = await callAiChat({ message: '贵州茅台市盈率多少', stream: false });
+  assert.equal(res.status, 200, `缺 key 也不能 404，实际 ${res.status}`);
+  const body = await res.json();
+  assert.equal(body.success, false);
+  assert.equal(body.dataSource, 'unavailable');
+  assert.equal(body.code, 'UPSTREAM_UNAVAILABLE');
+  assert.ok(typeof body.message === 'string' && /[\u4e00-\u9fa5]/.test(body.message), '必须给中文原因');
+  assert.ok(!/DEEPSEEK_API_KEY|Cloudflare|环境变量/.test(body.message), 'message 不得暴露运维配置指令');
+  assert.ok(!body.content, '降级响应不得携带 content（绝不能编造 AI 答案）');
+});
+
+await test('缺 message：400 + success:false（客户端错误，不是数据源不可用）', async () => {
+  const res = await callAiChat({ stream: false });
+  assert.equal(res.status, 400, `期望 400，实际 ${res.status}`);
+  const body = await res.json();
+  assert.equal(body.success, false);
+});
+
+await test('有 key + 桩 DeepSeek（stream:false）：success:true + dataSource:real + content', async () => {
+  await withStubbedAiChatFetch(async () => {
+    const res = await callAiChat({ message: '你好', stream: false }, { DEEPSEEK_API_KEY: 'test-key' });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.success, true);
+    assert.equal(body.dataSource, 'real');
+    assert.ok(typeof body.content === 'string' && body.content.length > 0, 'content 必须是真实 AI 文本');
+    assert.ok(body.timestamp != null);
+  });
+});
+
+await test('个股上下文注入：识别 600519 → 系统提示含真实行情 asOf 与来源，禁止编造', async () => {
+  await withStubbedAiChatFetch(async (captured) => {
+    const res = await callAiChat({ message: '600519 的市盈率是多少？', stream: false }, { DEEPSEEK_API_KEY: 'test-key' });
+    assert.equal(res.status, 200);
+    assert.ok(captured.system.includes('600519'), '系统提示应注入识别到的个股');
+    assert.ok(captured.system.includes('asOf'), '系统提示应含 asOf 取整日期');
+    assert.ok(captured.system.includes('2026-11-04'), 'asOf 应取行情快照真实交易日，不是自然日');
+    assert.ok(captured.system.includes('腾讯实时行情'), '应标注数据来源');
+    assert.ok(captured.system.includes('不构成投资建议'), '应含风险提示约束');
+  });
+});
+
+await test('stream:true（无 key）：200 text/event-stream + 降级帧(success:false/unavailable) + [DONE]', async () => {
+  const res = await callAiChat({ message: '你好', stream: true });
+  assert.equal(res.status, 200, 'SSE 端点必须 200，缺路由会是 404');
+  assert.match(res.headers.get('content-type') || '', /text\/event-stream/);
+  const text = await res.text();
+  const frames = text.split('\n\n').filter(Boolean);
+  assert.ok(frames.length >= 2, '至少要有降级终止帧 + [DONE]');
+  const degraded = frames.map((f) => f.replace(/^data: /, '')).find((f) => {
+    try { const o = JSON.parse(f); return o.success === false && o.dataSource === 'unavailable'; } catch { return false; }
+  });
+  assert.ok(degraded, '流内必须有结构化降级帧');
+  const obj = JSON.parse(degraded);
+  assert.equal(obj.code, 'UPSTREAM_UNAVAILABLE');
+  assert.ok(text.includes('data: [DONE]'), '必须以 [DONE] 结束');
+  assert.ok(!/DEEPSEEK_API_KEY|Cloudflare|环境变量/.test(obj.message || ''), '降级文案不得泄露运维指令');
+});
+
+await test('stream:true（有 key + 桩流式 LLM）：逐帧 data:{"content":...} + real 终止帧 + [DONE]', async () => {
+  await withStubbedAiChatFetch(async () => {
+    const res = await callAiChat({ message: '你好', stream: true }, { DEEPSEEK_API_KEY: 'test-key' });
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-type') || '', /text\/event-stream/);
+    const text = await res.text();
+    const frames = text.split('\n\n').filter(Boolean).map((f) => f.replace(/^data: /, ''));
+    assert.ok(frames.includes('[DONE]'), '必须以 [DONE] 结束');
+    const contents = [];
+    let realDone = false;
+    for (const f of frames) {
+      if (f === '[DONE]') continue;
+      const o = JSON.parse(f);
+      if (o.content) contents.push(o.content);
+      if (o.done && o.dataSource === 'real') realDone = true;
+    }
+    assert.ok(contents.length >= 1, '至少要有 1 帧 content');
+    assert.ok(contents.join('').includes('测试回答'), '前端按 data:{"content":...} 逐帧解析并累加');
+    assert.equal(realDone, true, '成功终止帧应标注 dataSource:real');
+  });
+});
+
 console.log('\n部署入口一致性');
 
 await test('deploy-worker.yml 必须从 worker.js 生成 _worker.js（唯一真源）', async () => {
