@@ -7,13 +7,12 @@
 import { Request, Response, Router } from 'express';
 import { db } from '../db/dbFactory';
 import { validateQuery, validateBody, validateParams, schemas } from '../middleware/validation';
-import { asyncHandler, sendSuccess, sendNotFound, sendInternalError } from '../utils/apiResponse';
+import { asyncHandler, sendSuccess, sendNotFound, sendInternalError, sendHonestEnvelope } from '../utils/apiResponse';
 import type { NotificationPayload, NotificationPriority, NotificationChannel, NotificationStatus } from '../services/notification/types';
 import type { DailyQuote } from '../models/Stock';
 import { wsPushEngine } from '../services/notification/wsPushEngine';
 import { notificationRouter } from '../services/notification/priorityRouter';
 
-import { sendHonestEnvelope } from '../utils/apiResponse';
 const router = Router();
 
 // ==================== 类型定义 ====================
