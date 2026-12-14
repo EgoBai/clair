@@ -11,9 +11,11 @@
  *
  * 已知口径差异（未在本文件断言，留待产品决定）：模板保存的字段白名单有两份——
  * middleware/validation.ts:246 的 Joi `field.valid(...)`（32 个，含 rsi/macd/kdj/boll/ma）
- * 与 screener.ts:305 的 ALLOWED_FIELDS（23 个，即 /screener/fields 公布的那份）。
+ * 与 screener.ts:305 的 ALLOWED_FIELDS（23 个）。
  * 结果：带技术指标的模板请求能过 Joi、却被 handler 以「不支持的筛选字段」拒掉。
- * 今天 UI 只从 /screener/fields 取字段，故用户碰不到；一旦开放技术指标建模板就会 400。
+ * 2026-12-15：FIELD_META（/screener/fields 公布的那份）已下架 11 个 daily_quotes
+ * 里根本无列的字段，只剩 12 个与真实列一一对应的字段（见 screenerFieldMetaHonesty.test.ts）；
+ * ALLOWED_FIELDS 未动，仍承担「缺列诚实标注」链路。
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
@@ -83,7 +85,8 @@ describe('GET /api/screener/fields（字段元数据目录）', () => {
     expect(res.status).toBe(200);
     expect(res.body.dataSource).toBe('unavailable');
     expect(res.body.data.dataSource).toBe('unavailable');
-    expect(res.body.data.fields.length).toBeGreaterThanOrEqual(20);
+    // 2026-12-15：FIELD_META 下架 11 个库内不存在的字段后，剩 12 个真实列字段
+    expect(res.body.data.fields.length).toBe(12);
     expect(res.body.data.operators.map((o: any) => o.operator)).toEqual([
       'gt', 'gte', 'lt', 'lte', 'eq', 'neq', 'between', 'in', 'not_in',
     ]);

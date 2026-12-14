@@ -76,6 +76,9 @@ const CATEGORIES = [
 ];
 
 // 可筛选字段
+// 2026-12-15：下架 daily_quotes 中不存在的字段（roe / roa / ps_ratio / eps / dividend_yield /
+// 流通市值 / 负债率 / 营收增长 / 利润增长）——选到必然拿到 unavailable，属「可选到必空」。
+// 与后端 /api/screener/fields 公布的 12 个字段保持一致（这里只列 9 个常用字段）。
 const FILTER_FIELDS = [
   { value: 'price', label: '最新价' },
   { value: 'change_percent', label: '涨跌幅' },
@@ -85,16 +88,7 @@ const FILTER_FIELDS = [
   { value: 'amplitude', label: '振幅' },
   { value: 'pe_ratio', label: '市盈率' },
   { value: 'pb_ratio', label: '市净率' },
-  { value: 'ps_ratio', label: '市销率' },
-  { value: 'roe', label: 'ROE' },
-  { value: 'roa', label: 'ROA' },
   { value: 'market_cap', label: '总市值' },
-  { value: 'circulating_market_cap', label: '流通市值' },
-  { value: 'dividend_yield', label: '股息率' },
-  { value: 'eps', label: '每股收益' },
-  { value: 'debt_to_equity', label: '负债率' },
-  { value: 'revenue_growth', label: '营收增长' },
-  { value: 'profit_growth', label: '利润增长' },
 ];
 
 // 运算符

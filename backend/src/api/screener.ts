@@ -327,6 +327,18 @@ const FIELD_MAP: Record<string, string> = {
 };
 
 // 字段元信息 (用于前端展示)
+//
+// 2026-12-15：**下架 11 个 daily_quotes 里根本没有这一列的字段**。
+//   此前 /api/screener/fields 公布了 23 个字段，其中 roe / roa / ps_ratio / eps /
+//   dividend_yield / circulating_market_cap / debt_to_equity / revenue_growth /
+//   profit_growth / float_shares / total_shares 在库中无列 —— 用户选到这些字段
+//   必然拿到 unavailable（缺列诚实标注），属「可选到必空字段」的困惑。
+//   现在只公布与真实列一一对应的 12 个字段：
+//   open_price close_price high_price low_price volume turnover change_percent
+//   amplitude turnover_rate market_cap pe_ratio pb_ratio
+//   注意：FIELD_MAP / ALLOWED_FIELDS 未动 —— 它们仍承担「缺列诚实标注」链路：
+//   内置模板（如 high_dividend 用 dividend_yield）或直接 API 请求这些字段时，
+//   仍会得到 unavailable + unsupportedFields（见 screenerMissingColumnHonesty）。
 const FIELD_META: Array<{ field: string; name: string; nameEn: string; category: string; unit: string; type: string }> = [
   // 行情数据
   { field: 'price', name: '最新价', nameEn: 'Price', category: '行情', unit: '元', type: 'number' },
@@ -341,19 +353,8 @@ const FIELD_META: Array<{ field: string; name: string; nameEn: string; category:
   // 估值指标
   { field: 'pe_ratio', name: '市盈率', nameEn: 'P/E', category: '估值', unit: '倍', type: 'number' },
   { field: 'pb_ratio', name: '市净率', nameEn: 'P/B', category: '估值', unit: '倍', type: 'number' },
-  { field: 'ps_ratio', name: '市销率', nameEn: 'P/S', category: '估值', unit: '倍', type: 'number' },
-  { field: 'eps', name: '每股收益', nameEn: 'EPS', category: '估值', unit: '元', type: 'number' },
-  { field: 'dividend_yield', name: '股息率', nameEn: 'Div Yield', category: '估值', unit: '%', type: 'number' },
-  // 财务指标
+  // 市值
   { field: 'market_cap', name: '总市值', nameEn: 'Market Cap', category: '市值', unit: '元', type: 'number' },
-  { field: 'circulating_market_cap', name: '流通市值', nameEn: 'Float Cap', category: '市值', unit: '元', type: 'number' },
-  { field: 'total_shares', name: '总股本', nameEn: 'Shares', category: '市值', unit: '股', type: 'number' },
-  { field: 'float_shares', name: '流通股本', nameEn: 'Float Shares', category: '市值', unit: '股', type: 'number' },
-  { field: 'roe', name: 'ROE', nameEn: 'ROE', category: '财务', unit: '%', type: 'number' },
-  { field: 'roa', name: 'ROA', nameEn: 'ROA', category: '财务', unit: '%', type: 'number' },
-  { field: 'debt_to_equity', name: '负债率', nameEn: 'D/E Ratio', category: '财务', unit: '%', type: 'number' },
-  { field: 'revenue_growth', name: '营收增长', nameEn: 'Revenue Growth', category: '财务', unit: '%', type: 'number' },
-  { field: 'profit_growth', name: '利润增长', nameEn: 'Profit Growth', category: '财务', unit: '%', type: 'number' },
 ];
 
 const OPERATORS = [
