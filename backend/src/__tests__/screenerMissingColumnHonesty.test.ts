@@ -191,14 +191,23 @@ describe('POST /api/screener/filter —— 库内缺列时必须诚实标注', (
 });
 
 describe('POST /api/screener/templates/:id/run —— 模板同样必须诚实', () => {
-  it('模板含不存在列（high_dividend 用 dividend_yield）→ 标 unavailable 并列字段', async () => {
+  it('已下架的 high_dividend / small_cap_growth 模板 → 404 模板不存在（不再提供必空模板）', async () => {
     const app = makeApp();
-    const res = await request(app).post('/api/screener/templates/high_dividend/run').send({ page: 1, pageSize: 10 });
+    for (const id of ['high_dividend', 'small_cap_growth']) {
+      const res = await request(app).post(`/api/screener/templates/${id}/run`).send({ page: 1, pageSize: 10 });
+      expect(res.status).toBe(404);
+      expect(res.body.success).toBe(false);
+    }
+  });
 
+  it('直接传缺列字段 dividend_yield → 仍按缺列诚实标注 unavailable + unsupportedFields', async () => {
+    const app = makeApp();
+    const res = await request(app).post('/api/screener/filter').send({
+      conditions: [{ field: 'dividend_yield', operator: 'gte', value: 3 }],
+      page: 1,
+      pageSize: 10,
+    });
     expect(res.status).toBe(200);
-    expect(res.body.success).toBe(true);
-    expect(res.body.data.dataSource).toBeDefined();
-    expect(res.body.data.dataSource).not.toBe('real');
     expect(res.body.data.dataSource).toBe('unavailable');
     expect(res.body.data.unsupportedFields).toContain('dividend_yield');
   });
