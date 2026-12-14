@@ -17,7 +17,8 @@
  *   - insert 全失败 → success:false 且 synced:0（红：旧实现会返回 true/N）
  *   - insert 全成功 → success:true 且 synced 正确（对照，证明未误伤）
  *   - 部分失败 → failed>0 且 message 含失败数
- * 另加：无 token 仍被拒（鉴权契约不变）、清空不再无条件发生（防丢数据）。
+ * 另加：无 token → 服务端默认用户 1（200；D80 补充裁决本地单用户隔离，原为 403）、
+ *       清空不再无条件发生（防丢数据）。跨用户隔离契约见 watchlistLocalIsolation.test.ts。
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import express from 'express';
@@ -28,6 +29,8 @@ const h = vi.hoisted(() => ({
   /** 'ok' 全成功；'throw' 全失败；'partial' 每隔一次失败 */
   insertMode: 'ok' as 'ok' | 'throw' | 'partial',
   insertCalls: 0,
+  /** 每次 insert 写入的 user_id（断言服务端身份口径） */
+  insertedUserIds: [] as unknown[],
   delCalls: 0,
   partialTick: 0,
   symbolIds: {} as Record<string, number>,
@@ -66,6 +69,7 @@ vi.mock('../db/dbFactory', () => {
       },
       insert: async (data: any) => {
         h.insertCalls++;
+        h.insertedUserIds.push(data?.user_id);
         if (h.insertMode === 'throw') {
           throw new Error('insert into watchlist failed: column "group_name" does not exist');
         }
@@ -127,6 +131,7 @@ function postSync(app: express.Express, withToken = true) {
 beforeEach(() => {
   h.insertMode = 'ok';
   h.insertCalls = 0;
+  h.insertedUserIds = [];
   h.delCalls = 0;
   h.partialTick = 0;
   h.symbolIds = {};
@@ -163,12 +168,15 @@ describe('POST /api/watchlist/sync —— 假同步诚实红线', () => {
     expect(String(res.body.message)).toContain('1 只失败');
   });
 
-  it('无 token → 仍被拒（鉴权契约不变）', async () => {
+  // 契约变更（D80 补充裁决 · 本地单用户隔离）：无 JWT 不再 403，
+  // 而是落到服务端默认用户 user_id=1（与 alerts / serverIdentity 同口径）。
+  it('无 token → 服务端默认用户（200，写入 user_id=1）', async () => {
     const res = await postSync(makeApp(), false);
-    expect(res.status).toBeGreaterThanOrEqual(400);
-    expect(res.status).toBeLessThan(500);
-    expect(res.body.success).toBe(false);
-    expect(h.insertCalls).toBe(0);
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+    expect(res.body.synced).toBe(2);
+    expect(h.insertCalls).toBe(2);
+    expect(h.insertedUserIds).toEqual([1, 1]);
   });
 
   it('幂等 upsert：不无条件 del 清空，已有股票不重复 insert', async () => {

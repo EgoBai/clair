@@ -9,35 +9,44 @@ import { validateQuery, validateBody, validateParams, schemas } from '../middlew
 import { asyncHandler, sendSuccess, sendNotFound } from '../utils/apiResponse';
 import { queryCache } from '../utils/queryCache';
 import { optionalAuthMiddleware, AuthenticatedRequest } from '../middleware/auth';
+import { getServerNumericUserId } from '../utils/serverIdentity';
 
 const router = Router();
 
-// 鉴权口径：此处用 optionalAuthMiddleware 而非 authMiddleware（强制鉴权）。
+// 鉴权口径（D80 补充裁决 + 本地单用户隔离阶段）：
+// 此处用 optionalAuthMiddleware 而非 authMiddleware（强制鉴权）。
 // 为什么不用 authMiddleware：本项目用户体系**尚未启用**（LoginPage 未挂路由），
 // 前端 services/api.ts 的 authToken 恒为 null，请求永远不带 Authorization 头；
-// 而 authMiddleware 在无 token 时直接 401，等于把自选股功能对**全部**请求关死
-// （实测 GET /api/watchlist 恒 401，功能完全不可用）。optionalAuthMiddleware
-// 有 token 则解析、无 token 放行，既能接住将来登录后的真实身份，又不误杀当前流量。
+// 而 authMiddleware 在无 token 时直接 401/403，等于把自选股功能对**全部**请求关死
+// （实测无登录时 GET/POST/DELETE/PATCH /api/watchlist 全部 403 IDENTITY_UNMAPPED，
+//  前端「云备份」完全不可用）。optionalAuthMiddleware 有 token 则解析、无 token 放行。
+// 身份只从服务端取（见 getAuthUserId）：无 JWT → 服务端默认本地用户 1；
+// 有 JWT → 按 token 主体映射；绝不信任 req.query.userId / req.body.userId。
 // 注意：本路由挂在 '/api' 前缀下，若写成 router.use(middleware)（无路径），
 // Express 会让所有落入本路由的 /api/* 请求先过中间件，误伤挂载在其后的其它
 // /api 子路由——因此必须保留 '/watchlist' 路径收敛写法。
 // TODO：用户体系正式启用（前端登录后会带 Authorization）时，必须切回
-// authMiddleware，否则任何人可读取他人自选股。
+// authMiddleware（D80 补充裁决：强制鉴权与用户体系合并到 S4），
+// 否则本地态任何人可读写默认用户 1 的自选股（范围仅限本地单用户，不对外暴露）。
 router.use('/watchlist', optionalAuthMiddleware);
 
 /**
- * 从已验证的 JWT 解析出数据库用户ID（F05）
- * 绝不再信任 req.query.userId / req.body.userId，避免越权（IDOR）
+ * 从服务端确定数据库用户ID（F05 + D80 补充裁决：本地单用户隔离）
+ * 绝不信任 req.query.userId / req.body.userId，避免越权（IDOR）
  *
  * 兼容两种主体：
  * 1) sub 本身即数据库 users.id（数字）
  * 2) sub 为内存用户体系的字符串ID → 用 token 中的 email 到 users 表反查数字ID
- * 两者都取不到时返回 null（fail-closed，不再回落到 userId=1）
+ * 两者都取不到时返回 null（fail-closed：已登录但身份无法映射 → 403）
+ *
+ * 无 JWT（本地单用户/未登录）→ 服务端默认用户 id = 1（getServerNumericUserId，
+ * 与 alerts 的本地匿名池同口径 LOCAL_ANONYMOUS_NUMERIC_ID），不再返回 null 403。
  */
 async function getAuthUserId(req: Request): Promise<number | null> {
   const aReq = req as AuthenticatedRequest;
   const sub = aReq.userId;
-  if (!sub) return null;
+  // 无 JWT：服务端默认用户 1（不接受客户端传参）；有 JWT 走下方原映射逻辑
+  if (!sub) return getServerNumericUserId(req);
 
   const numeric = parseInt(sub, 10);
   if (Number.isFinite(numeric) && numeric > 0 && String(numeric) === sub) {
