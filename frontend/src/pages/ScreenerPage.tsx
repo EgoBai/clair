@@ -10,6 +10,7 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { apiFetch } from '../utils/api';
+import { ApiStatusNotice } from '../components/Common/ApiStatusNotice';
 import { classifyAiResponse } from '../utils/aiResponse';
 import { Card, Button, Tag, Table, Empty, Skeleton, Typography, message, Space, Tooltip } from 'antd';
 import {
@@ -419,6 +420,8 @@ const ScreenerPage: React.FC = () => {
   // 技术指标缓存
   interface TechData { change5d?: number | null; change20d?: number | null; ma20?: number; maDeviation?: number | null; rsi14?: number | null; volatility20d?: number | null; }
   const [techData, setTechData] = useState<Record<string, TechData>>({});
+  // 技术指标批次失败：整批取不到时列里的「—」与「该股真的没有指标」同形，必须单独提示
+  const [techFailed, setTechFailed] = useState(false);
 
   const watchlistStore = useWatchlistStore();
 
@@ -607,9 +610,18 @@ const ScreenerPage: React.FC = () => {
           for (const s of toLoad) if (map[s]) next[s] = map[s];
           if (Object.keys(next).length) setTechData(prev => ({ ...prev, ...next }));
         }
+        setTechFailed(false);
+      } else {
+        // 后端明确返回 success:false：整批未成功，不能当作「这些股票没有指标」
+        setTechFailed(true);
+        toLoad.forEach(s => techRequestedRef.current.delete(s));
       }
     } catch {
-      // Silent fail — tech indicators are supplementary
+      // 改前是 Silent fail：技术指标批次失败与「真的没有指标」都渲染成「—」，
+      // 用户无法分辨。现在置失败态并在表格上方提示，同时撤销已请求登记，
+      // 让翻页/重筛时这些代码可以再次尝试（不触发当前 effect 回环）。
+      setTechFailed(true);
+      toLoad.forEach(s => techRequestedRef.current.delete(s));
     }
   }, []);
 
@@ -1112,6 +1124,18 @@ const ScreenerPage: React.FC = () => {
             <div style={{ color: 'var(--text-tertiary)', marginTop: 4 }}>
               当前无法评估的筛选条件：{honesty.unsupportedFields.length > 0 ? honesty.unsupportedFields.join('、') : '（后端未列出）'}
             </div>
+          </div>
+        )}
+
+        {/* 技术指标批次失败：必须明说列里的「—」是取不到，而不是「该股没有指标」 */}
+        {techFailed && (
+          <div data-testid="screener-tech-failed" style={{ marginBottom: 12 }}>
+            <ApiStatusNotice
+              compact
+              status={{ kind: 'failed', endpoint: '/api/tech/batch' }}
+              moduleName="技术指标"
+              extra="技术指标获取失败：下方「5日 / 20日 / MA偏离 / RSI」列显示的「—」表示未能取到数据，不代表该股没有这些指标。"
+            />
           </div>
         )}
 

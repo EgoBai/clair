@@ -9,6 +9,7 @@ import React, { useState, useEffect, useMemo, useCallback, Suspense } from 'reac
 import { Link, useNavigate } from 'react-router-dom';
 import { Table, Tag, Empty, Typography, Badge, Progress, Tooltip, message, Button, Result } from 'antd';
 import { LoadingState } from '../components/Common/StateComponents';
+import { ApiStatusNotice } from '../components/Common/ApiStatusNotice';
 import {
   CompassOutlined, RightOutlined, StarOutlined, FilterOutlined, ApartmentOutlined,
   CalendarOutlined, FileSearchOutlined, FileTextOutlined, UnorderedListOutlined,
@@ -395,6 +396,8 @@ const DiscoverPage: React.FC = () => {
   const [industryLevel, setIndustryLevel] = useState<1 | 2>(1);
   const [l2Industries, setL2Industries] = useState<Array<{parent?: string; name: string; stock_count: number; avg_change: string; avg_turnover: string; total_cap: string}>>([]);
   const [news, setNews] = useState<any[]>([]);
+  // 资讯请求失败/来源不可用：必须显式提示，不能整块消失冒充「今天没有资讯」
+  const [newsFailed, setNewsFailed] = useState(false);
   const [loadError, setLoadError] = useState(false);
   // ---- 数据可信度：每个数据集独立追踪来源，任何非 live 都会触发顶部显性 Banner + 卡片角标 ----
   const [indicesSource, setIndicesSource] = useState<DataSourceState>(LIVE_SOURCE);
@@ -426,6 +429,7 @@ const DiscoverPage: React.FC = () => {
       setLoading(true);
       setInsightLoading(true);
       setLoadError(false);
+      setNewsFailed(false);
       setIndicesSource(LIVE_SOURCE);
       setSummarySource(LIVE_SOURCE);
       setSectorSource(LIVE_SOURCE);
@@ -610,7 +614,36 @@ const DiscoverPage: React.FC = () => {
         .finally(() => setPulseLoading(false));
 
       // News loads in background
-      fetch('/api/news?limit=6', { signal: ac.signal }).then(r => r.json()).then(d => setNews(d.data || [])).catch(() => {});
+      // 诚实红线：请求失败 / 后端明确标注 dataSource:'unavailable' 时必须置失败态，
+      // 不能静默吞掉让资讯块整块消失——否则用户会把「取不到」误读成「今天没有资讯」。
+      fetch('/api/news?limit=6', { signal: ac.signal })
+        .then(r => {
+          if (!r.ok) throw new Error(`news HTTP ${r.status}`);
+          return r.json();
+        })
+        .then(d => {
+          if (ac.signal.aborted) return;
+          if (d?.success === false) throw new Error(d?.error || 'news API failed');
+          // 后端分页信封是 { data: { items: [...] } }，也兼容数组形态 { data: [...] }
+          const raw = Array.isArray(d?.data)
+            ? d.data
+            : (Array.isArray(d?.data?.items) ? d.data.items : null);
+          if (raw === null) throw new Error('news response missing data');
+          const ds = d?.dataSource ?? d?.data?.dataSource;
+          if (ds === 'unavailable') {
+            // 真实来源取不到（后端诚实标注）：这不是「没有资讯」
+            setNews([]);
+            setNewsFailed(true);
+            return;
+          }
+          setNews(raw);
+          setNewsFailed(false);
+        })
+        .catch(() => {
+          if (ac.signal.aborted) return;
+          setNews([]);
+          setNewsFailed(true);
+        });
     })();
     return () => ac.abort();
   }, [sectorType, reloadKey]);
@@ -1439,7 +1472,17 @@ const DiscoverPage: React.FC = () => {
           ) : null}
         </div>
 
-        {/* News */}
+        {/* News：取不到时必须显式说「获取失败」，不能整块消失冒充「无资讯」 */}
+        {news.length === 0 && newsFailed && (
+          <div data-testid="discover-news-failed" style={{ marginBottom: 20 }}>
+            <ApiStatusNotice
+              compact
+              status={{ kind: 'failed', endpoint: '/api/news' }}
+              moduleName="实时资讯"
+              extra="实时资讯获取失败，暂不可用——这不代表「今天没有资讯」。"
+            />
+          </div>
+        )}
         {news.length > 0 && (
           <div style={{ background: CARD_BG, border: `1px solid ${BORDER}`, borderRadius: 12, padding: '12px 16px', marginBottom: 20 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
