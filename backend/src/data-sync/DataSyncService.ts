@@ -42,6 +42,31 @@ export interface SyncResult {
   staleSkipped: number;
 }
 
+/**
+ * 采集审计状态（写入 `collection_logs.status`）。
+ *
+ * 与 `SyncResult.dataSource` 同源但**不是**同一口径：dataSource 说「数据从哪来」，
+ * status 说「这次采集任务结果如何」。刻意不一律写 success：
+ * - success：dataSource=real 且确实写入了行情、无错误；
+ * - partial：部分批次真实部分降级，或 real 但有部分行保存失败；
+ * - stale  ：全部批次走缓存降级（未写库，降级≠成功）；
+ * - failed ：未拿到任何可用数据（unavailable / 抛错 / 未写入任何记录）；
+ * - skipped：并发抢占，本次未执行（isRunning 提前返回）。
+ */
+export type CollectionAuditStatus = 'success' | 'partial' | 'stale' | 'failed' | 'skipped';
+
+function deriveCollectionAuditStatus(
+  result: Pick<SyncResult, 'dataSource' | 'quotesSaved' | 'errors'>,
+): CollectionAuditStatus {
+  if (result.dataSource === 'stale') return 'stale';
+  if (result.dataSource === 'unavailable') return 'failed';
+  if (result.dataSource === 'partial') return 'partial';
+  // dataSource === 'real'
+  if (result.quotesSaved > 0 && result.errors.length === 0) return 'success';
+  if (result.quotesSaved > 0) return 'partial';
+  return 'failed';
+}
+
 export interface SyncState {
   running: boolean;
   lastSyncAt: string | null;
@@ -351,7 +376,7 @@ export class DataSyncService {
    */
   async syncRealtimeQuotes(symbols?: string[]): Promise<SyncResult> {
     if (this.isRunning) {
-      return {
+      const busyResult: SyncResult = {
         success: false,
         stocksCreated: 0,
         quotesSaved: 0,
@@ -361,6 +386,9 @@ export class DataSyncService {
         staleAsOf: this.syncState.staleAsOf,
         staleSkipped: 0,
       };
+      // 提前返回路径也必须记账（跳过 ≠ 没发生），写审计失败不阻塞返回
+      await this.writeCollectionAudit('skipped', busyResult);
+      return busyResult;
     }
 
     this.isRunning = true;
@@ -527,9 +555,44 @@ export class DataSyncService {
         result.dataSource === 'real' || result.dataSource === 'unavailable'
           ? null
           : result.staleAsOf;
+
+      // D3 采集审计：真实采集路径每次运行后向 collection_logs 写一行。
+      // 放在 finally 里保证任何返回路径都记账；写失败只 warn，不阻塞主流程。
+      await this.writeCollectionAudit(deriveCollectionAuditStatus(result), result);
     }
 
     return result;
+  }
+
+  /**
+   * 写一行采集审计到 `collection_logs`。
+   *
+   * 审计是旁路：任何失败（表不存在 / 连接不可用 / 测试桩未提供 connection）
+   * 都只 console.warn，绝不把采集主流程带崩。
+   */
+  private async writeCollectionAudit(
+    status: CollectionAuditStatus,
+    result: Pick<SyncResult, 'dataSource' | 'quotesSaved' | 'errors' | 'duration'>,
+  ): Promise<void> {
+    try {
+      let errorMessage =
+        result.errors.length > 0 ? result.errors.join('; ').slice(0, 2000) : null;
+      if (errorMessage === null && status === 'failed') {
+        errorMessage = `采集未写入任何记录（dataSource=${result.dataSource}，quotesSaved=${result.quotesSaved}）`;
+      }
+      await db.connection('collection_logs').insert({
+        source: 'tencent',
+        status,
+        records_count: result.quotesSaved,
+        error_message: errorMessage,
+        duration_ms: result.duration,
+      });
+    } catch (error) {
+      console.warn(
+        '[DataSync] 采集审计写入 collection_logs 失败（不阻塞主流程）:',
+        (error as Error).message,
+      );
+    }
   }
 
   /**

@@ -10,7 +10,8 @@
     "start": "node dist/server.cjs",
     "test": "vitest run",
     "test:watch": "vitest",
-    "lint": "eslint src/"
+    "lint": "eslint src/",
+    "data:collect": "tsx src/cli/collect.ts"
   },
   "dependencies": {
     "@types/compression": "^1.8.1",

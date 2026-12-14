@@ -18,7 +18,7 @@
     "lint": "npm run lint:frontend && npm run lint:backend",
     "lint:frontend": "cd frontend && npm run lint",
     "lint:backend": "cd backend && npm run lint",
-    "data:collect": "cd backend && npm run data:collect",
+    "data:collect": "cd backend && npm run data:collect --",
     "data:validate": "cd backend && npm run data:validate",
     "guard:honesty": "node scripts/guard/honesty-scan.mjs"
   },

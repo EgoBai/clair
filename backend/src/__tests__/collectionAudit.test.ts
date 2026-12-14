@@ -1,0 +1,198 @@
+/**
+ * 采集审计（collection_logs）回归测试 — D3 / D5。
+ *
+ * 锁定不变式：
+ * 1. 真实采集路径 `syncRealtimeQuotes()` 每次运行后必须向 `collection_logs`
+ *    写入一行审计（source / status / records_count / error_message / duration_ms）；
+ * 2. status 必须如实反映来源口径（真实成功 success / 降级 stale / 失败 failed /
+ *    部分 partial / 并发抢占 skipped），不得一律写 success；
+ * 3. 审计写入失败不得阻塞主采集流程；
+ * 4. 并发抢占（isRunning=true 提前 return）这条返回路径也要记账。
+ */
+
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+const insertMock = vi.fn();
+const connectionMock = vi.fn((table: string) => {
+  if (table === 'collection_logs') return { insert: insertMock };
+  return { insert: vi.fn(), where: vi.fn() };
+});
+
+vi.mock('../db/dbFactory', () => ({
+  db: {
+    get connection() {
+      return connectionMock;
+    },
+    getStockBySymbol: vi.fn(),
+    createStock: vi.fn(),
+    updateStock: vi.fn(),
+    createDailyQuote: vi.fn(),
+  },
+}));
+vi.mock('../db/InMemoryDatabase', () => ({ getInMemoryDb: () => ({ stocks: [] }) }));
+vi.mock('../websocket/server', () => ({
+  wsService: { pushQuoteUpdate: vi.fn() },
+}));
+vi.mock('../utils/tradingCalendar', () => ({ isTradingDay: () => true }));
+
+const axiosGetMock = vi.fn();
+vi.mock('axios', () => ({
+  default: {
+    get: (...args: unknown[]) => axiosGetMock(...args),
+  },
+}));
+
+import iconv from 'iconv-lite';
+import { db } from '../db/dbFactory';
+import { DataSyncService } from '../data-sync/DataSyncService';
+
+function buildTencentLine(): string {
+  const parts: string[] = new Array(50).fill('');
+  parts[0] = '1';
+  parts[1] = '浦发银行';
+  parts[2] = '600000';
+  parts[3] = '9.65';
+  parts[4] = '9.76';
+  parts[5] = '9.72';
+  parts[6] = '359243';
+  parts[30] = '20261021142418';
+  parts[32] = '-1.13';
+  parts[33] = '9.76';
+  parts[34] = '9.61';
+  parts[37] = '34720';
+  parts[38] = '0.11';
+  parts[39] = '6.27';
+  parts[43] = '1.54';
+  parts[44] = '3214.01';
+  parts[45] = '3214.01';
+  parts[46] = '0.63';
+  return `v_sh600000="${parts.join('~')}"`;
+}
+
+const gbkBody = (text: string) => iconv.encode(text, 'gbk');
+const okResponse = () => ({ data: gbkBody(buildTencentLine()), status: 200 });
+
+interface AuditRow {
+  source: string;
+  status: string;
+  records_count: number;
+  error_message: string | null;
+  duration_ms: number;
+}
+
+function lastAuditRow(): AuditRow {
+  expect(insertMock).toHaveBeenCalled();
+  const rows = insertMock.mock.calls.map((c) => c[0] as AuditRow);
+  return rows[rows.length - 1];
+}
+
+describe('采集审计：syncRealtimeQuotes 写 collection_logs', () => {
+  let service: DataSyncService;
+
+  beforeEach(() => {
+    axiosGetMock.mockReset();
+    insertMock.mockReset();
+    insertMock.mockResolvedValue(undefined);
+    connectionMock.mockClear();
+    vi.mocked(db.getStockBySymbol).mockReset();
+    vi.mocked(db.createStock).mockReset();
+    vi.mocked(db.updateStock).mockReset();
+    vi.mocked(db.createDailyQuote).mockReset();
+    vi.mocked(db.getStockBySymbol).mockResolvedValue({
+      id: 1,
+      symbol: '600000.SH',
+      name: '浦发银行',
+    } as never);
+    vi.mocked(db.createDailyQuote).mockResolvedValue({} as never);
+    service = new DataSyncService();
+  });
+
+  it('真实行情写入成功 → status=success，records_count=实际入库条数', async () => {
+    axiosGetMock.mockImplementation(async () => okResponse());
+
+    const result = await service.syncRealtimeQuotes(['600000.SH']);
+
+    expect(result.dataSource).toBe('real');
+    expect(result.quotesSaved).toBe(1);
+    expect(connectionMock).toHaveBeenCalledWith('collection_logs');
+    const row = lastAuditRow();
+    expect(row.source).toBe('tencent');
+    expect(row.status).toBe('success');
+    expect(row.records_count).toBe(1);
+    expect(row.error_message).toBeNull();
+    expect(typeof row.duration_ms).toBe('number');
+    expect(row.duration_ms).toBeGreaterThanOrEqual(0);
+  });
+
+  it('上游失败走缓存降级 → status 必须如实为 stale（不得写 success）', async () => {
+    axiosGetMock.mockImplementation(async () => okResponse());
+    await (
+      service as unknown as { fetchTencentQuotesWithMeta(s: string[]): Promise<unknown> }
+    ).fetchTencentQuotesWithMeta(['600000.SH']);
+
+    axiosGetMock.mockRejectedValue(new Error('Request failed with status code 400'));
+    for (let i = 0; i < 3; i++) {
+      await (
+        service as unknown as { fetchTencentQuotesWithMeta(s: string[]): Promise<unknown> }
+      )
+        .fetchTencentQuotesWithMeta(['600000.SH'])
+        .catch(() => undefined);
+    }
+    insertMock.mockClear();
+
+    const result = await service.syncRealtimeQuotes(['600000.SH']);
+
+    expect(result.dataSource).toBe('stale');
+    expect(result.quotesSaved).toBe(0);
+    const row = lastAuditRow();
+    expect(row.source).toBe('tencent');
+    expect(row.status).toBe('stale');
+    expect(row.status).not.toBe('success');
+    expect(row.records_count).toBe(0);
+    expect(typeof row.error_message).toBe('string');
+    expect((row.error_message as string).length).toBeGreaterThan(0);
+  });
+
+  it('上游抛错且无缓存 → status=failed，records_count=0，error_message 记录原因', async () => {
+    axiosGetMock.mockRejectedValue(new Error('socket hang up'));
+
+    const result = await service.syncRealtimeQuotes(['600000.SH']);
+
+    expect(result.success).toBe(false);
+    expect(result.dataSource).toBe('unavailable');
+    const row = lastAuditRow();
+    expect(row.source).toBe('tencent');
+    expect(row.status).toBe('failed');
+    expect(row.records_count).toBe(0);
+    expect(row.error_message).toContain('socket hang up');
+  });
+
+  it('并发抢占（isRunning=true 提前 return）也要记账且 status=skipped', async () => {
+    (service as unknown as { isRunning: boolean }).isRunning = true;
+    try {
+      const result = await service.syncRealtimeQuotes(['600000.SH']);
+      expect(result.success).toBe(false);
+      const row = lastAuditRow();
+      expect(row.source).toBe('tencent');
+      expect(row.status).toBe('skipped');
+      expect(row.records_count).toBe(0);
+      expect(typeof row.error_message).toBe('string');
+    } finally {
+      (service as unknown as { isRunning: boolean }).isRunning = false;
+    }
+  });
+
+  it('审计写入失败不得阻塞主采集流程', async () => {
+    axiosGetMock.mockImplementation(async () => okResponse());
+    insertMock.mockRejectedValue(new Error('collection_logs insert boom'));
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    const result = await service.syncRealtimeQuotes(['600000.SH']);
+
+    expect(result.success).toBe(true);
+    expect(result.quotesSaved).toBe(1);
+    expect(insertMock).toHaveBeenCalledTimes(1);
+    expect(warnSpy).toHaveBeenCalled();
+    warnSpy.mockRestore();
+  });
+});
