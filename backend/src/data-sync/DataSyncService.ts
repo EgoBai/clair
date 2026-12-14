@@ -185,6 +185,26 @@ function sessionDateToLocalNoon(dateStr: string): Date {
 }
 
 /**
+ * 成交量单位归一（P1-E）：写侧**统一存「手」**。
+ *
+ * ## 背景（成交量单位分裂）
+ * 腾讯接口（实时 `parts[6]` 与 K 线 `idx5` 同源）对科创板（688/689）返回的成交量单位是
+ * 「股」，其余板块（60/00/30/8/4）返回的是「手」。实测库内
+ * 68 前缀 `median(turnover / (volume × close)) ≈ 1`，主板/创业板 ≈ 100。
+ * 而所有读侧（选股器阈值、前端 `formatVolumeLots`、worker volumeScore）都按「手」消费，
+ * 于是 688 的量能被放大 100 倍：选股 TOP20 全是 688、行业量能打分偏移。
+ *
+ * ## 修法
+ * **写侧归一**：68 前缀 ÷100 四舍五入为「手」入库；其余板块原样不动。读侧一行不改。
+ * 存量由 `scripts/data/normalize-volume-sci688.cjs` 一次性回填。
+ * 注意：`daily_quotes_hist.volume_shares` 本身就是「股」且单位统一，**不**经过本函数。
+ */
+function normalizeVolumeToLots(volume: number, symbol: string): number {
+  const code = symbol.replace(/\.(SZ|SH|BJ)$/i, '').replace(/^(sh|sz|bj)/i, '');
+  return code.startsWith('68') ? Math.round(volume / 100) : volume;
+}
+
+/**
  * K 线端点候选（按优先级降级，P0-QFQ）。
  *
  * ## 为什么必须是 `newfqkline` 而不是老的 `fqkline`
@@ -1092,7 +1112,10 @@ export class DataSyncService {
           (prevClose > 0 ? (change / prevClose) * 100 : 0);
 
         const openPrice = v(5);
-        const volume = v(6);
+        // ── P1-E 成交量单位归一：68 前缀（科创板）上游是「股」，÷100 存「手」；其余本就是「手」──
+        // rawVolume 保留上游原值，仅供下方 P0-STALEPX 零成交判据使用（不改变守卫语义）。
+        const rawVolume = v(6);
+        const volume = normalizeVolumeToLots(rawVolume, rawSymbol);
 
         // ── P0-STALEPX 守卫：当日零成交的标的没有行情，不写这一行 ──
         // 退市 / 长期停牌标的，腾讯实时接口仍会返回一行数据：开盘价与成交量都是 0，
@@ -1104,7 +1127,7 @@ export class DataSyncService {
         // 判据用 open 与 volume **两个**字段：任一为 0 都说明当天没有真实成交，
         // 这时开盘价与成交量根本无从取值。缺行= 数据缺失，是诚实的；
         // 写陈旧价 + 0 开盘价则会让「最新价」变成假数据。
-        if (openPrice === 0 || volume === 0) {
+        if (openPrice === 0 || rawVolume === 0) {
           continue;
         }
 
@@ -1158,7 +1181,7 @@ export class DataSyncService {
    *
    * ## 字段下标（实测 newfqkline，勿凭记忆改动）
    * ```
-   * 0=日期  1=开  2=收  3=高  4=低  5=成交量(手)
+   * 0=日期  1=开  2=收  3=高  4=低  5=成交量(科创板 68 前缀=股，其余=手；经 normalizeVolumeToLots 统一为手)
    * 6=除权信息**对象**（除权日才有内容，其余为 {}）← 不是数字，别喂parseFloat
    * 7=换手率%   8=成交额(万元)
    * ```
@@ -1219,7 +1242,8 @@ export class DataSyncService {
           closePrice: k(2),
           highPrice: k(3),
           lowPrice: k(4),
-          volume: k(5),
+          // P1-E：K 线上游量纲与实时路径相同（68 前缀=股，其余=手），按同一规则归一为「手」落库。
+          volume: normalizeVolumeToLots(k(5), symbol),
           turnover: Math.round(turnoverWan) * WAN_TO_YUAN,
           turnoverRate: k(7),
           exDividend: parseExDividend(item[6]),

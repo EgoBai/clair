@@ -26,6 +26,13 @@
  * ## 必守：不复权
  * 库存不复权价，上游必须用 `day` 而非 `qfqday`。
  *
+ * ## P1-E（成交量单位）：比较与回写统一为「手」
+ * 上游 `idx5` 科创板（68 前缀）是「股」、其余是「手」；库内自 P1-E 起全板块统一为「手」
+ * （写侧 ÷100，存量由 normalize-volume-sci688.cjs 回填）。故本脚本 `dbV < upV` 判据、
+ * 计划里的 `new.volume`、`--from-plan` 断言 3a 全部按「手」口径，
+ * `volumeToLots()` 先归一再比/再写。⚠️ 旧计划文件（P1-E 之前生成）里 68 标的的
+ * `new.volume` 是「股」口径，会被断言 3a/4 明确拒绝（而非静默写错），需重新生成计划。
+ *
  * 用法：
  *   # 干跑（只SELECT +打印计划，不写库）
  *   cd backend && ./node_modules/.bin/tsx ../scripts/data/fix-intraday-rewrite.ts --dry-run
@@ -127,6 +134,20 @@ const toTx = (s: string): string | null => {
   if (c.startsWith('0') || c.startsWith('3')) return `sz${c}`;
   if (c.startsWith('4') || c.startsWith('8')) return `bj${c}`;
   return null;
+};
+
+/**
+ * 成交量单位归一（P1-E）：与 `DataSyncService.normalizeVolumeToLots` **同一规则**。
+ *
+ * 腾讯 K 线 `idx5`：科创板（68 前缀）是「股」，其余板块是「手」；而库内落库口径
+ * 自 P1-E 起统一为「手」（写侧 ÷100，存量由 normalize-volume-sci688.cjs 回填）。
+ * 因此与上游比较（`dbV < upV`）前、以及回写 `volume` 前，都必须先把上游值归一到「手」，
+ * 否则 688 的库内值（手）永远小于上游（股）→ 判据恒命中 → 会把 688 回写成「股」，
+ * 重新制造单位分裂。
+ */
+const volumeToLots = (v: number, symbol: string): number => {
+  const code = symbol.replace(/\.(SZ|SH|BJ)$/i, '').replace(/^(sh|sz|bj)/i, '');
+  return code.startsWith('68') ? Math.round(v / 100) : v;
 };
 
 async function fetchUnadjusted(tx: string, days: number): Promise<any[] | null> {
@@ -268,13 +289,16 @@ async function applyFromPlan(file: string) {
     const wantT = turnoverYuan(Number(e.new.turnover_upstream_wan ?? e.new.turnover / 10000));
     const wantTR = Number(e.new.turnover_rate_upstream_pct ?? e.new.turnover_rate);
     // 3a 上游 OHLCV 必须仍等于计划目标值
+    // P1-E：计划里的 new.volume 是**落库口径（手）**，上游 68 前缀是「股」→ 先归一再比。
+    const upVolRaw = Number(up[5]);
+    const upVolLots = volumeToLots(upVolRaw, e.symbol);
     const sameUp =
       Number(up[1]) === Number(e.new.open_price) &&
       Number(up[2]) === Number(e.new.close_price) &&
       Number(up[3]) === Number(e.new.high_price) &&
       Number(up[4]) === Number(e.new.low_price) &&
-      Number(up[5]) === Number(e.new.volume);
-    if (!sameUp) upMismatch.push(`${e.symbol} 上 ${up[1]}/${up[2]}/${up[3]}/${up[4]}/${up[5]} 计 ${e.new.open_price}/${e.new.close_price}/${e.new.high_price}/${e.new.low_price}/${e.new.volume}`);
+      upVolLots === Number(e.new.volume);
+    if (!sameUp) upMismatch.push(`${e.symbol} 上 ${up[1]}/${up[2]}/${up[3]}/${up[4]}/${upVolLots}(上游原值 ${upVolRaw}) 计 ${e.new.open_price}/${e.new.close_price}/${e.new.high_price}/${e.new.low_price}/${e.new.volume}`);
     // 3b 复拉到的 idx7/idx8 与计划一致（上游未回溯修订）
     const trUp = Number(up[7]);
     const tUp = turnoverYuan(Number(up[8]));
@@ -438,11 +462,14 @@ async function main() {
         if (!up) continue;
         const r = bySym.get(sym)![0];
         const [, stockId, , , , , , , , , , created] = r;
+        // P1-E：dbV 是库内口径（全板块统一为「手」）；upV 必须先把上游量纲归一到「手」
+        // （68 前缀上游 idx5 是「股」）再比较，否则 688 恒满足 dbV(手) < upV(股)。
         const dbV = Number(r[7]);
-        const upV = Number(up[5]);
+        const upVRaw = Number(up[5]);
+        const upV = volumeToLots(upVRaw, sym);
         // **唯一判据**：库内 volume 小于上游终值 ⟹ 该行是未走完的盘中快照
         const volShort = upV > 0 && dbV < upV;
-        scanned.push({ symbol: sym, dbV, upV, volShort, created });
+        scanned.push({ symbol: sym, dbV, upV, upVRaw, volShort, created });
         if (!volShort) continue; // volume 一致 ⟹ 终盘值，不动
         plan.push({
           stock_id: stockId, symbol: sym, trade_date: DATE, created_at: created,
@@ -450,6 +477,7 @@ async function main() {
           new: {
             open_price: Number(up[1]), close_price: Number(up[2]),
             high_price: Number(up[3]), low_price: Number(up[4]),
+            // P1-E：upV 已归一为「手」（68 前缀上游是股，÷100），落库与库内口径一致
             volume: upV,
             /**
              * turnover 口径：`round(idx8) × 10000`，与 DataSyncService.ts:909 逐位一致

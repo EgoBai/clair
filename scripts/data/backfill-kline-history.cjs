@@ -37,6 +37,13 @@
  *   2026-06-15  同花顺 5,303,656,100 → 5,303,660,000 = 库内 5,303,660,000 ✓
  * → 存量数据就是同花顺同源、round 到万元写入的。
  *
+ * ## 成交量单位（P1-E，2026-12-14）：落库统一为「手」，一律 ÷100
+ * 同花顺上游 `volume` 是「股」；旧代码按「688 库内是股→÷1 / 其余库内是手→÷100」自适应，
+ * 会把 688 回写成「股」，与 P1-E 写侧归一（68 前缀 ÷100 存「手」）冲突并重新制造单位分裂。
+ * 现改为 `volRatio ≡ 100`（不再自适应）。若实测 上游/库内 ≈ 1（库内存量仍是「股」，说明 68
+ * 尚未回填归一），本脚本对该股**拒绝写入**并报 `FAIL_UNIT_LEGACY`，需先跑
+ * `scripts/data/normalize-volume-sci688.cjs --apply`。
+ *
  * ## 回填口径：为什么要 +C 对齐（`--caliber=align`，默认）
  * 存量首行 d0 的口径基准是 B（写入时刻）。对任意 d < d0：
  *     qfq_B(d)   = bfq(d) - Σ ex∈(d, B]
@@ -291,9 +298,15 @@ async function processOne(st) {
     };
   }
 
-  // ---- 口径对齐系数 C 与 volume 单位比 ----
+  // ---- 口径对齐系数 C 与 volume 单位比（P1-E：统一 ÷100）----
   let C = 0;
-  let volRatio = 100; // 同花顺是股，库内主板是手 → 100；科创板库内是股 → 1
+  // P1-E（2026-12-14 写侧归一）：同花顺上游成交量一律是「股」；库内自 P1-E 起
+  // **全板块统一为「手」**（DataSync 写侧对 68 前缀 ÷100；存量由
+  // scripts/data/normalize-volume-sci688.cjs 回填）。因此这里恒为 100，
+  // 不再按「688 库内是股 → 1」自适应 —— 旧逻辑会把 688 回写成「股」，重新制造单位分裂。
+  const volRatio = 100;
+  let volRatioObserved = null; // 仅用于报告/守卫：实测 上游(股)/库内 比值，正常应 ≈100
+  let legacyUnit = false;
   let tovDelta = null;
   let alignBasis = null;
   const head = st.firstDate ? loadExistingHead(st.id, 5) : [];
@@ -312,14 +325,27 @@ async function processOne(st) {
     }
     if (vRatios.length) {
       const mr = median(vRatios);
-      // 只接受明确的 100（手）或 1（股），否则原样报告异常
-      if (Math.abs(mr - 100) < 1) volRatio = 100;
-      else if (Math.abs(mr - 1) < 0.05) volRatio = 1;
-      else volRatio = mr;
+      volRatioObserved = round4(mr);
+      // 比值≈1 ⟹ 库内存量仍是「股」（如 68 前缀尚未回填归一）。此时按 ÷100 写入会与存量行
+      // 单位不一致（同股前后差 100 倍）→ 拒绝写入并上报，而不是悄悄混单位。
+      if (Math.abs(mr - 1) < 0.05) legacyUnit = true;
     }
     if (tDiffs.length) tovDelta = median(tDiffs);
   }
   if (CALIBER === 'standard') C = 0;
+
+  if (legacyUnit) {
+    return {
+      ...st,
+      status: 'FAIL_UNIT_LEGACY',
+      error:
+        `库内存量 volume 仍是「股」口径（实测 上游/库内 ≈ ${volRatioObserved}），` +
+        '请先执行 node scripts/data/normalize-volume-sci688.cjs --apply 把 68 前缀归一为「手」后再回填',
+      volRatio,
+      volRatioObserved,
+      newRows: 0,
+    };
+  }
 
   // ---- 待写入行：早于存量首行、且不晚于 START ----
   const existingDates = new Set(
@@ -402,6 +428,7 @@ async function processOne(st) {
     upstreamMax: allDates[allDates.length - 1],
     C: round4(C),
     volRatio,
+    volRatioObserved,
     turnoverDeltaVsUpstream: tovDelta,
     alignBasis,
     newRows: insertRows.length,
@@ -438,7 +465,7 @@ const round4 = (v) => Math.round(v * 10000) / 10000;
     }
     results.push(r);
     done[st.symbol] = { status: r.status, newRows: r.newRows };
-    if (['FAIL_FETCH', 'FAIL_EMPTY', 'ERROR'].includes(r.status)) failures.push(`${st.symbol}(${r.status})`);
+    if (['FAIL_FETCH', 'FAIL_EMPTY', 'ERROR', 'FAIL_UNIT_LEGACY'].includes(r.status)) failures.push(`${st.symbol}(${r.status})`);
     if (r.status === 'NO_DATA_UPSTREAM') upstreamMissing.push(st.symbol);
     if ((i + 1) % LOG_EVERY === 0 || i === targets.length - 1) {
       const el = ((Date.now() - t0) / 1000).toFixed(1);
@@ -449,22 +476,22 @@ const round4 = (v) => Math.round(v * 10000) / 10000;
 
   // ---- 报告 ----
   console.log('\n== 逐股结果 ==');
-  console.log('symbol      | 存量首日   | 条数 | 上游起~止            | 上游行 | C(口径漂移) | vol比 | 新增 | 新首日');
+  console.log('symbol      | 存量首日   | 条数 | 上游起~止            | 上游行 | C(口径漂移) | vol比(上游/库) | 新增 | 新首日');
   for (const r of results) {
     console.log(
       `${(r.symbol + ' ' + r.name).padEnd(24).slice(0, 24)} | ${String(r.firstDate || '-').padEnd(10)} | ${String(r.count).padStart(4)} | ` +
         `${String(r.upstreamMin || '-')}~${String(r.upstreamMax || '-')} | ${String(r.upstreamRows || 0).padStart(5)} | ` +
-        `${String(r.C).padStart(10)} | ${String(r.volRatio).padStart(5)} | ${String(r.newRows).padStart(5)} | ${r.newMinDate || '-'} ${r.status}`
+        `${String(r.C).padStart(10)} | ${String(r.volRatioObserved ?? r.volRatio ?? '-').padStart(5)} | ${String(r.newRows).padStart(5)} | ${r.newMinDate || '-'} ${r.status}`
     );
   }
 
   const totalNew = results.reduce((a, b) => a + (b.newRows || 0), 0);
   const elapsed = ((Date.now() - t0) / 1000).toFixed(1);
   const drift = results.filter((r) => Math.abs(r.C || 0) > 0.01);
-  const oddVol = results.filter((r) => r.upstreamRows && r.volRatio !== 100 && r.volRatio !== 1);
+  const oddVol = results.filter((r) => r.upstreamRows && typeof r.volRatioObserved === 'number' && Math.abs(r.volRatioObserved - 100) >= 1);
   console.log(`\n合计: 目标 ${results.length} 只，新增 ${totalNew} 行，耗时 ${elapsed}s`);
   console.log(`口径漂移(C≠0)股票: ${drift.length} 只 → ${drift.map((d) => `${d.symbol}:${d.C}`).join(', ')}`);
-  console.log(`volume 单位异常(非100/非1): ${oddVol.length} 只 → ${oddVol.map((d) => `${d.symbol}:${d.volRatio}`).join(', ')}`);
+  console.log(`volume 单位异常(上游股/库内 ≠100): ${oddVol.length} 只 → ${oddVol.map((d) => `${d.symbol}:${d.volRatioObserved}`).join(', ') || '(无)'}`);
   console.log(`上游无数据(非故障): ${upstreamMissing.length} 只 → ${upstreamMissing.join(', ') || '(无)'}`);
   console.log(`失败(网络/解析): ${failures.length} 只 → ${failures.join(', ') || '(无)'}`);
 
