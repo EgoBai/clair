@@ -12,8 +12,17 @@ import type { NotificationPayload, NotificationPriority, NotificationChannel, No
 import type { DailyQuote } from '../models/Stock';
 import { wsPushEngine } from '../services/notification/wsPushEngine';
 import { notificationRouter } from '../services/notification/priorityRouter';
+import { optionalAuthMiddleware } from '../middleware/auth';
+import { getServerNumericUserId } from '../utils/serverIdentity';
 
 const router = Router();
+
+// 鉴权口径（D80 补充裁决，本地单用户隔离阶段）：
+// 用 optionalAuthMiddleware（有 JWT 则解析 req.userId，无 token 放行，不强制 401），
+// 路由内一律用 getServerNumericUserId(req) 取服务端身份，
+// 绝不读取 req.body.userId / req.query.userId 作为身份（防 IDOR 越权取数）。
+// 用户体系上线后应切回 authMiddleware。
+router.use('/alerts', optionalAuthMiddleware);
 
 // ==================== 类型定义 ====================
 
@@ -156,7 +165,8 @@ router.post('/alerts', validateBody(schemas.alertCreate), async (req: Request, r
       return sendUnavailable(res, 400, 'threshold 必须是数字');
     }
 
-    const userId = parseInt(req.body.userId as string) || 1;
+    // 身份只认服务端（JWT sub 或默认本地匿名池），忽略客户端 req.body.userId
+    const userId = getServerNumericUserId(req);
 
     // 验证股票是否存在
     const stock = await db.getStockBySymbol(symbol);
@@ -200,7 +210,8 @@ router.post('/alerts', validateBody(schemas.alertCreate), async (req: Request, r
  */
 router.get('/alerts', validateQuery(schemas.alertQuery), async (req: Request, res: Response) => {
   try {
-    const userId = parseInt(req.query.userId as string) || 1;
+    // 身份只认服务端，忽略客户端 req.query.userId（?userId=2 不得读取他人预警）
+    const userId = getServerNumericUserId(req);
     const isActive = req.query.isActive !== undefined ? req.query.isActive === 'true' : undefined;
     const symbol = req.query.symbol as string | undefined;
     const page = parseInt(req.query.page as string) || 1;
@@ -238,6 +249,72 @@ router.get('/alerts', validateQuery(schemas.alertQuery), async (req: Request, re
     console.error('查询预警列表失败:', error);
     sendUnavailable(res, 500, '查询预警列表失败');
   }
+});
+
+/**
+ * 获取预警触发历史
+ * GET /api/alerts/history
+ *
+ * 注意：静态路径必须注册在 `/alerts/:id` 之前，否则会被 `:id` 抢占
+ * （旧实现里 `history`/`stats` 均被 `/alerts/:id` 的 validateParams 拦截返回 400）。
+ */
+router.get('/alerts/history', validateQuery(schemas.alertHistory), async (req: Request, res: Response) => {
+  const page = parseInt(req.query.page as string) || 1;
+  const pageSize = Math.min(parseInt(req.query.pageSize as string) || 20, 100);
+  const symbol = req.query.symbol as string | undefined;
+
+  let history = [...alertHistory];
+  if (symbol) {
+    history = history.filter((h) => h.symbol === symbol);
+  }
+
+  // 按触发时间倒序
+  history.sort((a, b) => new Date(b.triggeredAt).getTime() - new Date(a.triggeredAt).getTime());
+
+  const totalCount = history.length;
+  const start = (page - 1) * pageSize;
+  const pagedHistory = history.slice(start, start + pageSize);
+
+  sendHonest(res, 'real', {
+    history: pagedHistory,
+    pagination: {
+      page,
+      pageSize,
+      totalCount,
+      totalPages: Math.ceil(totalCount / pageSize),
+    },
+    storageNote: STORAGE_NOTE,
+  });
+});
+
+/**
+ * 获取预警统计
+ * GET /api/alerts/stats
+ *
+ * 注意：静态路径必须注册在 `/alerts/:id` 之前（见上方 history 注释）。
+ */
+router.get('/alerts/stats', async (req: Request, res: Response) => {
+  // 身份只认服务端，忽略客户端 req.query.userId
+  const userId = getServerNumericUserId(req);
+  const userAlerts = Array.from(alertRules.values())
+    .filter((a) => a.userId === userId);
+
+  const stats = {
+    total: userAlerts.length,
+    active: userAlerts.filter((a) => a.isActive).length,
+    triggered: userAlerts.filter((a) => a.isTriggered).length,
+    byType: {
+      price_above: userAlerts.filter((a) => a.alertType === 'price_above').length,
+      price_below: userAlerts.filter((a) => a.alertType === 'price_below').length,
+      change_above: userAlerts.filter((a) => a.alertType === 'change_above').length,
+      change_below: userAlerts.filter((a) => a.alertType === 'change_below').length,
+      volume_surge: userAlerts.filter((a) => a.alertType === 'volume_surge').length,
+    },
+    historyCount: alertHistory.length,
+  };
+
+  // 全 0 是**真实计数结论**（该用户确实没建规则/没触发过），不是拿不到数据 → real
+  sendHonest(res, 'real', { ...stats, storageNote: STORAGE_NOTE });
 });
 
 /**
@@ -351,39 +428,6 @@ router.post('/alerts/batch-delete', validateBody(schemas.alertBatchDelete), asyn
 });
 
 /**
- * 获取预警触发历史
- * GET /api/alerts/history
- */
-router.get('/alerts/history', validateQuery(schemas.alertHistory), async (req: Request, res: Response) => {
-  const page = parseInt(req.query.page as string) || 1;
-  const pageSize = Math.min(parseInt(req.query.pageSize as string) || 20, 100);
-  const symbol = req.query.symbol as string | undefined;
-
-  let history = [...alertHistory];
-  if (symbol) {
-    history = history.filter((h) => h.symbol === symbol);
-  }
-
-  // 按触发时间倒序
-  history.sort((a, b) => new Date(b.triggeredAt).getTime() - new Date(a.triggeredAt).getTime());
-
-  const totalCount = history.length;
-  const start = (page - 1) * pageSize;
-  const pagedHistory = history.slice(start, start + pageSize);
-
-  sendHonest(res, 'real', {
-    history: pagedHistory,
-    pagination: {
-      page,
-      pageSize,
-      totalCount,
-      totalPages: Math.ceil(totalCount / pageSize),
-    },
-    storageNote: STORAGE_NOTE,
-  });
-});
-
-/**
  * 手动检查预警（测试用）
  * POST /api/alerts/check
  *
@@ -426,33 +470,6 @@ router.post('/alerts/check', async (req: Request, res: Response) => {
     console.error('预警检查失败:', error);
     sendUnavailable(res, 500, '预警检查失败');
   }
-});
-
-/**
- * 获取预警统计
- * GET /api/alerts/stats
- */
-router.get('/alerts/stats', async (req: Request, res: Response) => {
-  const userId = parseInt(req.query.userId as string) || 1;
-  const userAlerts = Array.from(alertRules.values())
-    .filter((a) => a.userId === userId);
-
-  const stats = {
-    total: userAlerts.length,
-    active: userAlerts.filter((a) => a.isActive).length,
-    triggered: userAlerts.filter((a) => a.isTriggered).length,
-    byType: {
-      price_above: userAlerts.filter((a) => a.alertType === 'price_above').length,
-      price_below: userAlerts.filter((a) => a.alertType === 'price_below').length,
-      change_above: userAlerts.filter((a) => a.alertType === 'change_above').length,
-      change_below: userAlerts.filter((a) => a.alertType === 'change_below').length,
-      volume_surge: userAlerts.filter((a) => a.alertType === 'volume_surge').length,
-    },
-    historyCount: alertHistory.length,
-  };
-
-  // 全 0 是**真实计数结论**（该用户确实没建规则/没触发过），不是拿不到数据 → real
-  sendHonest(res, 'real', { ...stats, storageNote: STORAGE_NOTE });
 });
 
 // ==================== 工具函数 ====================

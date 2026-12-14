@@ -8,7 +8,16 @@ import { NotificationType, NotificationChannel, NotificationPriority } from '../
 import { templateManager } from '../services/notification/templates';
 
 import { sendHonestEnvelope } from '../utils/apiResponse';
+import { optionalAuthMiddleware } from '../middleware/auth';
+import { getServerUserId } from '../utils/serverIdentity';
 const router = Router();
+
+// 鉴权口径（D80 补充裁决，本地单用户隔离阶段）：
+// optionalAuthMiddleware 有 JWT 则解析 req.userId，无 token 放行（不强制 401）；
+// 所有读写一律用 getServerUserId(req) 取服务端身份，忽略 req.params.userId /
+// req.body.userId（路由路径 /user/:userId/... 仅为兼容前端调用而保留）。
+// 用户体系上线后应切回 authMiddleware。
+router.use(optionalAuthMiddleware);
 
 /**
  * 诚实数据契约发送器（本文件统一出口）：顶层 dataSource 与 data 内同源。
@@ -54,7 +63,8 @@ const STORAGE_NOTE = '通知记录存于服务进程内存（未落库），服�
 // 获取用户通知列表
 router.get('/user/:userId', (req: Request, res: Response) => {
   try {
-    const { userId } = req.params;
+    // 忽略路径参数 userId，只读服务端身份的通知（防越权读取他人通知）
+    const userId = getServerUserId(req);
     const { limit, offset, unreadOnly, type, priority, sortBy } = req.query;
 
     const notifications = notificationService.getUserNotifications(userId, {
@@ -79,7 +89,8 @@ router.get('/user/:userId', (req: Request, res: Response) => {
 router.get('/:notificationId', (req: Request, res: Response) => {
   try {
     const notification = notificationService.getNotification(req.params.notificationId);
-    if (!notification) {
+    // 归属校验：他人的通知按不存在处理（404，不泄露存在性）
+    if (!notification || notification.userId !== getServerUserId(req)) {
       return sendUnavailable(res, 404, '通知不存在');
     }
     sendHonest(res, 'real', notification);
@@ -91,11 +102,14 @@ router.get('/:notificationId', (req: Request, res: Response) => {
 // 创建通知
 router.post('/', (req: Request, res: Response) => {
   try {
-    const { userId, type, title, body, priority, channels, data, expiresInSeconds, icon, actionUrl } = req.body;
+    const { type, title, body, priority, channels, data, expiresInSeconds, icon, actionUrl } = req.body;
 
-    if (!userId || !type || !title || !body) {
-      return sendUnavailable(res, 400, '缺少必填字段: userId, type, title, body');
+    if (!type || !title || !body) {
+      return sendUnavailable(res, 400, '缺少必填字段: type, title, body');
     }
+
+    // 归属只认服务端身份，忽略请求体中的 userId（防向任意用户注入通知）
+    const userId = getServerUserId(req);
 
     const notification = notificationService.createNotification(userId, type, title, body, {
       priority,
@@ -119,6 +133,11 @@ router.post('/', (req: Request, res: Response) => {
 // 标记单条已读
 router.patch('/:notificationId/read', (req: Request, res: Response) => {
   try {
+    const notification = notificationService.getNotification(req.params.notificationId);
+    // 归属校验：不得把他人通知标记为已读
+    if (!notification || notification.userId !== getServerUserId(req)) {
+      return sendUnavailable(res, 404, '通知不存在');
+    }
     const success = notificationService.markAsRead(req.params.notificationId);
     if (!success) {
       return sendUnavailable(res, 404, '通知不存在');
@@ -136,7 +155,8 @@ router.patch('/:notificationId/read', (req: Request, res: Response) => {
 // 批量标记已读
 router.patch('/user/:userId/read-all', (req: Request, res: Response) => {
   try {
-    const count = notificationService.markAllAsRead(req.params.userId);
+    // 忽略路径参数 userId，只操作服务端身份的通知
+    const count = notificationService.markAllAsRead(getServerUserId(req));
     sendHonest(res, 'real', { message: `已标记 ${count} 条通知为已读` }, 200, {
       message: `已标记 ${count} 条通知为已读`,
     });
@@ -148,6 +168,11 @@ router.patch('/user/:userId/read-all', (req: Request, res: Response) => {
 // 删除通知
 router.delete('/:notificationId', (req: Request, res: Response) => {
   try {
+    const notification = notificationService.getNotification(req.params.notificationId);
+    // 归属校验：不得删除他人通知
+    if (!notification || notification.userId !== getServerUserId(req)) {
+      return sendUnavailable(res, 404, '通知不存在');
+    }
     const success = notificationService.deleteNotification(req.params.notificationId);
     if (!success) {
       return sendUnavailable(res, 404, '通知不存在');
@@ -161,7 +186,8 @@ router.delete('/:notificationId', (req: Request, res: Response) => {
 // 清空用户通知
 router.delete('/user/:userId/clear', (req: Request, res: Response) => {
   try {
-    const count = notificationService.clearUserNotifications(req.params.userId);
+    // 忽略路径参数 userId，只清空服务端身份的通知
+    const count = notificationService.clearUserNotifications(getServerUserId(req));
     sendHonest(res, 'real', { message: `已清空 ${count} 条通知` }, 200, {
       message: `已清空 ${count} 条通知`,
     });
@@ -173,7 +199,8 @@ router.delete('/user/:userId/clear', (req: Request, res: Response) => {
 // 获取通知统计
 router.get('/user/:userId/stats', (req: Request, res: Response) => {
   try {
-    const stats = notificationService.getStats(req.params.userId);
+    // 忽略路径参数 userId，只统计服务端身份的通知
+    const stats = notificationService.getStats(getServerUserId(req));
     sendHonest(res, 'real', stats as unknown as Record<string, unknown>);
   } catch (error) {
     sendUnavailable(res, 500, '获取统计失败', (error as Error).message);
@@ -183,7 +210,8 @@ router.get('/user/:userId/stats', (req: Request, res: Response) => {
 // 获取未读数量
 router.get('/user/:userId/unread-count', (req: Request, res: Response) => {
   try {
-    const count = notificationService.getUnreadCount(req.params.userId);
+    // 忽略路径参数 userId，只读服务端身份的未读数
+    const count = notificationService.getUnreadCount(getServerUserId(req));
     sendHonest(res, 'real', { count });
   } catch (error) {
     sendUnavailable(res, 500, '获取未读数失败', (error as Error).message);
@@ -193,7 +221,8 @@ router.get('/user/:userId/unread-count', (req: Request, res: Response) => {
 // 获取用户偏好
 router.get('/user/:userId/preferences', (req: Request, res: Response) => {
   try {
-    const prefs = notificationService.getUserPreferences(req.params.userId);
+    // 忽略路径参数 userId，只读服务端身份的偏好
+    const prefs = notificationService.getUserPreferences(getServerUserId(req));
     sendHonest(res, 'real', prefs as unknown as Record<string, unknown>);
   } catch (error) {
     sendUnavailable(res, 500, '获取偏好设置失败', (error as Error).message);
@@ -203,12 +232,14 @@ router.get('/user/:userId/preferences', (req: Request, res: Response) => {
 // 更新用户偏好
 router.put('/user/:userId/preferences', (req: Request, res: Response) => {
   try {
+    // 忽略路径参数与请求体中的 userId，只更新服务端身份的偏好
+    const userId = getServerUserId(req);
     notificationService.setUserPreferences({
       ...req.body,
-      userId: req.params.userId,
+      userId,
       updatedAt: Date.now(),
     });
-    const prefs = notificationService.getUserPreferences(req.params.userId);
+    const prefs = notificationService.getUserPreferences(userId);
     sendHonest(res, 'real', prefs as unknown as Record<string, unknown>);
   } catch (error) {
     sendUnavailable(res, 500, '更新偏好设置失败', (error as Error).message);
@@ -229,6 +260,9 @@ router.get('/templates/list', (_req: Request, res: Response) => {
 });
 
 // 批量创建通知
+// 注意：本端点语义是「向多个 userId 广播」，userIds 由请求体显式给出，
+// 既有契约测试 notificationAPI.test.ts 断言返回长度等于 userIds.length。
+// 本阶段不改其契约；用户体系上线后（S4）应改用 authMiddleware + 管理员角色校验。
 router.post('/batch', (req: Request, res: Response) => {
   try {
     const { userIds, type, title, body, channels, priority, data } = req.body;
