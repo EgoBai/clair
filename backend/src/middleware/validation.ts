@@ -253,6 +253,7 @@ const screenerConditionSchema = Joi.object({
     'price', 'change_percent', 'volume', 'turnover', 'turnover_rate',
     'amplitude', 'pe_ratio', 'pb_ratio', 'ps_ratio', 'market_cap', 'circulating_market_cap',
     'dividend_yield', 'roe', 'roa', 'eps',
+    'debt_to_equity', 'revenue_growth', 'profit_growth', 'float_shares', 'total_shares',
     'high_price', 'low_price', 'open_price',
     'rsi', 'macd', 'macd_signal', 'macd_histogram',
     'kdj_k', 'kdj_d', 'kdj_j',

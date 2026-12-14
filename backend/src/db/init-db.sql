@@ -187,6 +187,38 @@ CREATE TABLE IF NOT EXISTS market_snapshots (
 );
 
 -- ============================================
+-- 11. 基本面指标表（选股器 roe/roa/ps_ratio/eps 等 11 个字段的数据源）
+-- ============================================
+-- 与 backend/src/db/migrations/005_stock_fundamentals.sql 同定义；
+-- 每只股票一行，由 scripts/data/backfill-fundamentals.cjs 幂等回填。
+-- 单位：roe/roa/负债率/增长率/股息率为 %；ps_ratio 为倍；eps 为元；
+--       circulating_market_cap 为元；float_shares/total_shares 为股。
+-- 取不到一律 NULL，不用 0 顶替。
+CREATE TABLE IF NOT EXISTS stock_fundamentals (
+    stock_id                INTEGER PRIMARY KEY REFERENCES stocks(id) ON DELETE CASCADE,
+    roe                     DECIMAL(14,4),
+    roa                     DECIMAL(14,4),
+    ps_ratio                DECIMAL(16,4),
+    eps                     DECIMAL(16,4),
+    dividend_yield          DECIMAL(14,4),
+    circulating_market_cap  DECIMAL(24,2),
+    debt_to_equity          DECIMAL(14,4),
+    revenue_growth          DECIMAL(16,4),
+    profit_growth           DECIMAL(16,4),
+    float_shares            DECIMAL(24,4),
+    total_shares            DECIMAL(24,4),
+    report_date             DATE,
+    balance_date            DATE,
+    source                  VARCHAR(160),
+    updated_at              TIMESTAMP DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_stock_fundamentals_roe ON stock_fundamentals(roe);
+CREATE INDEX IF NOT EXISTS idx_stock_fundamentals_ps_ratio ON stock_fundamentals(ps_ratio);
+CREATE INDEX IF NOT EXISTS idx_stock_fundamentals_dividend_yield ON stock_fundamentals(dividend_yield);
+CREATE INDEX IF NOT EXISTS idx_stock_fundamentals_circulating_market_cap ON stock_fundamentals(circulating_market_cap);
+
+-- ============================================
 -- 触发器：自动更新 updated_at
 -- ============================================
 CREATE OR REPLACE FUNCTION update_updated_at()
@@ -258,7 +290,7 @@ LIMIT 50;
 \echo '  表: stocks, daily_quotes, minute_quotes,'
 \echo '      industries, concepts, money_flow,'
 \echo '      watchlist, alerts, collection_logs,'
-\echo '      market_snapshots'
+\echo '      market_snapshots, stock_fundamentals'
 \echo '  视图: v_market_summary, v_top_gainers,'
 \echo '        v_top_losers, v_top_turnover'
 \echo '=========================================='

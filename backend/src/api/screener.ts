@@ -272,6 +272,12 @@ const ALLOWED_FIELDS = new Set([
 ]);
 
 // 字段到数据库列名映射
+//
+// 2026-12-15：11 个 daily_quotes 没有列的基本面字段改映射到独立表 stock_fundamentals（别名 f），
+// 选股查询 LEFT JOIN stock_fundamentals f ON f.stock_id = s.id（见 buildBaseQuery）。
+// 其余字段仍映射 dq.*（daily_quotes 最新交易日一行）。
+// ⚠️ f.* 列在真实库中是否存在仍由 getScreenerSchema() 探测：表/列缺失时这些字段
+//    照旧走「缺列诚实标注」（unavailable + unsupportedFields），不会静默返回全集。
 const FIELD_MAP: Record<string, string> = {
   price: 'dq.close_price',
   change_percent: 'dq.change_percent',
@@ -281,36 +287,40 @@ const FIELD_MAP: Record<string, string> = {
   amplitude: 'dq.amplitude',
   pe_ratio: 'dq.pe_ratio',
   pb_ratio: 'dq.pb_ratio',
-  ps_ratio: 'dq.ps_ratio',
-  roe: 'dq.roe',
-  roa: 'dq.roa',
   market_cap: 'dq.market_cap',
-  circulating_market_cap: 'dq.circulating_market_cap',
-  dividend_yield: 'dq.dividend_yield',
   high_price: 'dq.high_price',
   low_price: 'dq.low_price',
   open_price: 'dq.open_price',
-  debt_to_equity: 'dq.debt_to_equity',
-  revenue_growth: 'dq.revenue_growth',
-  profit_growth: 'dq.profit_growth',
-  float_shares: 'dq.float_shares',
-  total_shares: 'dq.total_shares',
-  eps: 'dq.eps',
+  ps_ratio: 'f.ps_ratio',
+  roe: 'f.roe',
+  roa: 'f.roa',
+  circulating_market_cap: 'f.circulating_market_cap',
+  dividend_yield: 'f.dividend_yield',
+  debt_to_equity: 'f.debt_to_equity',
+  revenue_growth: 'f.revenue_growth',
+  profit_growth: 'f.profit_growth',
+  float_shares: 'f.float_shares',
+  total_shares: 'f.total_shares',
+  eps: 'f.eps',
 };
+
+/** stock_fundamentals 表的 11 个基本面列（表存在时 DDL 一次性建齐；用于探测表是否可用） */
+const FUNDAMENTAL_COLUMNS = [
+  'ps_ratio', 'roe', 'roa', 'circulating_market_cap', 'dividend_yield',
+  'debt_to_equity', 'revenue_growth', 'profit_growth', 'float_shares', 'total_shares', 'eps',
+] as const;
 
 // 字段元信息 (用于前端展示)
 //
-// 2026-12-15：**下架 11 个 daily_quotes 里根本没有这一列的字段**。
-//   此前 /api/screener/fields 公布了 23 个字段，其中 roe / roa / ps_ratio / eps /
-//   dividend_yield / circulating_market_cap / debt_to_equity / revenue_growth /
-//   profit_growth / float_shares / total_shares 在库中无列 —— 用户选到这些字段
-//   必然拿到 unavailable（缺列诚实标注），属「可选到必空字段」的困惑。
-//   现在只公布与真实列一一对应的 12 个字段：
-//   open_price close_price high_price low_price volume turnover change_percent
-//   amplitude turnover_rate market_cap pe_ratio pb_ratio
-//   注意：FIELD_MAP / ALLOWED_FIELDS 未动 —— 它们仍承担「缺列诚实标注」链路：
-//   内置模板（如 high_dividend 用 dividend_yield）或直接 API 请求这些字段时，
-//   仍会得到 unavailable + unsupportedFields（见 screenerMissingColumnHonesty）。
+// 2026-12-15：重新上架 11 个基本面字段（23 个）。
+//   此前这 11 个字段（roe / roa / ps_ratio / eps / dividend_yield / circulating_market_cap /
+//   debt_to_equity / revenue_growth / profit_growth / float_shares / total_shares）在
+//   daily_quotes 无列而被下架；现新建 stock_fundamentals 表（migrations/005_stock_fundamentals.sql）
+//   并由 scripts/data/backfill-fundamentals.cjs 从东财/腾讯真实源回填，选股查询 LEFT JOIN 该表，
+//   字段真实可筛、可排、可返回，故恢复公布 23 个字段。
+//   单位口径：roe/roa/dividend_yield/debt_to_equity/revenue_growth/profit_growth 为 %；
+//   ps_ratio 为倍；eps 为元；market_cap/circulating_market_cap 为元；float_shares/total_shares 为股。
+//   high_dividend / small_cap_growth 两个内置模板仍保持下架（用户明确要求），不随字段恢复。
 const FIELD_META: Array<{ field: string; name: string; nameEn: string; category: string; unit: string; type: string }> = [
   // 行情数据
   { field: 'price', name: '最新价', nameEn: 'Price', category: '行情', unit: '元', type: 'number' },
@@ -325,8 +335,21 @@ const FIELD_META: Array<{ field: string; name: string; nameEn: string; category:
   // 估值指标
   { field: 'pe_ratio', name: '市盈率', nameEn: 'P/E', category: '估值', unit: '倍', type: 'number' },
   { field: 'pb_ratio', name: '市净率', nameEn: 'P/B', category: '估值', unit: '倍', type: 'number' },
+  { field: 'ps_ratio', name: '市销率', nameEn: 'P/S', category: '估值', unit: '倍', type: 'number' },
   // 市值
   { field: 'market_cap', name: '总市值', nameEn: 'Market Cap', category: '市值', unit: '元', type: 'number' },
+  { field: 'circulating_market_cap', name: '流通市值', nameEn: 'Circulating Market Cap', category: '市值', unit: '元', type: 'number' },
+  // 财务指标（stock_fundamentals）
+  { field: 'roe', name: '净资产收益率', nameEn: 'ROE', category: '财务', unit: '%', type: 'number' },
+  { field: 'roa', name: '总资产收益率', nameEn: 'ROA', category: '财务', unit: '%', type: 'number' },
+  { field: 'eps', name: '每股收益', nameEn: 'EPS', category: '财务', unit: '元', type: 'number' },
+  { field: 'dividend_yield', name: '股息率', nameEn: 'Dividend Yield', category: '财务', unit: '%', type: 'number' },
+  { field: 'debt_to_equity', name: '负债率', nameEn: 'Debt Ratio', category: '财务', unit: '%', type: 'number' },
+  { field: 'revenue_growth', name: '营收增长率', nameEn: 'Revenue Growth', category: '财务', unit: '%', type: 'number' },
+  { field: 'profit_growth', name: '净利润增长率', nameEn: 'Profit Growth', category: '财务', unit: '%', type: 'number' },
+  // 股本（stock_fundamentals）
+  { field: 'float_shares', name: '流通股本', nameEn: 'Float Shares', category: '股本', unit: '股', type: 'number' },
+  { field: 'total_shares', name: '总股本', nameEn: 'Total Shares', category: '股本', unit: '股', type: 'number' },
 ];
 
 const OPERATORS = [
@@ -349,15 +372,30 @@ const OPERATORS = [
 
 interface ScreenerSchema {
   dq: Set<string>; // daily_quotes 实际列
+  f: Set<string>; // stock_fundamentals 实际列（表不存在时为空集）
 }
 
 let schemaPromise: Promise<ScreenerSchema> | null = null;
 
+/** 探测单表列集；表不存在/无权限/内存库无 columnInfo 时返回空集（诚实降级为缺列） */
+async function probeColumns(table: string): Promise<Set<string>> {
+  try {
+    const info = await db.connection(table).columnInfo();
+    return new Set(Object.keys(info || {}));
+  } catch {
+    return new Set();
+  }
+}
+
 function getScreenerSchema(): Promise<ScreenerSchema> {
   if (!schemaPromise) {
     const p = (async () => {
+      // daily_quotes 探测失败仍抛出（保持原有语义：允许下次重试，不缓存坏结果）
       const info = await db.connection('daily_quotes').columnInfo();
-      return { dq: new Set(Object.keys(info)) };
+      // stock_fundamentals 是后建表：不存在时 columnInfo 会抛错，此时 f 为空集 →
+      // 11 个基本面字段照旧按「缺列诚实标注」降级，不静默忽略条件。
+      const f = await probeColumns('stock_fundamentals');
+      return { dq: new Set(Object.keys(info || {})), f };
     })();
     // 探测失败（如内存库无 columnInfo）时允许下次重试
     p.catch(() => { schemaPromise = null; });
@@ -366,16 +404,23 @@ function getScreenerSchema(): Promise<ScreenerSchema> {
   return schemaPromise;
 }
 
-/** 从 'dq.close_price' / 'dq.close_price as price' 取列名 'close_price' */
+/** 从 'f.roe' / 'dq.close_price as price' 取列名 */
 function columnNameOf(dbField: string): string {
   const col = dbField.split(' ')[0];
   const dot = col.indexOf('.');
   return dot === -1 ? col : col.slice(dot + 1);
 }
 
+/** stock_fundamentals 表是否可用：DDL 一次性建齐 11 列，缺任一列即视为不可用（不拼半张表） */
+function hasFundamentalsTable(schema: ScreenerSchema): boolean {
+  return FUNDAMENTAL_COLUMNS.every((c) => schema.f.has(c));
+}
+
 /** 该字段映射的列在真实库中是否存在 */
 function columnExists(dbField: string, schema: ScreenerSchema): boolean {
-  return !dbField.startsWith('dq.') || schema.dq.has(columnNameOf(dbField));
+  if (dbField.startsWith('dq.')) return schema.dq.has(columnNameOf(dbField));
+  if (dbField.startsWith('f.')) return hasFundamentalsTable(schema) && schema.f.has(columnNameOf(dbField));
+  return true;
 }
 
 // ==================== 缺列诚实标注（诚实红线） ====================
@@ -484,8 +529,8 @@ function applyConditionToQuery(query: any, cond: ScreenerCondition, schema: Scre
   }
 }
 
-function buildBaseQuery(logic: 'and' | 'or' = 'and') {
-  return db.connection
+function buildBaseQuery(logic: 'and' | 'or' = 'and', schema?: ScreenerSchema) {
+  let query = db.connection
     .from('stocks as s')
     .joinRaw(`
       JOIN daily_quotes dq ON dq.id = (
@@ -494,8 +539,14 @@ function buildBaseQuery(logic: 'and' | 'or' = 'and') {
         ORDER BY trade_date DESC
         LIMIT 1
       )
-    `)
-    .where('s.is_active', true);
+    `);
+  // 基本面表存在才 JOIN；缺失时 f.* 条件都走「缺列诚实标注」，不会生成悬空列引用
+  if (schema && hasFundamentalsTable(schema)) {
+    query = query.joinRaw(`
+      LEFT JOIN stock_fundamentals f ON f.stock_id = s.id
+    `);
+  }
+  return query.where('s.is_active', true);
 }
 
 function applyConditions(query: any, conditions: ScreenerCondition[], logic: 'and' | 'or', schema: ScreenerSchema): any {
@@ -548,15 +599,32 @@ function applyConditions(query: any, conditions: ScreenerCondition[], logic: 'an
   return query;
 }
 
+/**
+ * 排序：f.* 基本面列可能为 NULL（未回填/无披露），PostgreSQL 的 DESC 默认 NULLS FIRST
+ * 会把「未知」排到最前、ASC 放最后，等于让 NULL 冒充极值。统一对 f.* 指定 NULLS LAST：
+ * 有真实值的股票先按大小排，未知的沉底。
+ */
 function applySorting(query: any, sortBy: string, sortOrder: string, secondarySort?: { field: string; order: string }, schema?: ScreenerSchema) {
   const sortField = FIELD_MAP[sortBy] || 'dq.change_percent';
+  // 方向只由白名单字面量拼出（ASC/DESC），列名走 knex `??` 绑定
+  const nullsLastSql = (o: string): string =>
+    '?? ' + (String(o).toLowerCase() === 'asc' ? 'ASC' : 'DESC') + ' NULLS LAST';
   // 排序列在真实库中不存在时跳过该排序键，避免 "column does not exist"
   if (!schema || columnExists(sortField, schema)) {
-    query = query.orderBy(sortField, sortOrder as 'asc' | 'desc');
+    if (sortField.startsWith('f.')) {
+      query = query.orderByRaw(nullsLastSql(sortOrder), [sortField]);
+    } else {
+      query = query.orderBy(sortField, sortOrder as 'asc' | 'desc');
+    }
   }
 
   if (secondarySort && FIELD_MAP[secondarySort.field] && (!schema || columnExists(FIELD_MAP[secondarySort.field], schema))) {
-    query = query.orderBy(FIELD_MAP[secondarySort.field], secondarySort.order as 'asc' | 'desc');
+    const secField = FIELD_MAP[secondarySort.field];
+    if (secField.startsWith('f.')) {
+      query = query.orderByRaw(nullsLastSql(secondarySort.order), [secField]);
+    } else {
+      query = query.orderBy(secField, secondarySort.order as 'asc' | 'desc');
+    }
   }
 
   // Tiebreaker: always sort by id for deterministic results
@@ -568,14 +636,22 @@ const STOCK_COLUMNS = [
   's.id', 's.symbol', 's.name', 's.market', 's.industry',
   'dq.close_price as price', 'dq.change_percent', 'dq.volume',
   'dq.turnover', 'dq.turnover_rate', 'dq.amplitude',
-  'dq.pe_ratio', 'dq.pb_ratio', 'dq.ps_ratio',
-  'dq.market_cap', 'dq.circulating_market_cap',
-  'dq.dividend_yield', 'dq.roe', 'dq.roa', 'dq.eps',
+  'dq.pe_ratio', 'dq.pb_ratio',
+  'dq.market_cap',
+  // 以下 11 个基本面字段来自 stock_fundamentals（别名 f），不再从 daily_quotes 取
+  'f.ps_ratio', 'f.circulating_market_cap', 'f.dividend_yield',
+  'f.roe', 'f.roa', 'f.eps',
+  'f.debt_to_equity', 'f.revenue_growth', 'f.profit_growth',
+  'f.float_shares', 'f.total_shares',
 ];
 
 /** 只选取真实库中存在的列，响应字段缺列由 mapStockRow 置 null */
 function stockColumns(schema: ScreenerSchema): string[] {
-  return STOCK_COLUMNS.filter(c => !c.startsWith('dq.') || schema.dq.has(columnNameOf(c)));
+  return STOCK_COLUMNS.filter(c => {
+    if (c.startsWith('dq.')) return schema.dq.has(columnNameOf(c));
+    if (c.startsWith('f.')) return hasFundamentalsTable(schema) && schema.f.has(columnNameOf(c));
+    return true;
+  });
 }
 
 function mapStockRow(s: Record<string, string | null>) {
@@ -615,6 +691,12 @@ function mapStockRow(s: Record<string, string | null>) {
     roe: pn(s.roe),
     roa: pn(s.roa),
     eps: pn(s.eps),
+    // 以下为 stock_fundamentals 补充返回的字段：NULL 保持 null（不用 0 冒充「未知」）
+    debtToEquity: pn(s.debt_to_equity),
+    revenueGrowth: pn(s.revenue_growth),
+    profitGrowth: pn(s.profit_growth),
+    floatShares: pn(s.float_shares),
+    totalShares: pn(s.total_shares),
   };
 }
 
@@ -647,7 +729,7 @@ router.post('/screener/filter', validateBody(schemas.screenerFilter), async (req
       async () => {
         const schema = await getScreenerSchema();
         const honesty = decideScreenerHonesty(conditions || [], logic, schema);
-        let query = buildBaseQuery(logic);
+        let query = buildBaseQuery(logic, schema);
         query = applyConditions(query, conditions || [], logic, schema);
 
         // 获取总数 (使用 COUNT(*) 窗口函数优化)
@@ -781,7 +863,7 @@ router.post('/screener/templates/:id/run', validateBody(schemas.screenerTemplate
       async () => {
         const schema = await getScreenerSchema();
         const honesty = decideScreenerHonesty(template.conditions, 'and', schema);
-        let query = buildBaseQuery('and');
+        let query = buildBaseQuery('and', schema);
         query = applyConditions(query, template.conditions, 'and', schema);
 
         const countResult = await query.clone()
@@ -978,7 +1060,7 @@ router.post('/screener/quick', async (req: Request, res: Response) => {
       async () => {
         const schema = await getScreenerSchema();
         const honesty = decideScreenerHonesty(filter.conditions, 'and', schema);
-        let query = buildBaseQuery('and');
+        let query = buildBaseQuery('and', schema);
         query = applyConditions(query, filter.conditions, 'and', schema);
 
         const countResult = await query.clone()
