@@ -257,8 +257,14 @@ a-stock-website/
 
 | 层 | 平台 | 触发方式 |
 |---|---|---|
-| 前端 | GitHub Pages（`/clair/`） | push `main` 自动部署 |
-| API | Cloudflare Pages Functions（`clair-worker/worker.js`） | push 触及 `clair-worker/**` 自动部署 |
+| 前端（展示窗口） | GitHub Pages（`/clair/`） | push `main` 自动部署，`VITE_SHOWCASE=1` showcase 构建 |
+| Worker（独立部署，Pages 不再连接） | Cloudflare Pages Functions（`clair-worker/worker.js`） | push 触及 `clair-worker/**` 自动部署 |
+
+**GitHub Pages 是 showcase 展示窗口（D82）**：`deploy.yml` 以 `VITE_SHOWCASE=1` 构建，
+**不注入 `VITE_API_BASE`、不依赖任何后端**。取不到数据的页面降级为**演示数据**（带「演示数据」标注），
+页面底部固定横幅提示「展示模式：当前站点没有后端，页面内容为演示数据」。本地验证：
+`cd frontend && VITE_SHOWCASE=1 npx vite build --mode github --outDir /tmp/clair-showcase-dist`
+（非 showcase 构建缺 `VITE_API_BASE` 仍会被构建期守卫拦下）。
 
 **没有 Express 后端的生产部署通道。** `backend/` 目前只在本地可用（`bash scripts/dev/up.sh`），
 `deploy-backend.yml` 仅保留手工触发的镜像构建骨架，平台选型待定。

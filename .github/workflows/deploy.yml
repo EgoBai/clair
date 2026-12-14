@@ -1,3 +1,35 @@
+# Deploy to GitHub Pages — 展示窗口（Showcase）构建
+# ============================================================================
+# 为什么是 showcase 构建（决策 D82）
+# ----------------------------------------------------------------------------
+# GitHub Pages 的定位是**展示窗口**：即使没有后端，也要让尽可能多的前端内容
+# 可被外部看到。此前 Pages 构建通过 `vars.VITE_API_BASE` 指向 Cloudflare Worker，
+# 大量页面拿不到数据 / 只能降级，线上展示效果差且强耦合 Worker。
+# 现改为 showcase 构建：产物**不依赖任何后端**，也不读取 `vars.VITE_API_BASE`。
+#
+# showcase 的含义（VITE_SHOWCASE=1）
+# ----------------------------------------------------------------------------
+# - 构建期：frontend/vite.config.ts 的 isShowcaseEnv() 识别 VITE_SHOWCASE=1 后
+#   跳过「生产构建缺少 VITE_API_BASE 即中止」的守卫（守卫仅对非 showcase 构建生效）。
+# - 运行期：frontend/src/config/apiBase.ts 在 IS_SHOWCASE 下返回相对路径 `/api`，
+#   不再抛错导致白屏；请求打向站点自身并失败，由页面降级展示**演示数据**。
+# - 显性标注：main.tsx 不安装 fetch 重定向，页面底部渲染固定横幅
+#   （data-showcase-banner）「展示模式：当前站点没有后端，页面内容为演示数据…」；
+#   Radar / IndustryMap / WatchlistHub / Discover 等页面的降级数据均带「演示数据」标注。
+# - 禁止用于生产后端场景：线上真实数据走自建/本地部署，不靠这条通道。
+#
+# 如何本地验证
+# ----------------------------------------------------------------------------
+#   cd frontend
+#   VITE_SHOWCASE=1 npx tsc && VITE_SHOWCASE=1 npx vite build --mode github --outDir /tmp/clair-showcase-dist
+#   grep -rq "data-showcase-banner" /tmp/clair-showcase-dist/assets && echo "showcase OK"
+# 不带 VITE_SHOWCASE 且未配置 VITE_API_BASE 的普通构建仍会被 vite.config.ts 的
+# requireApiBasePlugin 拦下（exit != 0），既有守卫行为不变。
+#
+# 版本溯源（保留）：把本次部署的 commit 与构建时间注入前端。
+# 缺这两项时，页脚会退守 Worker 的 /api/version，显示的是后端 commit，
+# 无法证明用户实际加载的前端版本（见 handover/audit-pages-sync-2026-11-05.md）。
+# ============================================================================
 name: Deploy to GitHub Pages
 
 on:
@@ -28,22 +60,19 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
-      # 版本溯源：把本次部署的 commit 与构建时间注入前端。
-      # 缺这两项时，页脚会退守 Worker 的 /api/version，显示的是后端 commit，
-      # 无法证明用户实际加载的前端版本（见 handover/audit-pages-sync-2026-11-05.md）。
+      # 版本溯源：注入构建时间（commit 在下方构建步骤注入）
       - run: echo "VITE_BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+      # 展示窗口构建：刻意**不注入** VITE_API_BASE。
+      # showcase 模式会忽略它；不注入可避免仓库变量缺失/误配（曾出现被填成说明文字）
+      # 影响构建，也避免产物意外指向 Worker 后端。
+      # 非 showcase 构建的 VITE_API_BASE 必填守卫仍保留在 frontend/vite.config.ts 中。
       - run: npx tsc && npx vite build --mode github
         env:
-          # 主理人修正（2026-10-06）：移除 `|| 'https://clair-api.pages.dev'` 兜底。
-          # 该兜底是一条**后门**：GitHub variable 缺失时构建不会失败，而是静默回落
-          # 到 Cloudflare Worker —— 而 Worker 只实现了 42 条路由模式
-          # （26 条精确匹配 + 14 条正则，见 clair-worker/worker.js），
-          # 其 /health 自报 service=clair-worker，并非 backend/ 这份代码。
-          # 后果是「构建成功、部署成功、页面却连错了后端」，且没有任何报错。
-          # 移除后，缺失配置会由 frontend/src/main.tsx 的构建期守卫拦下（非 0 退出）。
-          # 详见 frontend/src/main.tsx 与 .env.example。
-          VITE_API_BASE: ${{ vars.VITE_API_BASE }}
+          VITE_SHOWCASE: '1'
           VITE_GIT_COMMIT_SHA: ${{ github.sha }}
+      # 回归守卫：确认 showcase 分支确实进了产物（横幅 / 降级逻辑都在其中），
+      # 否则说明 VITE_SHOWCASE 未生效，直接让构建失败而不是带着错产物上线。
+      - run: grep -rq "data-showcase-banner" dist/assets
       - run: cp dist/index.html dist/404.html
       - uses: actions/upload-pages-artifact@v3
         with:
