@@ -12,6 +12,12 @@
 | **执行者（按需）** | DeepSeek harness | 由主 Agent 派发的窄工单；**不再持有独占写权** |
 | **裁决** | 用户 ego_bai | 产品方向、资源投入、红线判定 |
 
+> **共享配置唯一写者（2026-12-14，防并发冲突）**：`AGENTS.md`/`.claude/CLAUDE.md`/
+> `package.json`/lockfile/`DECISION_LOG.md` 等共享配置**只由主导 Agent 写**；辅助/执行者只读。
+> 写生产源码的 worker 用 `git worktree add /tmp/<task-id>` 独立工作区，不在主 checkout 直接 Edit；
+> 合并走 `git merge --no-ff` 且合并后重跑定向测试。依据：多 agent 共享 checkout 已实证
+> 在途文件互相可见、靠纪律而非机制隔离（行业标杆：Anthropic 多 agent / Claude Code worktree 隔离）。
+
 > **为什么改（D77）**：2026-11-04 版本把写权交给 DeepSeek harness、WorkBuddy 只读，
 > 11-17 后主导方零产出，辅助方被契约锁死无法动手，造成 20 天零提交。此版本恢复 WorkBuddy 主导。
 
