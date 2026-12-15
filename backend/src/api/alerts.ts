@@ -263,7 +263,9 @@ router.get('/alerts/history', validateQuery(schemas.alertHistory), async (req: R
   const pageSize = Math.min(parseInt(req.query.pageSize as string) || 20, 100);
   const symbol = req.query.symbol as string | undefined;
 
-  let history = [...alertHistory];
+  // 归属校验：只返回服务端身份自己的触发历史（先按归属过滤再分页，totalCount 随之）
+  const userId = getServerNumericUserId(req);
+  let history = alertHistory.filter((h) => h.userId === userId);
   if (symbol) {
     history = history.filter((h) => h.symbol === symbol);
   }
@@ -325,7 +327,8 @@ router.get('/alerts/:id', validateParams(schemas.alertId), async (req: Request, 
   const id = parseInt(req.params.id);
   const alert = alertRules.get(id);
 
-  if (!alert) {
+  // 归属校验：不存在或不属于服务端身份 → 同口径 404（不泄露存在性）
+  if (!alert || alert.userId !== getServerNumericUserId(req)) {
     return sendUnavailable(res, 404, '预警规则不存在');
   }
 
@@ -340,7 +343,8 @@ router.put('/alerts/:id', validateParams(schemas.alertId), validateBody(schemas.
   const id = parseInt(req.params.id);
   const alert = alertRules.get(id);
 
-  if (!alert) {
+  // 归属校验：不存在或不属于服务端身份 → 同口径 404（不泄露存在性）
+  if (!alert || alert.userId !== getServerNumericUserId(req)) {
     return sendUnavailable(res, 404, '预警规则不存在');
   }
 
@@ -393,8 +397,10 @@ router.put('/alerts/:id', validateParams(schemas.alertId), validateBody(schemas.
  */
 router.delete('/alerts/:id', validateParams(schemas.alertId), async (req: Request, res: Response) => {
   const id = parseInt(req.params.id);
+  const alert = alertRules.get(id);
 
-  if (!alertRules.has(id)) {
+  // 归属校验：不存在或不属于服务端身份 → 同口径 404（不泄露存在性）
+  if (!alert || alert.userId !== getServerNumericUserId(req)) {
     return sendUnavailable(res, 404, '预警规则不存在');
   }
 
@@ -415,9 +421,12 @@ router.post('/alerts/batch-delete', validateBody(schemas.alertBatchDelete), asyn
     return sendUnavailable(res, 400, 'ids 必须是非空数组');
   }
 
+  // 归属校验：只删除属于服务端身份的规则；他人/不存在的 id 跳过且不计数
+  const userId = getServerNumericUserId(req);
   let deleted = 0;
   for (const id of ids) {
-    if (alertRules.has(id)) {
+    const alert = alertRules.get(id);
+    if (alert && alert.userId === userId) {
       alertRules.delete(id);
       pushedAlerts.delete(id);
       deleted++;
