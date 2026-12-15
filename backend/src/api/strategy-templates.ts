@@ -6,9 +6,24 @@
 import { Router, Request, Response } from 'express';
 import type { Knex } from 'knex';
 import { db } from '../db/dbFactory';
-import { asyncHandler, sendHonest, sendValidationError } from '../utils/apiResponse';
+import { asyncHandler, sendHonest, sendValidationError, sendNotFound } from '../utils/apiResponse';
+import { optionalAuthMiddleware } from '../middleware/auth';
+import { getServerUserId } from '../utils/serverIdentity';
 
 const router = Router();
+
+// 鉴权口径（D80 补充裁决，本地单用户隔离阶段）：
+// 用 optionalAuthMiddleware（有 JWT 则解析 req.userId，无 token 放行，不强制 401），
+// 路由内一律用 getServerUserId(req) 取服务端身份，
+// 绝不读取 req.query.user_id / req.body.user_id 作为身份（防 IDOR 越权读写）。
+// 必须带 '/strategy-templates' 路径挂载：本 router 挂在 /api 下，无路径会波及同挂 /api 的其他路由。
+// 用户体系上线后应切回 authMiddleware。
+router.use('/strategy-templates', optionalAuthMiddleware);
+
+/** 单条资源的归属/可见性：系统预设对所有人可见，自定义模板仅归属者可见 */
+function isVisibleTo(template: { is_system?: boolean; user_id?: string | null }, serverUserId: string): boolean {
+  return !!template.is_system || template.user_id === serverUserId;
+}
 
 // ==================== 类型定义 ====================
 
@@ -39,23 +54,25 @@ interface StrategyTemplate {
 // ==================== 获取所有模板 ====================
 
 router.get('/strategy-templates', asyncHandler(async (req: Request, res: Response) => {
-  const { category, include_system = 'true', user_id } = req.query;
+  // 身份只来自服务端（JWT sub 或本地匿名池）；忽略客户端 query.user_id
+  const serverUserId = getServerUserId(req);
+  const { category, include_system = 'true' } = req.query;
   
   let templates: any[] = [];
   let queryFailed = false;
   try {
     let query = db.connection('strategy_templates');
-    
+
+    // 可见范围：系统预设 + 当前服务端身份自己的自定义模板
+    query = query.where(function (this: Knex.QueryBuilder) {
+      this.where('is_system', true).orWhere('user_id', serverUserId);
+    });
     if (category && category !== 'all') {
       query = query.where('category', category);
     }
     if (include_system === 'false') {
+      // 与可见范围取交集后等价于「仅当前身份的自定义模板」
       query = query.where('is_system', false);
-    }
-    if (user_id) {
-      query = query.where(function (this: Knex.QueryBuilder) {
-        this.where('is_system', true).orWhere('user_id', user_id);
-      });
     }
     
     templates = await query.orderBy([
@@ -95,6 +112,7 @@ router.get('/strategy-templates', asyncHandler(async (req: Request, res: Respons
 
 router.get('/strategy-templates/:id', asyncHandler(async (req: Request, res: Response) => {
   const id = parseInt(req.params.id, 10);
+  const serverUserId = getServerUserId(req);
 
   let template: any = null;
   try {
@@ -111,10 +129,9 @@ router.get('/strategy-templates/:id', asyncHandler(async (req: Request, res: Res
     return;
   }
 
-  if (!template) {
-    sendHonest(res, 'unavailable', {
-      message: '策略模板不存在（id 未命中），未返回任何模板',
-    });
+  // 不存在 / 无权查看（他人自定义模板）→ 同一个 404，不泄露资源是否存在
+  if (!template || !isVisibleTo(template, serverUserId)) {
+    sendNotFound(res, '策略模板');
     return;
   }
 
@@ -124,6 +141,8 @@ router.get('/strategy-templates/:id', asyncHandler(async (req: Request, res: Res
 // ==================== 创建模板 ====================
 
 router.post('/strategy-templates', asyncHandler(async (req: Request, res: Response) => {
+  // 归属只写服务端身份；忽略 req.body.user_id
+  const serverUserId = getServerUserId(req);
   const {
     name,
     name_en,
@@ -134,8 +153,7 @@ router.post('/strategy-templates', asyncHandler(async (req: Request, res: Respon
     logic = 'and',
     sort_by = 'change_percent',
     sort_order = 'desc',
-    secondary_sort,
-    user_id
+    secondary_sort
   } = req.body;
   
   // 验证必填字段
@@ -169,7 +187,7 @@ router.post('/strategy-templates', asyncHandler(async (req: Request, res: Respon
         sort_order,
         secondary_sort: secondary_sort ? JSON.stringify(secondary_sort) : null,
         is_system: false,
-        user_id: user_id || null,
+        user_id: serverUserId,
         usage_count: 0
       })
       .returning('*');
@@ -188,6 +206,7 @@ router.post('/strategy-templates', asyncHandler(async (req: Request, res: Respon
 
 router.put('/strategy-templates/:id', asyncHandler(async (req: Request, res: Response) => {
   const id = parseInt(req.params.id, 10);
+  const serverUserId = getServerUserId(req);
   const {
     name,
     name_en,
@@ -216,13 +235,19 @@ router.put('/strategy-templates/:id', asyncHandler(async (req: Request, res: Res
   }
 
   if (!existing) {
-    sendHonest(res, 'unavailable', { message: '策略模板不存在（id 未命中），未做任何修改' });
+    sendNotFound(res, '策略模板');
     return;
   }
 
   // 系统模板不允许修改
   if (existing.is_system) {
     return sendValidationError(res, '系统预设模板不允许修改');
+  }
+
+  // 归属校验：非系统模板只有归属者本人可改；无权与不存在同响应（404），不泄露存在性
+  if (existing.user_id !== serverUserId) {
+    sendNotFound(res, '策略模板');
+    return;
   }
   
   // 构建更新对象
@@ -264,6 +289,7 @@ router.put('/strategy-templates/:id', asyncHandler(async (req: Request, res: Res
 
 router.delete('/strategy-templates/:id', asyncHandler(async (req: Request, res: Response) => {
   const id = parseInt(req.params.id, 10);
+  const serverUserId = getServerUserId(req);
   
   // 检查模板是否存在
   let existing: any = null;
@@ -280,13 +306,19 @@ router.delete('/strategy-templates/:id', asyncHandler(async (req: Request, res: 
   }
 
   if (!existing) {
-    sendHonest(res, 'unavailable', { message: '策略模板不存在（id 未命中），未做任何修改' });
+    sendNotFound(res, '策略模板');
     return;
   }
 
   // 系统模板不允许删除
   if (existing.is_system) {
     return sendValidationError(res, '系统预设模板不允许删除');
+  }
+
+  // 归属校验：非系统模板只有归属者本人可删；无权与不存在同响应（404），不泄露存在性
+  if (existing.user_id !== serverUserId) {
+    sendNotFound(res, '策略模板');
+    return;
   }
 
   try {
@@ -307,6 +339,7 @@ router.delete('/strategy-templates/:id', asyncHandler(async (req: Request, res: 
 // ==================== 记录模板使用 ====================
 
 router.post('/strategy-templates/:id/use', asyncHandler(async (req: Request, res: Response) => {
+  // 仅递增 usage_count / last_used_at 计数，不读写模板内容，不涉及归属敏感数据（未按归属过滤，保持原行为）
   const id = parseInt(req.params.id, 10);
   
   try {
@@ -331,7 +364,9 @@ router.post('/strategy-templates/:id/use', asyncHandler(async (req: Request, res
 
 router.post('/strategy-templates/:id/clone', asyncHandler(async (req: Request, res: Response) => {
   const id = parseInt(req.params.id, 10);
-  const { user_id, name: new_name } = req.body;
+  // 副本归属只写服务端身份；忽略 req.body.user_id
+  const serverUserId = getServerUserId(req);
+  const { name: new_name } = req.body;
   
   // 获取原模板
   let original: any = null;
@@ -347,8 +382,9 @@ router.post('/strategy-templates/:id/clone', asyncHandler(async (req: Request, r
     return;
   }
 
-  if (!original) {
-    sendHonest(res, 'unavailable', { message: '原模板不存在（id 未命中），未克隆任何模板' });
+  // 原模板不存在 / 无权查看（他人自定义模板）→ 同一个 404，不泄露内容与存在性
+  if (!original || !isVisibleTo(original, serverUserId)) {
+    sendNotFound(res, '策略模板');
     return;
   }
 
@@ -368,7 +404,7 @@ router.post('/strategy-templates/:id/clone', asyncHandler(async (req: Request, r
         sort_order: original.sort_order,
         secondary_sort: original.secondary_sort,
         is_system: false,
-        user_id: user_id || null,
+        user_id: serverUserId,
         usage_count: 0
       })
       .returning('*');
@@ -385,10 +421,15 @@ router.post('/strategy-templates/:id/clone', asyncHandler(async (req: Request, r
 
 // ==================== 获取分类统计 ====================
 
-router.get('/strategy-templates/stats/categories', asyncHandler(async (_req: Request, res: Response) => {
+router.get('/strategy-templates/stats/categories', asyncHandler(async (req: Request, res: Response) => {
+  const serverUserId = getServerUserId(req);
   let stats: Array<{ category: string; count: number | string }> = [];
   try {
+    // 统计含自定义模板 → 与列表同口径按可见范围过滤（系统预设 + 当前身份自己的）
     stats = await db.connection('strategy_templates')
+      .where(function (this: Knex.QueryBuilder) {
+        this.where('is_system', true).orWhere('user_id', serverUserId);
+      })
       .select('category')
       .count('* as count')
       .groupBy('category');
