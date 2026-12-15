@@ -12,17 +12,15 @@ import type { NotificationPayload, NotificationPriority, NotificationChannel, No
 import type { DailyQuote } from '../models/Stock';
 import { wsPushEngine } from '../services/notification/wsPushEngine';
 import { notificationRouter } from '../services/notification/priorityRouter';
-import { optionalAuthMiddleware } from '../middleware/auth';
+import { authMiddleware } from '../middleware/auth';
 import { getServerNumericUserId } from '../utils/serverIdentity';
 
 const router = Router();
 
-// 鉴权口径（D80 补充裁决，本地单用户隔离阶段）：
-// 用 optionalAuthMiddleware（有 JWT 则解析 req.userId，无 token 放行，不强制 401），
-// 路由内一律用 getServerNumericUserId(req) 取服务端身份，
-// 绝不读取 req.body.userId / req.query.userId 作为身份（防 IDOR 越权取数）。
-// 用户体系上线后应切回 authMiddleware。
-router.use('/alerts', optionalAuthMiddleware);
+// 鉴权口径（S4 强制鉴权）：本路由所有端点先过 authMiddleware，
+// 无/无效 Bearer token 一律 401；路由内一律用 getServerNumericUserId(req)
+// 取服务端身份，绝不读取 req.body.userId / req.query.userId 作为身份（防 IDOR 越权取数）。
+router.use('/alerts', authMiddleware);
 
 // ==================== 类型定义 ====================
 

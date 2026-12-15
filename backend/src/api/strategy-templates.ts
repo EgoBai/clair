@@ -7,18 +7,16 @@ import { Router, Request, Response } from 'express';
 import type { Knex } from 'knex';
 import { db } from '../db/dbFactory';
 import { asyncHandler, sendHonest, sendValidationError, sendNotFound } from '../utils/apiResponse';
-import { optionalAuthMiddleware } from '../middleware/auth';
+import { authMiddleware } from '../middleware/auth';
 import { getServerUserId } from '../utils/serverIdentity';
 
 const router = Router();
 
-// 鉴权口径（D80 补充裁决，本地单用户隔离阶段）：
-// 用 optionalAuthMiddleware（有 JWT 则解析 req.userId，无 token 放行，不强制 401），
-// 路由内一律用 getServerUserId(req) 取服务端身份，
+// 鉴权口径（S4 强制鉴权）：本路由所有端点先过 authMiddleware，无/无效 Bearer token
+// 一律 401；路由内一律用 getServerUserId(req) 取服务端身份，
 // 绝不读取 req.query.user_id / req.body.user_id 作为身份（防 IDOR 越权读写）。
 // 必须带 '/strategy-templates' 路径挂载：本 router 挂在 /api 下，无路径会波及同挂 /api 的其他路由。
-// 用户体系上线后应切回 authMiddleware。
-router.use('/strategy-templates', optionalAuthMiddleware);
+router.use('/strategy-templates', authMiddleware);
 
 /** 单条资源的归属/可见性：系统预设对所有人可见，自定义模板仅归属者可见 */
 function isVisibleTo(template: { is_system?: boolean; user_id?: string | null }, serverUserId: string): boolean {

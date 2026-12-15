@@ -4,7 +4,7 @@
  * 验证三件事：
  * 1. 不同 JWT 用户的组合互不可见（列表过滤 + 详情 404）
  * 2. 客户端传入 userId / ownerId 无法越权读取或创建到他人名下
- * 3. 无 token 的本地匿名池与具名用户隔离
+ * 3. 无 token（强制鉴权）→ 401；另一具名用户 token 也看不到具名用户的组合
  *
  * 判定标准：任一条失败即隔离失效。
  * 注意：portfolio 是进程内 Map（重启即失），测试用独立 JWT sub 避免互相污染。
@@ -28,8 +28,6 @@ describe('组合本地单用户隔离（D80）', () => {
   beforeAll(() => {
     tokenA = tokenFor(userA);
     tokenB = tokenFor(userB);
-
-    // 无 token 的匿名池基线
   });
 
   it('用户 A 创建组合，ownerId 来自 JWT 而非客户端传参', async () => {
@@ -82,8 +80,17 @@ describe('组合本地单用户隔离（D80）', () => {
     expect(res.status).toBe(404);
   });
 
-  it('无 token 的本地匿名池看不到具名用户的组合', async () => {
+  it('无 token 访问 /api/portfolio → 401（S4 强制鉴权）', async () => {
     const res = await request(app).get('/api/portfolio');
+    expect(res.status).toBe(401);
+    expect(res.body.code).toBe('UNAUTHORIZED');
+  });
+
+  it('另一具名用户的组合列表看不到 userA 的组合', async () => {
+    const userC = `iso-c-${Date.now()}`;
+    const res = await request(app)
+      .get('/api/portfolio')
+      .set('Authorization', `Bearer ${tokenFor(userC)}`);
     expect(res.status).toBe(200);
     const ids = res.body.data.portfolios.map((p: { id: number }) => p.id);
     expect(ids).not.toContain(portfolioAId);

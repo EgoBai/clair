@@ -1,14 +1,11 @@
 /**
  * 归属校验回归（alerts 按 id 端点 / 批量删除 / 触发历史）
  *
- * D80 补充裁决（本地单用户隔离阶段）：
- *   不强制 401，但所有用户私有数据必须按**服务端身份**做归属校验。
- *   alerts 的数字域服务端身份 = getServerNumericUserId(req)：
- *     - 无 JWT → 1（本地匿名池）
- *     - 有 JWT → JWT sub（数字 sub 直接用；非数字 sub 哈希到高位）
- *
- * 本文件只 import 既有导出（alertRouter / getAlertRules / getAlertHistory），
- * 不引入尚未落地的 helper，保证「先红」是行为断言失败而非编译错误。
+ * S4 强制鉴权后：
+ *   - 无 token 访问 /api/alerts 一律 401（authMiddleware）；
+ *   - 所有用户私有数据必须按**服务端身份**做归属校验（alerts 数字域身份 =
+ *     getServerNumericUserId(req)：数字 sub 直接用；非数字 sub 哈希到高位）。
+ *   - 本文件两用户：JWT sub='7' → 数字 7；JWT sub='8' → 数字 8。
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -24,10 +21,12 @@ vi.mock('../db/dbFactory', () => ({
   },
 }));
 
-/** 无 JWT 时的服务端数字身份（本地匿名池，历史默认用户 1） */
-const SELF_USER_ID = 1;
-/** 另一个用户（JWT sub='7'）的数字身份 */
-const OTHER_USER_ID = 7;
+/** 当前用户（JWT sub='7'）的数字身份 */
+const SELF_USER_ID = 7;
+/** 另一用户（JWT sub='8'）的数字身份 */
+const OTHER_USER_ID = 8;
+/** 第三用户（JWT sub='9'，用于无归属数据的对照） */
+const THIRD_USER_ID = 9;
 
 const alertRules = getAlertRules();
 const alertHistory = getAlertHistory();
@@ -72,7 +71,13 @@ function buildApp(): express.Express {
   return app;
 }
 
-const otherToken = () => signAccessToken({ sub: String(OTHER_USER_ID), email: 'u7@example.com' });
+function tokenFor(userId: number): string {
+  return signAccessToken({ sub: String(userId), email: `u${userId}@example.com`, roles: ['user'] });
+}
+
+const selfToken = () => tokenFor(SELF_USER_ID);
+const otherToken = () => tokenFor(OTHER_USER_ID);
+const thirdToken = () => tokenFor(THIRD_USER_ID);
 
 describe('归属校验 · /api/alerts 按 id 端点 / 批量删除 / history', () => {
   const app = buildApp();
@@ -86,16 +91,25 @@ describe('归属校验 · /api/alerts 按 id 端点 / 批量删除 / history', (
     vi.restoreAllMocks();
   });
 
-  it('无 JWT 创建预警后可读；另一用户（JWT sub=7）GET/PUT/DELETE 同 id 一律 404 且不泄露存在性', async () => {
+  it('无 token 访问任何 /api/alerts 端点均 401', async () => {
+    const res = await request(app).get('/api/alerts/history');
+    expect(res.status).toBe(401);
+    expect(res.body.code).toBe('UNAUTHORIZED');
+  });
+
+  it('JWT 创建预警后可读；另一用户（JWT sub=8）GET/PUT/DELETE 同 id 一律 404 且不泄露存在性', async () => {
     const created = await request(app)
       .post('/api/alerts')
+      .set('Authorization', `Bearer ${selfToken()}`)
       .send({ symbol: '600519.SH', alertType: 'price_above', threshold: 1800 });
     expect(created.status).toBe(201);
     expect(created.body.data.userId).toBe(SELF_USER_ID);
     const id = created.body.data.id;
 
     // 自己可读
-    const selfGet = await request(app).get(`/api/alerts/${id}`);
+    const selfGet = await request(app)
+      .get(`/api/alerts/${id}`)
+      .set('Authorization', `Bearer ${selfToken()}`);
     expect(selfGet.status).toBe(200);
     expect(selfGet.body.data.id).toBe(id);
 
@@ -127,30 +141,47 @@ describe('归属校验 · /api/alerts 按 id 端点 / 批量删除 / history', (
     }
 
     // 规则未被他人修改或删除
-    const after = await request(app).get(`/api/alerts/${id}`);
+    const after = await request(app)
+      .get(`/api/alerts/${id}`)
+      .set('Authorization', `Bearer ${selfToken()}`);
     expect(after.status).toBe(200);
     expect(after.body.data.threshold).toBe(1800);
     expect(after.body.data.userId).toBe(SELF_USER_ID);
 
     // 归属者自己可改可删
-    const selfPut = await request(app).put(`/api/alerts/${id}`).send({ threshold: 1900 });
+    const selfPut = await request(app)
+      .put(`/api/alerts/${id}`)
+      .set('Authorization', `Bearer ${selfToken()}`)
+      .send({ threshold: 1900 });
     expect(selfPut.status).toBe(200);
     expect(selfPut.body.data.threshold).toBe(1900);
-    const selfDelete = await request(app).delete(`/api/alerts/${id}`);
+    const selfDelete = await request(app)
+      .delete(`/api/alerts/${id}`)
+      .set('Authorization', `Bearer ${selfToken()}`);
     expect(selfDelete.status).toBe(200);
-    expect((await request(app).get(`/api/alerts/${id}`)).status).toBe(404);
+    const afterDelete = await request(app)
+      .get(`/api/alerts/${id}`)
+      .set('Authorization', `Bearer ${selfToken()}`);
+    expect(afterDelete.status).toBe(404);
   });
 
-  it('他人预警（userId=7）对无 JWT 用户同样不可读/改/删；JWT 7 自己可读', async () => {
+  it('他人预警（userId=8）对第三用户（sub=9）不可读/改/删；JWT 8 自己可读', async () => {
     seedAlert(9301, OTHER_USER_ID);
 
-    const anonGet = await request(app).get('/api/alerts/9301');
-    const anonPut = await request(app).put('/api/alerts/9301').send({ threshold: 1 });
-    const anonDelete = await request(app).delete('/api/alerts/9301');
+    const thirdGet = await request(app)
+      .get('/api/alerts/9301')
+      .set('Authorization', `Bearer ${thirdToken()}`);
+    const thirdPut = await request(app)
+      .put('/api/alerts/9301')
+      .set('Authorization', `Bearer ${thirdToken()}`)
+      .send({ threshold: 1 });
+    const thirdDelete = await request(app)
+      .delete('/api/alerts/9301')
+      .set('Authorization', `Bearer ${thirdToken()}`);
 
-    expect(anonGet.status).toBe(404);
-    expect(anonPut.status).toBe(404);
-    expect(anonDelete.status).toBe(404);
+    expect(thirdGet.status).toBe(404);
+    expect(thirdPut.status).toBe(404);
+    expect(thirdDelete.status).toBe(404);
     expect(alertRules.get(9301)?.threshold).toBe(1800);
 
     const ownerGet = await request(app)
@@ -167,6 +198,7 @@ describe('归属校验 · /api/alerts 按 id 端点 / 批量删除 / history', (
 
     const res = await request(app)
       .post('/api/alerts/batch-delete')
+      .set('Authorization', `Bearer ${selfToken()}`)
       .send({ ids: [9401, 9402, 9403, 999999] });
 
     expect(res.status).toBe(200);
@@ -185,18 +217,22 @@ describe('归属校验 · /api/alerts 按 id 端点 / 批量删除 / history', (
     seedHistory(9503, SELF_USER_ID, '000001.SZ');
     seedHistory(9504, OTHER_USER_ID, '600519.SH');
 
-    const anon = await request(app).get('/api/alerts/history');
-    expect(anon.status).toBe(200);
-    expect(anon.body.data.history.map((h: { id: number }) => h.id).sort()).toEqual([9501, 9503]);
-    expect(anon.body.data.pagination.totalCount).toBe(2);
-    for (const h of anon.body.data.history) {
+    const self = await request(app)
+      .get('/api/alerts/history')
+      .set('Authorization', `Bearer ${selfToken()}`);
+    expect(self.status).toBe(200);
+    expect(self.body.data.history.map((h: { id: number }) => h.id).sort()).toEqual([9501, 9503]);
+    expect(self.body.data.pagination.totalCount).toBe(2);
+    for (const h of self.body.data.history) {
       expect(h.userId).toBe(SELF_USER_ID);
     }
 
-    const anonFiltered = await request(app).get('/api/alerts/history?symbol=000001.SZ');
-    expect(anonFiltered.status).toBe(200);
-    expect(anonFiltered.body.data.history.map((h: { id: number }) => h.id)).toEqual([9503]);
-    expect(anonFiltered.body.data.pagination.totalCount).toBe(1);
+    const selfFiltered = await request(app)
+      .get('/api/alerts/history?symbol=000001.SZ')
+      .set('Authorization', `Bearer ${selfToken()}`);
+    expect(selfFiltered.status).toBe(200);
+    expect(selfFiltered.body.data.history.map((h: { id: number }) => h.id)).toEqual([9503]);
+    expect(selfFiltered.body.data.pagination.totalCount).toBe(1);
 
     const other = await request(app)
       .get('/api/alerts/history')

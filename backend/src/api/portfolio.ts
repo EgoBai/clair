@@ -17,19 +17,17 @@
 import { Router, Request, Response } from 'express';
 import { db } from '../db/dbFactory';
 import { validateQuery, validateBody, validateParams, schemas } from '../middleware/validation';
-import { optionalAuthMiddleware, AuthenticatedRequest } from '../middleware/auth';
+import { authMiddleware, AuthenticatedRequest } from '../middleware/auth';
 
 /**
- * 本地单用户隔离（D80 补充裁决，2026-12-09）
+ * 服务端身份隔离（S4 强制鉴权）
  *
- * 背景：用户体系未启用，前端 authToken 恒为 null；若直接改强制鉴权会让
- * 自选/组合/风控三块对全部请求 401。故本地态采用单用户隔离：
- * - 有 JWT → ownerId = JWT sub（服务端解析，绝不信 req.body/req.query.userId）
- * - 无 JWT → ownerId = 'local-anonymous'（本地开发默认池）
+ * 历史：用户体系未启用时前端 authToken 恒为 null，本地态曾用
+ * optionalAuthMiddleware + 无 token 回落 'local-anonymous'。
+ * S4 起已切强制鉴权，请求必须带有效 Bearer token（无 token 由 authMiddleware 直接 401）。
+ * - ownerId = JWT sub（服务端解析，绝不信 req.body/req.query.userId）
  * - 组合只能被其 owner 读写；跨 owner 访问返回 404（不泄露存在性）
- *
- * 这不是安全边界的完整实现——用户体系上线后应改强制鉴权。
- * 当前形态仅用于本地开发，不对外服务（D82 已延迟线上部署）。
+ * 下方 LOCAL_ANONYMOUS_OWNER 仅作 getOwnerId 的防御性兜底（正常流程到不了）。
  */
 const LOCAL_ANONYMOUS_OWNER = 'local-anonymous';
 
@@ -40,16 +38,11 @@ function getOwnerId(req: Request): string {
 
 const router = Router();
 
-// 鉴权口径：此处用 optionalAuthMiddleware 而非 authMiddleware（强制鉴权）。
-// 为什么不用 authMiddleware：本项目用户体系**尚未启用**（前端 authToken 恒为 null，
-// 请求不带 Authorization 头），而 authMiddleware 无 token 直接 401，等于把组合
-// 功能对**全部**请求关死（实测 GET /api/portfolio 恒 401，功能完全不可用）。
-// optionalAuthMiddleware 有 token 则解析、无 token 放行。
+// 鉴权口径（S4 强制鉴权）：本路由所有端点先过 authMiddleware，无/无效 Bearer token
+// 一律 401；ownerId 只从服务端解析出的 JWT sub 取，绝不信任客户端传参。
 // 必须保留 '/portfolio' 路径收敛写法：本路由挂在 '/api' 前缀下，
 // 若写 router.use(middleware)（无路径），会误伤挂载于本路由之后的其它 /api 子路由。
-// TODO：用户体系正式启用（前端登录后会带 Authorization）时，必须切回
-// authMiddleware，否则任何人可读取他人持仓。
-router.use('/portfolio', optionalAuthMiddleware);
+router.use('/portfolio', authMiddleware);
 // ==================== 类型 ====================
 
 interface PortfolioPosition {
@@ -98,7 +91,7 @@ interface RawPosition {
 
 interface PortfolioData {
   id: number;
-  /** 服务端从 JWT sub 解析；无 token 时为 local-anonymous。绝不接受客户端传值 */
+  /** 服务端从 JWT sub 解析（强制鉴权后必有）；绝不接受客户端传值 */
   ownerId: string;
   name: string;
   description: string;

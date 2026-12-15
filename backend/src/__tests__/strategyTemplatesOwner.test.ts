@@ -1,9 +1,9 @@
 /**
  * E3 越权回归（IDOR）· /api/strategy-templates 身份来源与归属校验
  *
- * D80 补充裁决（DECISION_LOG.md）：本地单用户阶段不强制 401，但身份只能来自服务端
- * （有 JWT → optionalAuthMiddleware 解析出的 sub；无 JWT → 'local-anonymous'），
- * 绝不接受客户端 query/body 的 user_id；写操作（PUT/DELETE）必须校验 owner。
+ * S4 强制鉴权后：无/无效 token 一律 401；身份只来自服务端 JWT sub
+ * （getServerUserId(req) = sub），绝不接受客户端 query/body 的 user_id；
+ * 写操作（PUT/DELETE）必须校验 owner。
  *
  * 口径（与 notifications 单条资源一致）：
  *   - 可见范围 = is_system=true 或 user_id === serverUserId
@@ -272,16 +272,14 @@ beforeEach(() => {
 describe('E3 · strategy-templates 身份来源与归属校验', () => {
   // ---------- POST 创建：身份只来自服务端 ----------
 
-  it('POST 无 JWT + body.user_id=victim → 落库 user_id=local-anonymous（忽略 body）', async () => {
+  it('POST 无 JWT → 401 且不落库（强制鉴权）', async () => {
     const res = await request(makeApp())
       .post('/api/strategy-templates')
       .send({ ...validBody, user_id: 'victim' });
 
-    expect(res.status).toBe(200);
-    expect(res.body.dataSource).toBe('real');
-    expect(res.body.data.template.user_id).toBe('local-anonymous');
-    expect(h.rows).toHaveLength(1);
-    expect(h.rows[0].user_id).toBe('local-anonymous');
+    expect(res.status).toBe(401);
+    expect(res.body.code).toBe('UNAUTHORIZED');
+    expect(h.rows).toHaveLength(0);
   });
 
   it('POST JWT sub=alice + body.user_id=victim → 落库 user_id=alice', async () => {
@@ -298,8 +296,8 @@ describe('E3 · strategy-templates 身份来源与归属校验', () => {
 
   // ---------- PUT / DELETE：owner 校验，拒绝与不存在同响应 ----------
 
-  it('JWT alice PUT 他人自定义模板 → 404 与不存在同响应，数据未被修改', async () => {
-    seedCustom(10, 'local-anonymous');
+  it('JWT alice PUT 他人（bob）自定义模板 → 404 与不存在同响应，数据未被修改', async () => {
+    seedCustom(10, 'bob');
     const app = makeApp();
 
     const foreign = await request(app)
@@ -318,8 +316,8 @@ describe('E3 · strategy-templates 身份来源与归属校验', () => {
     expect(h.rows.find((r) => r.id === 10)?.name).toBe('自定义-10');
   });
 
-  it('JWT alice DELETE 他人自定义模板 → 404 与不存在同响应，记录仍在', async () => {
-    seedCustom(10, 'local-anonymous');
+  it('JWT alice DELETE 他人（bob）自定义模板 → 404 与不存在同响应，记录仍在', async () => {
+    seedCustom(10, 'bob');
     const app = makeApp();
 
     const foreign = await request(app)
@@ -377,12 +375,12 @@ describe('E3 · strategy-templates 身份来源与归属校验', () => {
 
   it('GET 列表 JWT alice 只看 is_system + 自己的，query.user_id 被忽略', async () => {
     seedSystem(1);
-    seedCustom(10, 'local-anonymous');
+    seedCustom(10, 'bob');
     seedCustom(20, 'alice');
     const app = makeApp();
 
     const withParam = await request(app)
-      .get('/api/strategy-templates?user_id=local-anonymous')
+      .get('/api/strategy-templates?user_id=bob')
       .set('Authorization', `Bearer ${tokenFor('alice')}`);
     const withoutParam = await request(app)
       .get('/api/strategy-templates')
@@ -395,14 +393,18 @@ describe('E3 · strategy-templates 身份来源与归属校验', () => {
     expect(withoutParam.body.data.templates.map((t: Row) => t.id).sort()).toEqual(ids);
   });
 
-  it('GET 列表无 JWT（本地用户）只看 is_system + local-anonymous 自己的，query.user_id 被忽略', async () => {
+  it('GET 列表 JWT bob 只看 is_system + bob 自己的，query.user_id 被忽略', async () => {
     seedSystem(1);
-    seedCustom(10, 'local-anonymous');
+    seedCustom(10, 'bob');
     seedCustom(20, 'alice');
     const app = makeApp();
 
-    const withParam = await request(app).get('/api/strategy-templates?user_id=alice');
-    const withoutParam = await request(app).get('/api/strategy-templates');
+    const withParam = await request(app)
+      .get('/api/strategy-templates?user_id=alice')
+      .set('Authorization', `Bearer ${tokenFor('bob')}`);
+    const withoutParam = await request(app)
+      .get('/api/strategy-templates')
+      .set('Authorization', `Bearer ${tokenFor('bob')}`);
 
     expect(withParam.status).toBe(200);
     const ids = withParam.body.data.templates.map((t: Row) => t.id).sort();
@@ -413,24 +415,26 @@ describe('E3 · strategy-templates 身份来源与归属校验', () => {
 
   it('GET 列表 include_system=false 只返回当前身份的自定义模板', async () => {
     seedSystem(1);
-    seedCustom(10, 'local-anonymous');
+    seedCustom(10, 'bob');
     seedCustom(20, 'alice');
     const app = makeApp();
 
     const alice = await request(app)
       .get('/api/strategy-templates?include_system=false')
       .set('Authorization', `Bearer ${tokenFor('alice')}`);
-    const local = await request(app).get('/api/strategy-templates?include_system=false');
+    const bob = await request(app)
+      .get('/api/strategy-templates?include_system=false')
+      .set('Authorization', `Bearer ${tokenFor('bob')}`);
 
     expect(alice.body.data.templates.map((t: Row) => t.id)).toEqual([20]);
-    expect(local.body.data.templates.map((t: Row) => t.id)).toEqual([10]);
+    expect(bob.body.data.templates.map((t: Row) => t.id)).toEqual([10]);
   });
 
   // ---------- GET /:id：可见性 ----------
 
   it('GET /:id 他人自定义模板 → 404 与不存在同响应；系统模板与自己可读', async () => {
     seedSystem(1);
-    seedCustom(10, 'local-anonymous');
+    seedCustom(10, 'bob');
     seedCustom(20, 'alice');
     const app = makeApp();
     const aliceAuth = `Bearer ${tokenFor('alice')}`;
@@ -449,25 +453,26 @@ describe('E3 · strategy-templates 身份来源与归属校验', () => {
     expect(own.status).toBe(200);
     expect(own.body.data.template.id).toBe(20);
 
-    // 本地无 JWT 用户：读不到 alice 的自定义模板，能读自己的
-    const localForeign = await request(app).get('/api/strategy-templates/20');
-    expect(localForeign.status).toBe(404);
-    const localOwn = await request(app).get('/api/strategy-templates/10');
-    expect(localOwn.status).toBe(200);
-    expect(localOwn.body.data.template.id).toBe(10);
+    // bob：读不到 alice 的自定义模板，能读自己的
+    const bobAuth = `Bearer ${tokenFor('bob')}`;
+    const bobForeign = await request(app).get('/api/strategy-templates/20').set('Authorization', bobAuth);
+    expect(bobForeign.status).toBe(404);
+    const bobOwn = await request(app).get('/api/strategy-templates/10').set('Authorization', bobAuth);
+    expect(bobOwn.status).toBe(200);
+    expect(bobOwn.body.data.template.id).toBe(10);
   });
 
   // ---------- clone：归属写入服务端身份 ----------
 
-  it('POST /:id/clone 忽略 body.user_id：无 JWT → local-anonymous，JWT alice → alice', async () => {
+  it('POST /:id/clone：无 JWT → 401 且不新增；JWT alice 忽略 body.user_id → 落库 alice', async () => {
     seedSystem(1);
     const app = makeApp();
 
-    const local = await request(app)
+    const noToken = await request(app)
       .post('/api/strategy-templates/1/clone')
-      .send({ user_id: 'victim', name: '本地副本' });
-    expect(local.status).toBe(200);
-    expect(local.body.data.template.user_id).toBe('local-anonymous');
+      .send({ user_id: 'victim', name: '未认证副本' });
+    expect(noToken.status).toBe(401);
+    expect(h.rows.some((r) => r.name === '未认证副本')).toBe(false);
 
     const alice = await request(app)
       .post('/api/strategy-templates/1/clone')
@@ -477,12 +482,11 @@ describe('E3 · strategy-templates 身份来源与归属校验', () => {
     expect(alice.body.data.template.user_id).toBe('alice');
 
     const byName = (n: string) => h.rows.find((r) => r.name === n);
-    expect(byName('本地副本')?.user_id).toBe('local-anonymous');
     expect(byName('alice副本')?.user_id).toBe('alice');
   });
 
-  it('POST /:id/clone 克隆他人自定义模板 → 404，不泄露内容、不新增记录', async () => {
-    seedCustom(10, 'local-anonymous', 'custom-local');
+  it('POST /:id/clone 克隆他人（bob）自定义模板 → 404，不泄露内容、不新增记录', async () => {
+    seedCustom(10, 'bob', 'custom-bob');
     const before = h.rows.length;
 
     const res = await request(makeApp())
@@ -500,22 +504,24 @@ describe('E3 · strategy-templates 身份来源与归属校验', () => {
   it('GET /stats/categories 只统计当前身份可见的模板（不泄露他人自定义模板存在）', async () => {
     seedSystem(1, 'value');
     seedSystem(2, 'value');
-    seedCustom(10, 'local-anonymous', 'custom-local');
+    seedCustom(10, 'bob', 'custom-bob');
     seedCustom(20, 'alice', 'custom-alice');
     const app = makeApp();
 
     const asAlice = await request(app)
       .get('/api/strategy-templates/stats/categories')
       .set('Authorization', `Bearer ${tokenFor('alice')}`);
-    const asLocal = await request(app).get('/api/strategy-templates/stats/categories');
+    const asBob = await request(app)
+      .get('/api/strategy-templates/stats/categories')
+      .set('Authorization', `Bearer ${tokenFor('bob')}`);
 
     const toMap = (stats: Array<Row>) =>
       Object.fromEntries(stats.map((s) => [s.category, Number(s.count)]));
 
     expect(asAlice.status).toBe(200);
     expect(toMap(asAlice.body.data.stats)).toEqual({ value: 2, 'custom-alice': 1 });
-    expect(toMap(asLocal.body.data.stats)).toEqual({ value: 2, 'custom-local': 1 });
-    expect(toMap(asAlice.body.data.stats)['custom-local']).toBeUndefined();
-    expect(toMap(asLocal.body.data.stats)['custom-alice']).toBeUndefined();
+    expect(toMap(asBob.body.data.stats)).toEqual({ value: 2, 'custom-bob': 1 });
+    expect(toMap(asAlice.body.data.stats)['custom-bob']).toBeUndefined();
+    expect(toMap(asBob.body.data.stats)['custom-alice']).toBeUndefined();
   });
 });

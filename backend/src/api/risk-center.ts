@@ -19,23 +19,15 @@ import { Router, Request, Response } from 'express';
 import { asyncHandler, sendSuccess } from '../utils/apiResponse';
 import { getDb } from '../db/dbFactory';
 import { getDefaultPortfolio } from './portfolio';
-import { optionalAuthMiddleware } from '../middleware/auth';
+import { authMiddleware } from '../middleware/auth';
 
 const router = Router();
 
-// 鉴权口径：此处用 optionalAuthMiddleware 而非 authMiddleware（强制鉴权）。
-// 为什么不用 authMiddleware：本项目用户体系**尚未启用**（前端 authToken 恒为 null，
-// 请求不带 Authorization 头），authMiddleware 无 token 直接 401。本端点的强制鉴权
-// 是后加的，直接让 GET /api/risk-center/portfolio 对全部请求 401，并把 CI 的
-// Unit tests (vitest) 打红（fabricatedEndpointsRemoved.test.ts 断言该端点 200 +
-// dataSource:'unavailable'）——属功能回归。optionalAuthMiddleware 有 token 则解析、
-// 无 token 放行，恢复端点可用。
+// 鉴权口径（S4 强制鉴权）：本路由所有端点先过 authMiddleware，无/无效 Bearer token
+// 一律 401（此前因用户体系未启用曾临时用 optionalAuthMiddleware 放行，S4 已切回）。
 // 必须保留 '/risk-center' 路径收敛写法：本路由挂在 '/api' 前缀下，
-// 若写 router.use(middleware)（无路径），会误伤挂载在其后的其它 /api 子路由
-// （watchlist.ts 与 portfolio.ts 的注释都记载过这个坑）。
-// TODO：用户体系正式启用（前端登录后会带 Authorization）时，必须切回
-// authMiddleware，否则任何人可读取他人持仓。
-router.use('/risk-center', optionalAuthMiddleware);
+// 若写 router.use(middleware)（无路径），会误伤挂载在其后的其它 /api 子路由。
+router.use('/risk-center', authMiddleware);
 
 const TRADING_DAYS = 252;
 

@@ -27,6 +27,7 @@ import sectorAnalysisRouter from '../api/sector-analysis';
 import industryChainRouter from '../api/industryChain';
 import riskCenterRouter from '../api/risk-center';
 import { getDefaultPortfolio } from '../api/portfolio';
+import { signAccessToken } from '../middleware/auth';
 import { getDb, initDatabase } from '../db/dbFactory';
 
 /**
@@ -283,21 +284,29 @@ describe('P0-FABRICATE · /api/compare/radar：雷达分不再凭空生成', () 
 
 describe('P0-FABRICATE · /api/risk-center/portfolio：编造持仓已清除', () => {
   const app = buildApp(riskCenterRouter);
+  // S4 强制鉴权：risk-center 需 Bearer token
+  const AUTH = `Bearer ${signAccessToken({ sub: 'user_test_1', email: 't@example.com', roles: ['user'] })}`;
 
   it('getDefaultPortfolio() 返回空（DB 无 portfolio 表，不做默认组合兜底）', async () => {
     const positions = await getDefaultPortfolio();
     expect(positions).toEqual([]);
   });
 
-  it('端点返回 dataSource=unavailable + 空 holdings，绝不吐编造持仓', async () => {
+  it('无 token 访问 → 401（S4 强制鉴权）', async () => {
     const res = await request(app).get('/api/risk-center/portfolio');
+    expect(res.status).toBe(401);
+    expect(res.body.code).toBe('UNAUTHORIZED');
+  });
+
+  it('端点返回 dataSource=unavailable + 空 holdings，绝不吐编造持仓', async () => {
+    const res = await request(app).get('/api/risk-center/portfolio').set('Authorization', AUTH);
     expect(res.status).toBe(200);
     expect(res.body.data.dataSource).toBe('unavailable');
     expect(res.body.data.holdings).toEqual([]);
   });
 
   it('响应中不出现旧实现那 4 个编造持仓的任何字段', async () => {
-    const res = await request(app).get('/api/risk-center/portfolio');
+    const res = await request(app).get('/api/risk-center/portfolio').set('Authorization', AUTH);
     const raw = JSON.stringify(res.body);
 
     // 旧 initDefaultPortfolios() 写死的成本价/数量/买入日期
@@ -309,7 +318,7 @@ describe('P0-FABRICATE · /api/risk-center/portfolio：编造持仓已清除', (
   });
 
   it('绝不再出现 dataSource:"real"（那是把编造仓位冒充真实持仓的根源）', async () => {
-    const res = await request(app).get('/api/risk-center/portfolio');
+    const res = await request(app).get('/api/risk-center/portfolio').set('Authorization', AUTH);
     expect(res.body.data.dataSource).not.toBe('real');
     expect(res.body.data.dataSource).not.toBe('partial');
   });

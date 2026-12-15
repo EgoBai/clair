@@ -8,16 +8,15 @@ import { NotificationType, NotificationChannel, NotificationPriority } from '../
 import { templateManager } from '../services/notification/templates';
 
 import { sendHonestEnvelope } from '../utils/apiResponse';
-import { optionalAuthMiddleware } from '../middleware/auth';
+import { authMiddleware, requireRole } from '../middleware/auth';
 import { getServerUserId } from '../utils/serverIdentity';
 const router = Router();
 
-// 鉴权口径（D80 补充裁决，本地单用户隔离阶段）：
-// optionalAuthMiddleware 有 JWT 则解析 req.userId，无 token 放行（不强制 401）；
-// 所有读写一律用 getServerUserId(req) 取服务端身份，忽略 req.params.userId /
-// req.body.userId（路由路径 /user/:userId/... 仅为兼容前端调用而保留）。
-// 用户体系上线后应切回 authMiddleware。
-router.use(optionalAuthMiddleware);
+// 鉴权口径（S4 强制鉴权）：本路由所有端点先过 authMiddleware，
+// 无/无效 Bearer token 一律 401；所有读写一律用 getServerUserId(req) 取服务端身份，
+// 忽略 req.params.userId / req.body.userId（路由路径 /user/:userId/... 仅为兼容前端调用而保留）。
+// 广播端点 POST /batch 额外要求 admin 角色（requireRole('admin')，普通用户 403）。
+router.use(authMiddleware);
 
 /**
  * 诚实数据契约发送器（本文件统一出口）：顶层 dataSource 与 data 内同源。
@@ -259,11 +258,10 @@ router.get('/templates/list', (_req: Request, res: Response) => {
   }
 });
 
-// 批量创建通知
-// 注意：本端点语义是「向多个 userId 广播」，userIds 由请求体显式给出，
-// 既有契约测试 notificationAPI.test.ts 断言返回长度等于 userIds.length。
-// 本阶段不改其契约；用户体系上线后（S4）应改用 authMiddleware + 管理员角色校验。
-router.post('/batch', (req: Request, res: Response) => {
+// 批量创建通知（仅管理员）
+// 语义是「向多个 userId 广播」，userIds 由请求体显式给出；
+// S4 起本端点要求 admin 角色（requireRole('admin')）：普通用户 403、无 token 401。
+router.post('/batch', requireRole('admin'), (req: Request, res: Response) => {
   try {
     const { userIds, type, title, body, channels, priority, data } = req.body;
 

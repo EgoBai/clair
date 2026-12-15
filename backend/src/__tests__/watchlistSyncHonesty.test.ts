@@ -11,14 +11,15 @@
  *   既丢数据又谎报（诚实红线）。
  *
  * 本测试只 mock 上游 db/queryCache，路由模块 import 真身（../api/watchlist）。
- * 用真实 JWT（sub 为数字串）过 optionalAuthMiddleware，映射到 userId=1。
+ * S4 强制鉴权：带真实 JWT（sub='1'）过 authMiddleware，服务端身份即字符串 '1'
+ * （watchlist.user_id 为 varchar，字符串身份原样落库）。
  *
  * 三条强制用例：
  *   - insert 全失败 → success:false 且 synced:0（红：旧实现会返回 true/N）
  *   - insert 全成功 → success:true 且 synced 正确（对照，证明未误伤）
  *   - 部分失败 → failed>0 且 message 含失败数
- * 另加：无 token → 服务端默认用户 1（200；D80 补充裁决本地单用户隔离，原为 403）、
- *       清空不再无条件发生（防丢数据）。跨用户隔离契约见 watchlistLocalIsolation.test.ts。
+ * 另加：无 token → 401（强制鉴权，不写库）、清空不再无条件发生（防丢数据）。
+ * 跨用户隔离契约见 watchlistLocalIsolation.test.ts。
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import express from 'express';
@@ -168,15 +169,21 @@ describe('POST /api/watchlist/sync —— 假同步诚实红线', () => {
     expect(String(res.body.message)).toContain('1 只失败');
   });
 
-  // 契约变更（D80 补充裁决 · 本地单用户隔离）：无 JWT 不再 403，
-  // 而是落到服务端默认用户 user_id=1（与 alerts / serverIdentity 同口径）。
-  it('无 token → 服务端默认用户（200，写入 user_id=1）', async () => {
+  // 契约变更（S4 强制鉴权）：无 token 不再落到默认用户，而是 401 且不写库。
+  it('无 token → 401（不写入任何自选股）', async () => {
     const res = await postSync(makeApp(), false);
+    expect(res.status).toBe(401);
+    expect(res.body.code).toBe('UNAUTHORIZED');
+    expect(h.insertCalls).toBe(0);
+    expect(h.insertedUserIds).toEqual([]);
+  });
+
+  it('带 token（sub=1）写入的 user_id 为服务端 JWT 身份字符串', async () => {
+    const res = await postSync(makeApp(), true);
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
-    expect(res.body.synced).toBe(2);
     expect(h.insertCalls).toBe(2);
-    expect(h.insertedUserIds).toEqual([1, 1]);
+    expect(h.insertedUserIds).toEqual(['1', '1']);
   });
 
   it('幂等 upsert：不无条件 del 清空，已有股票不重复 insert', async () => {

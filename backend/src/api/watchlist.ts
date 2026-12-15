@@ -8,62 +8,31 @@ import { db } from '../db/dbFactory';
 import { validateQuery, validateBody, validateParams, schemas } from '../middleware/validation';
 import { asyncHandler, sendSuccess, sendNotFound } from '../utils/apiResponse';
 import { queryCache } from '../utils/queryCache';
-import { optionalAuthMiddleware, AuthenticatedRequest } from '../middleware/auth';
-import { getServerNumericUserId } from '../utils/serverIdentity';
+import { authMiddleware, AuthenticatedRequest } from '../middleware/auth';
 
 const router = Router();
 
-// 鉴权口径（D80 补充裁决 + 本地单用户隔离阶段）：
-// 此处用 optionalAuthMiddleware 而非 authMiddleware（强制鉴权）。
-// 为什么不用 authMiddleware：本项目用户体系**尚未启用**（LoginPage 未挂路由），
-// 前端 services/api.ts 的 authToken 恒为 null，请求永远不带 Authorization 头；
-// 而 authMiddleware 在无 token 时直接 401/403，等于把自选股功能对**全部**请求关死
-// （实测无登录时 GET/POST/DELETE/PATCH /api/watchlist 全部 403 IDENTITY_UNMAPPED，
-//  前端「云备份」完全不可用）。optionalAuthMiddleware 有 token 则解析、无 token 放行。
-// 身份只从服务端取（见 getAuthUserId）：无 JWT → 服务端默认本地用户 1；
-// 有 JWT → 按 token 主体映射；绝不信任 req.query.userId / req.body.userId。
+// 鉴权口径（S4 强制鉴权）：
+// 本路由所有端点先过 authMiddleware，无/无效 Bearer token 一律 401；
+// 身份只从服务端取（见 getAuthUserId：JWT sub 字符串，watchlist.user_id 列为 varchar），
+// 绝不信任 req.query.userId / req.body.userId。
 // 注意：本路由挂在 '/api' 前缀下，若写成 router.use(middleware)（无路径），
 // Express 会让所有落入本路由的 /api/* 请求先过中间件，误伤挂载在其后的其它
 // /api 子路由——因此必须保留 '/watchlist' 路径收敛写法。
-// TODO：用户体系正式启用（前端登录后会带 Authorization）时，必须切回
-// authMiddleware（D80 补充裁决：强制鉴权与用户体系合并到 S4），
-// 否则本地态任何人可读写默认用户 1 的自选股（范围仅限本地单用户，不对外暴露）。
-router.use('/watchlist', optionalAuthMiddleware);
+router.use('/watchlist', authMiddleware);
 
 /**
- * 从服务端确定数据库用户ID（F05 + D80 补充裁决：本地单用户隔离）
+ * 从服务端确定数据库用户ID（F05 + S4 强制鉴权）
  * 绝不信任 req.query.userId / req.body.userId，避免越权（IDOR）
  *
- * 兼容两种主体：
- * 1) sub 本身即数据库 users.id（数字）
- * 2) sub 为内存用户体系的字符串ID → 用 token 中的 email 到 users 表反查数字ID
- * 两者都取不到时返回 null（fail-closed：已登录但身份无法映射 → 403）
- *
- * 无 JWT（本地单用户/未登录）→ 服务端默认用户 id = 1（getServerNumericUserId，
- * 与 alerts 的本地匿名池同口径 LOCAL_ANONYMOUS_NUMERIC_ID），不再返回 null 403。
+ * 真实用户 sub 形如 `user_${ts}_${rand}` 的字符串，watchlist.user_id 为 varchar，
+ * 直接用 JWT sub 作为服务端身份字符串；取不到（正常流程到不了，authMiddleware 已拦截）
+ * 返回 null（fail-closed：403）。
  */
-async function getAuthUserId(req: Request): Promise<number | null> {
+function getAuthUserId(req: Request): string | null {
   const aReq = req as AuthenticatedRequest;
   const sub = aReq.userId;
-  // 无 JWT：服务端默认用户 1（不接受客户端传参）；有 JWT 走下方原映射逻辑
-  if (!sub) return getServerNumericUserId(req);
-
-  const numeric = parseInt(sub, 10);
-  if (Number.isFinite(numeric) && numeric > 0 && String(numeric) === sub) {
-    return numeric;
-  }
-
-  const email = aReq.userEmail;
-  if (!email) return null;
-
-  const row = await db.connection('users')
-    .where('email', email)
-    .select('id')
-    .first()
-    .catch(() => null);
-
-  const dbId = row?.id ? parseInt(String(row.id), 10) : NaN;
-  return Number.isFinite(dbId) && dbId > 0 ? dbId : null;
+  return typeof sub === 'string' && sub.length > 0 ? sub : null;
 }
 
 /**
@@ -83,7 +52,7 @@ function sendUnauthorized(res: Response): Response {
  */
 router.get('/watchlist', validateQuery(schemas.watchlistQuery), async (req: Request, res: Response) => {
   try {
-    const userId = await getAuthUserId(req);
+    const userId = getAuthUserId(req);
     if (userId === null) return sendUnauthorized(res);
     const groupId = req.query.groupId as string;
     const cacheKey = `watchlist:${userId}:${groupId || 'all'}`;
@@ -187,7 +156,7 @@ router.get('/watchlist', validateQuery(schemas.watchlistQuery), async (req: Requ
 router.post('/watchlist', validateBody(schemas.watchlistAdd), async (req: Request, res: Response) => {
   try {
     const { symbol, notes, groupId = 'default' } = req.body;
-    const userId = await getAuthUserId(req);
+    const userId = getAuthUserId(req);
     if (userId === null) return sendUnauthorized(res);
 
     if (!symbol) {
@@ -248,7 +217,7 @@ router.post('/watchlist', validateBody(schemas.watchlistAdd), async (req: Reques
 router.delete('/watchlist/:symbol', validateParams(schemas.stockSymbol), async (req: Request, res: Response) => {
   try {
     const { symbol } = req.params;
-    const userId = await getAuthUserId(req);
+    const userId = getAuthUserId(req);
     if (userId === null) return sendUnauthorized(res);
 
     const stock = await db.getStockBySymbol(symbol);
@@ -284,7 +253,7 @@ router.patch('/watchlist/:symbol', validateParams(schemas.stockSymbol), validate
   try {
     const { symbol } = req.params;
     const { notes, groupId, sortIndex } = req.body;
-    const userId = await getAuthUserId(req);
+    const userId = getAuthUserId(req);
     if (userId === null) return sendUnauthorized(res);
 
     const stock = await db.getStockBySymbol(symbol);
@@ -322,7 +291,7 @@ router.patch('/watchlist/:symbol', validateParams(schemas.stockSymbol), validate
 router.put('/watchlist/reorder', validateBody(schemas.watchlistReorder), async (req: Request, res: Response) => {
   try {
     const { items } = req.body; // [{ symbol, sortIndex, groupId }]
-    const userId = await getAuthUserId(req);
+    const userId = getAuthUserId(req);
     if (userId === null) return sendUnauthorized(res);
 
     if (!Array.isArray(items) || items.length === 0) {
@@ -355,7 +324,7 @@ router.put('/watchlist/reorder', validateBody(schemas.watchlistReorder), async (
 router.post('/watchlist/groups', validateBody(schemas.watchlistGroupCreate), async (req: Request, res: Response) => {
   try {
     const { name } = req.body;
-    const userId = await getAuthUserId(req);
+    const userId = getAuthUserId(req);
     if (userId === null) return sendUnauthorized(res);
 
     if (!name?.trim()) {
@@ -402,7 +371,7 @@ router.delete('/watchlist/groups/:id', validateParams(schemas.watchlistGroupDele
       return res.status(400).json({ success: false, error: '默认分组不能删除' });
     }
 
-    const userId = await getAuthUserId(req);
+    const userId = getAuthUserId(req);
     if (userId === null) return sendUnauthorized(res);
 
     // F05: 归属校验 — 分组不存在或不属于当前用户，统一返回 404（不泄露资源是否存在）
@@ -443,7 +412,7 @@ router.delete('/watchlist/groups/:id', validateParams(schemas.watchlistGroupDele
 router.post('/watchlist/sync', async (req: Request, res: Response) => {
   try {
     const { groups } = req.body; // [{id, name, stocks: [{symbol, name, market}]}]
-    const userId = await getAuthUserId(req);
+    const userId = getAuthUserId(req);
     if (userId === null) return sendUnauthorized(res);
 
     if (!groups || !Array.isArray(groups)) {
