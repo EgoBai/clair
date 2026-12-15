@@ -84,6 +84,8 @@ interface RateLimitOptions {
   skipPaths?: string[];  // 跳过的路径
 }
 
+let limiterInstanceSeq = 0;
+
 /**
  * 创建限流中间件
  */
@@ -95,13 +97,21 @@ export function rateLimit(options: RateLimitOptions = {}) {
     skipPaths = ['/health'],
   } = options;
 
+  // 每个限流器实例独立命名空间：bucket key = `${scope}:${客户端IP}`。
+  // 此前所有实例共用同一个 limiter 存储、key 仅取 IP —— 而 app.ts:195 的全局
+  // apiRateLimit（120/分）在每个请求上都会给同一 IP 的计数 +1，于是同一分钟累计
+  // 请求超过 10 后，loginRateLimit（max 10）/ registerRateLimit（max 3）会把正常
+  // 登录、注册误判为超限直接 429（syncRateLimit max 5 同样被全局计数拖垮）。
+  // 命名空间让「每 IP 每限流器」各算各的桶；过期清理仍走共享的 limiter。
+  const scope = `rl#${++limiterInstanceSeq}`;
+
   return (req: Request, res: Response, next: NextFunction) => {
     // 跳过指定路径
     if (skipPaths.some((p) => req.path.startsWith(p))) {
       return next();
     }
 
-    const key = limiter.getClientKey(req);
+    const key = `${scope}:${limiter.getClientKey(req)}`;
     const result = limiter.check(key, max, windowMs);
 
     // 设置响应头

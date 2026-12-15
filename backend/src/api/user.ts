@@ -9,6 +9,7 @@ import { randomBytes } from 'crypto';
 import bcrypt from 'bcryptjs';
 import { signAccessToken, generateRefreshToken, consumeRefreshToken } from '../middleware/auth';
 import { validateBody, validateQuery, schemas } from '../middleware/validation';
+import { loginRateLimit, registerRateLimit } from '../middleware/rateLimit';
 
 import { sendHonestEnvelope } from '../utils/apiResponse';
 const router = Router();
@@ -252,7 +253,7 @@ function authMiddleware(req: Request, res: Response, next: NextFunction) {
  * 用户注册
  * POST /api/user/register
  */
-router.post('/user/register', async (req: Request, res: Response) => {
+router.post('/user/register', registerRateLimit, async (req: Request, res: Response) => {
   try {
     const { email, phone, password, nickname } = req.body;
 
@@ -332,7 +333,7 @@ router.post('/user/register', async (req: Request, res: Response) => {
  * 用户登录
  * POST /api/user/login
  */
-router.post('/user/login', async (req: Request, res: Response) => {
+router.post('/user/login', loginRateLimit, async (req: Request, res: Response) => {
   try {
     const { email, phone, password } = req.body;
 

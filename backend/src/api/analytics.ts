@@ -138,7 +138,12 @@ router.get('/analytics/events', asyncHandler(async (req: Request, res: Response)
   }
 
   const limitNum = parseInt(limit as string, 10);
-  const recent = filtered.slice(-limitNum).reverse();
+  // 隐私收口：事件在内存中仍保留 ip / userAgent（内部留存用），但读接口只回传
+  // 脱敏投影 —— 此前 recent 是完整事件对象，任何调用者都能原样拿到客户端 IP/UA。
+  const recent = filtered.slice(-limitNum).reverse().map((e) => {
+    const { ip: _ip, userAgent: _ua, ...safe } = e;
+    return safe;
+  });
 
   sendHonest(res, recent.length > 0 ? 'real' : 'unavailable', {
     events: recent,
