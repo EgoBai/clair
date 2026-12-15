@@ -7,6 +7,7 @@ import axios, { AxiosInstance, AxiosRequestConfig, AxiosResponse } from 'axios';
 import logger from '../utils/logger';
 import { API_BASE_URL as AXIOS_BASE_URL } from '../config/apiBase';
 import { classifyAxiosError, normalizeApiPath, recordNotDeployed } from './apiGateway';
+import { getAuthToken, handleUnauthorized } from '../utils/authToken';
 import {
   type ApiResponse,
   type StockWithQuote,
@@ -171,6 +172,9 @@ class ApiService {
   }
 
   constructor() {
+    // 启动即从 localStorage 同步令牌：页面刷新后 axios 请求同样自动带 Authorization，
+    // 不再依赖调用方记得调用 setAuthToken（登录/登出/刷新仍会显式同步）。
+    this.authToken = getAuthToken();
     this.client = axios.create({
       baseURL: API_BASE_URL,
       timeout: REQUEST_TIMEOUT,
@@ -211,6 +215,12 @@ class ApiService {
 
         if (status === 429) {
           logger.warn(`[API] 限流: ${url}`);
+        } else if (status === 401) {
+          // 401：令牌缺失/过期 → 清除本地失效令牌并交由统一出口处理
+          // （运行时 main.tsx 注册的 handler 负责跳登录页；单测中无 handler，仅清 token）。
+          // 登录/注册/刷新端点不走 axios，因此无需豁免判断。
+          this.setAuthToken(null);
+          handleUnauthorized();
         } else if (status != null && status >= 500) {
           logger.error(`[API] 服务器错误: ${status} ${url}`);
         } else if (axios.isAxiosError(error) && !error.response) {

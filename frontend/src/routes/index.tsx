@@ -63,10 +63,16 @@ const MacroHubPage = lazy(() => import('../pages/MacroHubPage'));
 // 404
 const NotFoundPage = lazy(() => import('../pages/NotFoundPage'));
 
+// S4 用户体系：登录/注册页（位于 AppLayout 之外，独立全屏，不被侧栏/导航挡住）
+const LoginPage = lazy(() => import('../pages/LoginPage'));
+
 // 路由配置 — 使用 AppLayout 作为布局路由，SafePage 包裹每个页面（含 ErrorBoundary + Suspense）
 export const AppRoutes = () => {
   return (
     <Routes>
+      {/* 登录/注册：独立于 AppLayout（无侧栏/搜索），未登录也可达 */}
+      <Route path="login" element={<SafePage component={LoginPage} name="登录" />} />
+
       <Route path="/" element={<AppLayout />}>
         {/* 核心循环 */}
         <Route index element={<SafePage component={DiscoverPage} name="发掘" />} />

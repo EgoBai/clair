@@ -11,12 +11,95 @@ import { SettingOutlined, GithubOutlined } from '@ant-design/icons';
 import { Tooltip, Modal, Typography } from 'antd';
 import FloatingChat from '../AI/FloatingChat';
 import { apiService, type StockSearchParams } from '../../services/api';
-import { getRoutePath } from '../../routes/paths';
+import { getRoutePath, ROUTE_PATHS } from '../../routes/paths';
 import { searchPages } from '../../config/pageIndex';
 import { resolveBuildInfo, formatBuildInfoLabel, type BuildInfo } from '../../config/buildInfo';
+import {
+  getAuthToken,
+  getStoredUser,
+  clearAuthTokens,
+  type StoredAuthUser,
+} from '../../utils/authToken';
 import '../../styles/responsive.css';
 
 const { Text, Link } = Typography;
+
+/**
+ * 顶部「登录 / 退出」最小入口（S4 用户体系）。
+ * - 未登录：显示「登录」按钮 → 进入 /login；
+ * - 已登录：显示 昵称/邮箱 + 「退出」→ POST /api/user/logout（尽力而为）→ 清本地令牌
+ *   → 同步清空 axios 令牌 → 回首页。
+ * 令牌状态取自 utils/authToken（localStorage），并监听 storage 事件实现跨标签页同步。
+ */
+export const AuthEntry: React.FC = () => {
+  const navigate = useNavigate();
+  const [token, setToken] = useState<string | null>(() => getAuthToken());
+  const [user, setUser] = useState<StoredAuthUser | null>(() => getStoredUser());
+  const [loggingOut, setLoggingOut] = useState(false);
+
+  useEffect(() => {
+    const sync = () => {
+      setToken(getAuthToken());
+      setUser(getStoredUser());
+    };
+    window.addEventListener('storage', sync);
+    return () => window.removeEventListener('storage', sync);
+  }, []);
+
+  const handleLogout = useCallback(async () => {
+    if (loggingOut) return;
+    setLoggingOut(true);
+    try {
+      // 通知后端注销（Authorization 由全局 fetch 包装器自动携带）；失败也继续本地登出
+      await fetch('/api/user/logout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+    } catch {
+      /* 网络异常/后端不可达：本地令牌仍必须清除 */
+    }
+    clearAuthTokens();
+    apiService.setAuthToken(null);
+    setToken(null);
+    setUser(null);
+    setLoggingOut(false);
+    navigate(ROUTE_PATHS.HOME, { replace: true });
+  }, [loggingOut, navigate]);
+
+  if (!token) {
+    return (
+      <div className="auth-entry" data-testid="auth-entry">
+        <button
+          type="button"
+          className="auth-entry-btn auth-entry-btn--primary"
+          data-testid="auth-login-entry"
+          onClick={() => navigate(ROUTE_PATHS.LOGIN)}
+        >
+          登录
+        </button>
+      </div>
+    );
+  }
+
+  const displayName = user?.nickname || user?.email || '已登录';
+  return (
+    <div className="auth-entry" data-testid="auth-entry">
+      <span className="auth-entry-user" title={user?.email || displayName} data-testid="auth-entry-user">
+        {displayName}
+      </span>
+      <button
+        type="button"
+        className="auth-entry-btn"
+        data-testid="auth-logout-entry"
+        onClick={handleLogout}
+        disabled={loggingOut}
+      >
+        {loggingOut ? '退出中…' : '退出'}
+      </button>
+    </div>
+  );
+};
+
 
 export const AppLayout: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
   const _navigate = useNavigate();
@@ -88,7 +171,12 @@ export const AppLayout: React.FC<{ children?: React.ReactNode }> = ({ children }
         
         <main className="app-content">
           <header className="global-search-header">
-            <GlobalSearch onSearch={handleGlobalSearch} onSelect={handleGlobalSelect} />
+            <div className="global-search-header-inner">
+              <div className="global-search-slot">
+                <GlobalSearch onSearch={handleGlobalSearch} onSelect={handleGlobalSelect} />
+              </div>
+              <AuthEntry />
+            </div>
           </header>
           <div className="content-wrapper">
             {/*
@@ -244,6 +332,70 @@ export const AppLayout: React.FC<{ children?: React.ReactNode }> = ({ children }
           padding: var(--space-3) var(--space-6);
           display: flex;
           justify-content: center;
+        }
+
+        .global-search-header-inner {
+          width: 100%;
+          max-width: 680px;
+          display: flex;
+          align-items: center;
+          gap: 12px;
+        }
+
+        .global-search-slot {
+          flex: 1;
+          min-width: 0;
+          display: flex;
+          justify-content: center;
+        }
+
+        .auth-entry {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          flex-shrink: 0;
+        }
+
+        .auth-entry-user {
+          max-width: 140px;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+          font-size: 13px;
+          color: var(--text-secondary, #94a3b8);
+        }
+
+        .auth-entry-btn {
+          padding: 6px 14px;
+          border-radius: 8px;
+          border: 1px solid var(--border-default, #334155);
+          background: var(--bg-elevated, #1e293b);
+          color: var(--text-primary, #e2e8f0);
+          font-size: 13px;
+          line-height: 1.4;
+          cursor: pointer;
+          transition: border-color .15s, color .15s, background .15s;
+        }
+
+        .auth-entry-btn:hover:not(:disabled) {
+          border-color: var(--accent-solid, #3b82f6);
+          color: var(--accent-solid, #3b82f6);
+        }
+
+        .auth-entry-btn:disabled {
+          opacity: 0.6;
+          cursor: default;
+        }
+
+        .auth-entry-btn--primary {
+          background: var(--accent-solid, #3b82f6);
+          border-color: var(--accent-solid, #3b82f6);
+          color: var(--text-on-accent, #ffffff);
+        }
+
+        .auth-entry-btn--primary:hover:not(:disabled) {
+          color: var(--text-on-accent, #ffffff);
+          filter: brightness(1.08);
         }
 
         @media (max-width: 768px) {

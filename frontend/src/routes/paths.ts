@@ -52,6 +52,8 @@ export const ROUTE_PATHS = {
   KNOWLEDGE: '/knowledge',
   // P0-ACTIVATE：大宗交易（后端 /api/block-trades 已就绪，此前前端零入口）
   BLOCK_TRADES: '/block-trades',
+  // S4 用户体系：登录/注册页（AppLayout 之外，独立全屏页；不进侧栏导航）
+  LOGIN: '/login',
 } as const;
 
 // 路由配置类型

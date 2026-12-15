@@ -139,22 +139,45 @@ if (typeof window !== 'undefined') {
   installApiStatusInterceptor();
 }
 
-if (typeof window !== 'undefined' && !isDev && !IS_SHOWCASE) {
-  const originalFetch = window.fetch;
-  window.fetch = function(input: RequestInfo | URL, init?: RequestInit) {
-    let url = typeof input === 'string' ? input : input instanceof Request ? input.url : input.toString();
-    if (url.startsWith('/api/')) {
-      url = API_BASE + url;
-    }
-    if (typeof input === 'string') {
-      return originalFetch(url, init);
-    }
-    return originalFetch(new Request(url, input as RequestInit), init);
-  } as typeof fetch;
+// ==================== 全局 fetch 认证包装器（S4 用户体系） ====================
+// 无条件安装（dev 也要装）：dev 下不重写地址（走 Vite proxy），但仍需给 `/api/...`
+// 请求注入 `Authorization: Bearer <accessToken>`，否则所有走 fetch 的私有接口
+// 在本地也会 401。生产非 showcase 额外保留原有的 `VITE_API_BASE` 前缀重写。
+// 401 处理（先 refresh 重放一次，失败则清 token + 跳登录页）也在包装器内完成。
+if (typeof window !== 'undefined' && !IS_SHOWCASE) {
+  installGlobalFetchAuth({
+    apiBase: API_BASE,
+    rewriteApiBase: !isDev,
+    showcase: IS_SHOWCASE,
+  });
+}
+
+// 启动时把本地持久化的 accessToken 同步给 axios 实例（services/api.ts），
+// 让 axios 发出的请求与 fetch 一样携带 Authorization。
+apiService.setAuthToken(getAuthToken());
+
+// 401 统一出口：清 token 后由这里负责同步 axios 并真正跳转登录页。
+// 保留 basename（生产/Pages 部署 BASE_URL 为 `/clair/`）：登录页地址 = `${BASE_URL}login`。
+if (typeof window !== 'undefined' && !IS_SHOWCASE) {
+  setUnauthorizedHandler(() => {
+    apiService.setAuthToken(null);
+    if (typeof window === 'undefined') return;
+    const pathname = window.location.pathname || '/';
+    // 已在登录页：不重复跳转
+    if (/\/login\/?$/.test(pathname)) return;
+    const base = (import.meta.env.BASE_URL || '/').replace(/\/+$/, ''); // '' 或 '/clair'
+    const relativePath =
+      base && pathname.startsWith(base) ? pathname.slice(base.length) || '/' : pathname;
+    const from = `${relativePath}${window.location.search || ''}`;
+    window.location.assign(`${base}/login?from=${encodeURIComponent(from)}`);
+  });
 }
 
 import React, { useRef, useCallback, useState, useEffect } from 'react';
 import { installApiStatusInterceptor } from './services/apiGateway';
+import { apiService } from './services/api';
+import { getAuthToken, setUnauthorizedHandler } from './utils/authToken';
+import { installGlobalFetchAuth } from './utils/api';
 import ReactDOM from 'react-dom/client';
 import { BrowserRouter, useNavigate, useLocation } from 'react-router-dom';
 import { Modal, Typography } from 'antd';
