@@ -242,3 +242,24 @@ describe('POST /api/screener/filter —— 基本面字段补上 stock_fundament
     expect(row.debtToEquity).toBeCloseTo(90.65, 2);
   });
 });
+
+describe('加回的 high_dividend / small_cap_growth 模板在数据源到位后真实可跑', () => {
+  it('high_dividend 模板 → real，条件真的落到 f.dividend_yield', async () => {
+    const res = await request(makeApp()).post('/api/screener/templates/high_dividend/run').send({ page: 1, pageSize: 10 });
+    expect(res.status).toBe(200);
+    expect(res.body.data.dataSource).toBe('real');
+    expect(res.body.data.unsupportedFields ?? []).toEqual([]);
+    expect(h.state.whereCalls.some(c => c.col === 'f.dividend_yield' && c.rest[0] === '>=' && c.rest[1] === 3)).toBe(true);
+    expect(h.state.joinSql.join('\n')).toMatch(/JOIN\s+stock_fundamentals/i);
+  });
+
+  it('small_cap_growth 模板 → real，条件真的落到 f.circulating_market_cap', async () => {
+    const res = await request(makeApp()).post('/api/screener/templates/small_cap_growth/run').send({ page: 1, pageSize: 10 });
+    expect(res.status).toBe(200);
+    expect(res.body.data.dataSource).toBe('real');
+    expect(res.body.data.unsupportedFields ?? []).toEqual([]);
+    expect(
+      h.state.whereCalls.some(c => c.col === 'f.circulating_market_cap' && c.rest[0] === '>' && c.rest[1] === 2000000000),
+    ).toBe(true);
+  });
+});

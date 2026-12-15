@@ -76,8 +76,24 @@ const PRESET_TEMPLATES: ScreenerTemplate[] = [
     sortOrder: 'asc',
     secondarySort: { field: 'pb_ratio', order: 'asc' },
   },
-  // 2026-12-15：下架 high_dividend（高股息）——它依赖 dividend_yield，而 daily_quotes
-  // 里没有这一列，点了只能得到 unavailable（缺列诚实标注）。等补上数据源再加回。
+  // 2026-12-16：加回 high_dividend —— 12-15 数据源已补齐（stock_fundamentals.dividend_yield），
+  // 该模板依赖的 dividend_yield 现在经 f.* 真实可用（12-15 曾因缺列下架）。
+  {
+    id: 'high_dividend',
+    name: '高股息',
+    nameEn: 'High Dividend Yield',
+    description: '分红率高、适合收息的蓝筹股',
+    icon: '💰',
+    category: 'income',
+    conditions: [
+      { field: 'dividend_yield', operator: 'gte', value: 3 },
+      { field: 'market_cap', operator: 'gte', value: 10000000000 },
+      { field: 'pe_ratio', operator: 'gt', value: 0 },
+      { field: 'pe_ratio', operator: 'lt', value: 25 },
+    ],
+    sortBy: 'dividend_yield',
+    sortOrder: 'desc',
+  },
   {
     id: 'low_pe_large_cap',
     name: '低估值大盘',
@@ -111,8 +127,24 @@ const PRESET_TEMPLATES: ScreenerTemplate[] = [
     sortBy: 'change_percent',
     sortOrder: 'desc',
   },
-  // 2026-12-15：下架 small_cap_growth（小盘成长）——依赖 circulating_market_cap，
-  // daily_quotes 无此列（该字段只在 stocks 快照表），点了只能得到 unavailable。等补上数据源再加回。
+  // 2026-12-16：加回 small_cap_growth —— circulating_market_cap 已随 stock_fundamentals
+  // 数据源补齐，该模板现在真实可用（12-15 曾因缺列下架）。
+  {
+    id: 'small_cap_growth',
+    name: '小盘成长',
+    nameEn: 'Small Cap Growth',
+    description: '小市值高活跃度成长股',
+    icon: '🌱',
+    category: 'growth',
+    conditions: [
+      { field: 'circulating_market_cap', operator: 'gt', value: 2000000000 },
+      { field: 'circulating_market_cap', operator: 'lt', value: 20000000000 },
+      { field: 'turnover_rate', operator: 'gte', value: 5 },
+      { field: 'change_percent', operator: 'gt', value: 0 },
+    ],
+    sortBy: 'change_percent',
+    sortOrder: 'desc',
+  },
 
   // --- 动量/趋势 ---
   {
@@ -816,7 +848,7 @@ router.get('/screener/templates', async (req: Request, res: Response) => {
   const category = req.query.category as string | undefined;
   let presets = PRESET_TEMPLATES;
 
-  if (category && ['value', 'growth', 'momentum', 'technical'].includes(category)) {
+  if (category && ['value', 'growth', 'momentum', 'technical', 'income'].includes(category)) {
     presets = PRESET_TEMPLATES.filter(t => t.category === category);
   }
 
@@ -832,7 +864,7 @@ router.get('/screener/templates', async (req: Request, res: Response) => {
   sendHonest(res, 'unavailable', {
     presets,
     customs: Array.from(customTemplates.values()),
-    categories: ['value', 'growth', 'momentum', 'technical'],
+    categories: ['value', 'growth', 'momentum', 'technical', 'income'],
     total: allTemplates.length,
     message: '静态策略模板目录：代码内置的筛选条件定义，不含任何行情数据或选股结果',
   });

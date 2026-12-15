@@ -191,13 +191,20 @@ describe('POST /api/screener/filter —— 库内缺列时必须诚实标注', (
 });
 
 describe('POST /api/screener/templates/:id/run —— 模板同样必须诚实', () => {
-  it('已下架的 high_dividend / small_cap_growth 模板 → 404 模板不存在（不再提供必空模板）', async () => {
+  it('模板含库内无列字段（high_dividend 用 dividend_yield）→ 无基本面表时仍标 unavailable 并列字段', async () => {
+    // 场景：本测试桩的 daily_quotes 列集无基本面表（stock_fundamentals 探测为空集），
+    // high_dividend/small_cap_growth 虽已按数据源补回（2026-12-16 加回模板），
+    // 但在「表不存在」的库上仍必须按缺列诚实标注，不得假装 real。
     const app = makeApp();
     for (const id of ['high_dividend', 'small_cap_growth']) {
       const res = await request(app).post(`/api/screener/templates/${id}/run`).send({ page: 1, pageSize: 10 });
-      expect(res.status).toBe(404);
-      expect(res.body.success).toBe(false);
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.data.dataSource).toBe('unavailable');
+      expect(res.body.data.dataSource).not.toBe('real');
     }
+    const res = await request(app).post('/api/screener/templates/high_dividend/run').send({ page: 1, pageSize: 10 });
+    expect(res.body.data.unsupportedFields).toContain('dividend_yield');
   });
 
   it('直接传缺列字段 dividend_yield → 仍按缺列诚实标注 unavailable + unsupportedFields', async () => {

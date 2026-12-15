@@ -57,14 +57,14 @@ describe('GET /api/screener/templates（静态模板目录）', () => {
     expect(res.body.data.message).toContain('不含任何行情数据');
   });
 
-  it('预设模板齐全：total 等于 presets 数，四个分类都在', async () => {
+  it('预设模板齐全：total 等于 presets 数，五个分类都在', async () => {
     const res = await request(app).get('/api/screener/templates');
     const { presets, customs, categories, total } = res.body.data;
     expect(Array.isArray(presets)).toBe(true);
     expect(presets.length).toBeGreaterThanOrEqual(10);
     expect(total).toBe(presets.length + customs.length);
     // 2026-12-15：下架 high_dividend（income 分类唯一模板）后 income 分类同步下线
-    expect(categories).toEqual(['value', 'growth', 'momentum', 'technical']);
+    expect(categories).toEqual(['value', 'growth', 'momentum', 'technical', 'income']);
     expect(presets.map((t: any) => t.id)).toContain('value_stocks');
   });
 
