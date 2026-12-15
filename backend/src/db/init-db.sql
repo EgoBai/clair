@@ -219,6 +219,32 @@ CREATE INDEX IF NOT EXISTS idx_stock_fundamentals_dividend_yield ON stock_fundam
 CREATE INDEX IF NOT EXISTS idx_stock_fundamentals_circulating_market_cap ON stock_fundamentals(circulating_market_cap);
 
 -- ============================================
+-- 12. 用户表（S4 用户体系 · 用户数据落库）
+-- ============================================
+-- 与 backend/src/db/migrations/006_users.sql 同定义；
+-- 用户主数据唯一真源（原存于 user.ts 进程内存 Map，重启即丢）。
+-- 可空 email/phone 各自 UNIQUE（PG 中多行 NULL 互不冲突）；settings 为 JSONB，默认 {}。
+CREATE TABLE IF NOT EXISTS users (
+    id                    TEXT PRIMARY KEY,
+    email                 TEXT UNIQUE,
+    phone                 TEXT UNIQUE,
+    nickname              TEXT NOT NULL,
+    avatar                TEXT,
+    roles                 JSONB NOT NULL DEFAULT '["user"]'::jsonb,
+    status                TEXT NOT NULL DEFAULT 'active',
+    password_hash         TEXT NOT NULL,
+    failed_login_attempts INTEGER NOT NULL DEFAULT 0,
+    locked_until          TIMESTAMPTZ,
+    mfa_enabled           BOOLEAN NOT NULL DEFAULT FALSE,
+    mfa_secret            TEXT,
+    settings              JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at            TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    last_login_at         TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_users_created_at ON users(created_at);
+
+-- ============================================
 -- 触发器：自动更新 updated_at
 -- ============================================
 CREATE OR REPLACE FUNCTION update_updated_at()
@@ -290,7 +316,7 @@ LIMIT 50;
 \echo '  表: stocks, daily_quotes, minute_quotes,'
 \echo '      industries, concepts, money_flow,'
 \echo '      watchlist, alerts, collection_logs,'
-\echo '      market_snapshots, stock_fundamentals'
+\echo '      market_snapshots, stock_fundamentals, users'
 \echo '  视图: v_market_summary, v_top_gainers,'
 \echo '        v_top_losers, v_top_turnover'
 \echo '=========================================='

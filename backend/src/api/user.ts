@@ -2,14 +2,28 @@
  * 用户系统 API
  * 注册/登录/设置/操作历史/RBAC集成
  * 对标Linear用户体系 + Notion权限管理
+ *
+ * 存储口径（S4 用户体系第一步）：
+ * - 用户主数据：PostgreSQL `users` 表（见 db/migrations/006_users.sql）为唯一真源；
+ * - 内存库降级态（isMemoryMode() === true，含未初始化 DB 的测试环境）：
+ *   退回进程内 `users` Map（与改造前行为一致），响应 storageNote 如实说明未落库；
+ * - 登录令牌（legacy token / JWT refreshToken 存储）、操作历史仍为进程内存易失态，
+ *   重启后需重新登录（JWT accessToken 本身无状态，可校验签名直接使用）。
  */
 
 import { NextFunction, Request, Response, Router } from 'express';
 import { randomBytes } from 'crypto';
 import bcrypt from 'bcryptjs';
-import { signAccessToken, generateRefreshToken, consumeRefreshToken } from '../middleware/auth';
+import {
+  signAccessToken,
+  generateRefreshToken,
+  consumeRefreshToken,
+  verifyAccessToken,
+  revokeToken,
+} from '../middleware/auth';
 import { validateBody, validateQuery, schemas } from '../middleware/validation';
 import { loginRateLimit, registerRateLimit } from '../middleware/rateLimit';
+import { db, isMemoryMode } from '../db/dbFactory';
 
 import { sendHonestEnvelope } from '../utils/apiResponse';
 const router = Router();
@@ -55,11 +69,18 @@ function sendUnavailable(
 }
 
 /**
- * 用户数据存于**服务进程内存**（未落库，见上方 users/tokens/sessions Map）——
- * 成功响应统一附带的性质说明。
+ * 成功响应统一附带的性质说明（按存储模式如实区分）：
+ * - DB 模式：用户数据已落库（PostgreSQL users 表）；令牌/历史仍在进程内存；
+ * - 内存降级模式：用户数据仅存进程内存，重启即丢。
  */
-const STORAGE_NOTE =
+const STORAGE_NOTE_MEMORY =
   '用户数据存于服务进程内存（未落库），服务重启即丢失；返回的是当前进程内的真实用户数据';
+const STORAGE_NOTE_DB =
+  '用户数据已持久化到 PostgreSQL users 表（服务重启不丢失）；登录令牌与操作历史仍存于服务进程内存，重启后需重新登录';
+
+function storageNote(): string {
+  return isMemoryMode() ? STORAGE_NOTE_MEMORY : STORAGE_NOTE_DB;
+}
 
 /**
  * 对外暴露用户信息时的脱敏投影。
@@ -82,7 +103,7 @@ function publicUser(user: User): Record<string, unknown> {
   };
 }
 
-// ==================== 内存用户存储（生产环境应使用数据库）====================
+// ==================== 用户存储模型（DB users 表 / 内存降级 Map）====================
 
 interface User {
   id: string;
@@ -100,7 +121,7 @@ interface User {
   mfaSecret?: string;
   settings: UserSettings;
   createdAt: string;
-  lastLoginAt: string;
+  lastLoginAt: string | null;
 }
 
 interface UserSettings {
@@ -119,6 +140,137 @@ interface UserSettings {
     showVolume: boolean;
     klineDefaultPeriod: string;
   };
+}
+
+/** PostgreSQL `users` 表行（snake_case 列名；见 migrations/006_users.sql） */
+interface UserRow {
+  id: string;
+  email: string | null;
+  phone: string | null;
+  nickname: string;
+  avatar: string | null;
+  roles: unknown;                  // JSONB：array 或 JSON 字符串
+  status: string;
+  password_hash: string;
+  failed_login_attempts: number;
+  locked_until: string | Date | null;
+  mfa_enabled: boolean;
+  mfa_secret: string | null;
+  settings: unknown;               // JSONB：object 或 JSON 字符串
+  created_at: string | Date;
+  last_login_at: string | Date | null;
+}
+
+/** pg 的 JSONB 列可能已解析（数组/对象），也可能是 JSON 字符串 → 统一解析 */
+function parseJson<T>(value: unknown, fallback: T): T {
+  if (value === null || value === undefined) return fallback;
+  if (typeof value === 'string') {
+    try {
+      return JSON.parse(value) as T;
+    } catch {
+      return fallback;
+    }
+  }
+  return value as T;
+}
+
+/** 时间列归一为 ISO 字符串；空值返回 null */
+function toIsoString(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === 'string') return value;
+  return null;
+}
+
+/** 归一并补齐 UserSettings（DB settings 默认 {}，缺失字段用默认值） */
+function normalizeSettings(value: unknown): UserSettings {
+  const defaults = defaultSettings();
+  const raw = parseJson<Partial<UserSettings> | null>(value, null);
+  if (!raw || typeof raw !== 'object') return defaults;
+  return {
+    ...defaults,
+    ...raw,
+    notifications: { ...defaults.notifications, ...(raw.notifications ? raw.notifications : {}) },
+    display: { ...defaults.display, ...(raw.display ? raw.display : {}) },
+  };
+}
+
+/** users 表行 → 领域 User */
+function rowToUser(row: UserRow): User {
+  const rolesRaw = parseJson<unknown>(row.roles, ['user']);
+  const roles = Array.isArray(rolesRaw) ? rolesRaw.map(String) : ['user'];
+  const attempts = Number(row.failed_login_attempts);
+  const lockedUntil = toIsoString(row.locked_until);
+  return {
+    id: row.id,
+    email: row.email ? row.email : '',
+    phone: row.phone ? row.phone : undefined,
+    nickname: row.nickname,
+    avatar: row.avatar ? row.avatar : undefined,
+    roles,
+    status: (row.status ? row.status : 'active') as User['status'],
+    passwordHash: row.password_hash ? row.password_hash : '',
+    failedLoginAttempts: Number.isFinite(attempts) ? attempts : 0,
+    lockedUntil: lockedUntil ? lockedUntil : undefined,
+    mfaEnabled: Boolean(row.mfa_enabled),
+    mfaSecret: row.mfa_secret ? row.mfa_secret : undefined,
+    settings: normalizeSettings(row.settings),
+    createdAt: toIsoString(row.created_at) ?? '',
+    lastLoginAt: toIsoString(row.last_login_at),
+  };
+}
+
+/** 领域 User → users 表写入行（JSONB 列以 JSON 字符串写入，PG 自动转 JSONB） */
+function userToRow(user: User): Record<string, unknown> {
+  return {
+    id: user.id,
+    email: user.email ? user.email : null,
+    phone: user.phone ? user.phone : null,
+    nickname: user.nickname,
+    avatar: user.avatar ? user.avatar : null,
+    roles: JSON.stringify(user.roles),
+    status: user.status,
+    password_hash: user.passwordHash,
+    failed_login_attempts: user.failedLoginAttempts,
+    locked_until: user.lockedUntil ? user.lockedUntil : null,
+    mfa_enabled: user.mfaEnabled,
+    mfa_secret: user.mfaSecret ? user.mfaSecret : null,
+    settings: JSON.stringify(user.settings),
+    created_at: user.createdAt,
+    last_login_at: user.lastLoginAt,
+  };
+}
+
+/**
+ * 是否走内存降级存储（未初始化 DB / PG 不可用降级到内存库）。
+ * PG 模式下用户读写一律走 users 表；内存模式下退回下方 `users` Map（与改造前一致）。
+ */
+function useMemoryUserStore(): boolean {
+  return isMemoryMode();
+}
+
+/** 按 email 查 users 表；查不到返回 null（查询异常向上抛出，由 handler 转 500） */
+async function findUserRowByEmail(email: string): Promise<UserRow | null> {
+  const row = await db.connection('users').where('email', email).first();
+  return (row as UserRow | undefined) ?? null;
+}
+
+/** 按 phone 查 users 表；查不到返回 null（查询异常向上抛出） */
+async function findUserRowByPhone(phone: string): Promise<UserRow | null> {
+  const row = await db.connection('users').where('phone', phone).first();
+  return (row as UserRow | undefined) ?? null;
+}
+
+/**
+ * 登录凭证查找：email 优先，其次 phone（与原内存遍历「email 命中即停、否则 phone」一致）
+ */
+async function findUserRowByCredential(email?: string, phone?: string): Promise<UserRow | null> {
+  if (email) {
+    const byEmail = await findUserRowByEmail(email);
+    if (byEmail) return byEmail;
+  }
+  if (phone) return findUserRowByPhone(phone);
+  return null;
 }
 
 interface UserAction {
@@ -153,11 +305,18 @@ interface LoginAttempt {
   blockedUntil?: number;
 }
 
+/**
+ * 进程内易失态：
+ * - `users`: **仅**内存降级模式下的用户存储（PG 模式下不读写；保留导出以兼容旧引用方）
+ * - `tokens`: legacy 随机 token → userId（登录令牌不做落库，重启失效）
+ * - `actionHistory`: 操作历史（易失，本轮不落库；响应 storageNote 已如实说明）
+ * - `loginAttempts`: 仅类型/常量保留（实际限流由 middleware/rateLimit 按 IP 计数）
+ */
 const users = new Map<string, User>();
-const tokens = new Map<string, string>(); // token -> userId
-const sessions = new Map<string, Session>(); // token -> session
+const tokens = new Map<string, string>();
+const sessions = new Map<string, Session>();
 const actionHistory = new Map<string, UserAction[]>();
-const loginAttempts = new Map<string, LoginAttempt>(); // ip -> attempts
+const loginAttempts = new Map<string, LoginAttempt>();
 
 // 配置常量
 const MAX_LOGIN_ATTEMPTS = 5;
@@ -239,9 +398,21 @@ interface AuthenticatedRequest extends Request {
   userId: string;
 }
 
+/**
+ * 认证中间件：接受两种令牌
+ * 1. 登录/注册返回的 legacy 随机 token（存于进程内 `tokens` Map，重启失效）；
+ * 2. JWT accessToken（signAccessToken 签发，无状态校验签名/有效期/撤销表）。
+ */
 function authMiddleware(req: Request, res: Response, next: NextFunction) {
   const token = req.headers.authorization?.replace('Bearer ', '');
-  const userId = token ? tokens.get(token) : undefined;
+  let userId: string | undefined;
+  if (token) {
+    userId = tokens.get(token);
+    if (!userId) {
+      const payload = verifyAccessToken(token);
+      if (payload?.sub) userId = payload.sub;
+    }
+  }
   if (!token || !userId) {
     return res.status(401).json({ success: false, message: '未登录' });
   }
@@ -267,18 +438,34 @@ router.post('/user/register', registerRateLimit, async (req: Request, res: Respo
       return sendUnavailable(res, 400, '昵称至少2个字符');
     }
 
-    // 检查邮箱重复
-    for (const user of users.values()) {
-      if (email && user.email === email) {
-        return sendUnavailable(res, 409, '邮箱已注册');
+    // 检查邮箱/手机号重复（PG 模式查 users 表；内存降级查进程 Map）
+    if (useMemoryUserStore()) {
+      for (const existing of users.values()) {
+        if (email && existing.email === email) {
+          return sendUnavailable(res, 409, '邮箱已注册');
+        }
+        if (phone && existing.phone === phone) {
+          return sendUnavailable(res, 409, '手机号已注册');
+        }
       }
-      if (phone && user.phone === phone) {
-        return sendUnavailable(res, 409, '手机号已注册');
+    } else {
+      if (email) {
+        const dupEmail = await db.connection('users').where('email', email).select('id').first();
+        if (dupEmail) {
+          return sendUnavailable(res, 409, '邮箱已注册');
+        }
+      }
+      if (phone) {
+        const dupPhone = await db.connection('users').where('phone', phone).select('id').first();
+        if (dupPhone) {
+          return sendUnavailable(res, 409, '手机号已注册');
+        }
       }
     }
 
     const userId = `user_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const token = generateToken();
+    const now = new Date().toISOString();
 
     const user: User = {
       id: userId,
@@ -291,11 +478,15 @@ router.post('/user/register', registerRateLimit, async (req: Request, res: Respo
       failedLoginAttempts: 0,
       mfaEnabled: false,
       settings: defaultSettings(),
-      createdAt: new Date().toISOString(),
-      lastLoginAt: new Date().toISOString(),
+      createdAt: now,
+      lastLoginAt: now,
     };
 
-    users.set(userId, user);
+    if (useMemoryUserStore()) {
+      users.set(userId, user);
+    } else {
+      await db.connection('users').insert(userToRow(user));
+    }
     tokens.set(token, userId);
     actionHistory.set(userId, []);
 
@@ -321,10 +512,16 @@ router.post('/user/register', registerRateLimit, async (req: Request, res: Respo
         expiresIn: 900,
       },
       201,
-      { storageNote: STORAGE_NOTE },
+      { storageNote: storageNote() },
     );
   } catch (error) {
     console.error('注册失败:', error);
+    // 并发注册同一 email/phone 时由 PG 唯一约束兜底（SQLSTATE 23505）→ 保持原 409 契约
+    const pgErr = error as { code?: string; constraint?: string };
+    if (pgErr && pgErr.code === '23505') {
+      const constraint = pgErr.constraint ? pgErr.constraint : '';
+      return sendUnavailable(res, 409, constraint.includes('phone') ? '手机号已注册' : '邮箱已注册');
+    }
     sendUnavailable(res, 500, '注册失败');
   }
 });
@@ -342,21 +539,59 @@ router.post('/user/login', loginRateLimit, async (req: Request, res: Response) =
     }
 
     let foundUser: User | undefined;
-    for (const user of users.values()) {
-      if (email && user.email === email) { foundUser = user; break; }
-      if (phone && user.phone === phone) { foundUser = user; break; }
+    if (useMemoryUserStore()) {
+      for (const user of users.values()) {
+        if (email && user.email === email) { foundUser = user; break; }
+        if (phone && user.phone === phone) { foundUser = user; break; }
+      }
+    } else {
+      const row = await findUserRowByCredential(email, phone);
+      if (row) foundUser = rowToUser(row);
+    }
+
+    // 账号锁定期检查（users.locked_until 落库；锁定阈值见 MAX_FAILED_ATTEMPTS）
+    const lockedUntilMs = foundUser?.lockedUntil ? Date.parse(foundUser.lockedUntil) : NaN;
+    if (foundUser && Number.isFinite(lockedUntilMs) && lockedUntilMs > Date.now()) {
+      return sendUnavailable(res, 423, '账号已锁定，请稍后再试');
     }
 
     // F06: 必须校验密码；用户不存在时也走一次等时比对，响应文案保持一致
     const passwordOk = await verifyPassword(password, foundUser?.passwordHash);
     if (!foundUser || !passwordOk) {
+      // 失败计数落库；达到 MAX_FAILED_ATTEMPTS 后写入 locked_until
+      if (foundUser) {
+        const attempts = foundUser.failedLoginAttempts + 1;
+        const lockUntil =
+          attempts >= MAX_FAILED_ATTEMPTS
+            ? new Date(Date.now() + ACCOUNT_LOCK_DURATION).toISOString()
+            : null;
+        foundUser.failedLoginAttempts = attempts;
+        if (lockUntil) foundUser.lockedUntil = lockUntil;
+        if (!useMemoryUserStore()) {
+          const patch: Record<string, unknown> = { failed_login_attempts: attempts };
+          if (lockUntil) patch.locked_until = lockUntil;
+          await db.connection('users').where('id', foundUser.id).update(patch);
+        }
+      }
       return sendUnavailable(res, 401, '用户不存在或密码错误');
+    }
+
+    // 登录成功：写回 last_login_at 并清零失败计数/锁定
+    const now = new Date().toISOString();
+    foundUser.lastLoginAt = now;
+    foundUser.failedLoginAttempts = 0;
+    foundUser.lockedUntil = undefined;
+    if (!useMemoryUserStore()) {
+      await db.connection('users').where('id', foundUser.id).update({
+        last_login_at: now,
+        failed_login_attempts: 0,
+        locked_until: null,
+      });
     }
 
     // 生成本地 token（旧格式兼容）
     const token = generateToken();
     tokens.set(token, foundUser.id);
-    foundUser.lastLoginAt = new Date().toISOString();
 
     // 生成 JWT token（新格式）
     const accessToken = signAccessToken({ sub: foundUser.id, email: foundUser.email, roles: foundUser.roles });
@@ -387,7 +622,7 @@ router.post('/user/login', loginRateLimit, async (req: Request, res: Response) =
         expiresIn: 900,         // 15分钟（秒）
       },
       200,
-      { storageNote: STORAGE_NOTE },
+      { storageNote: storageNote() },
     );
   } catch (error) {
     console.error('登录失败:', error);
@@ -399,41 +634,79 @@ router.post('/user/login', loginRateLimit, async (req: Request, res: Response) =
  * 获取用户信息
  * GET /api/user/profile
  */
-router.get('/user/profile', authMiddleware, (req: Request, res: Response) => {
+router.get('/user/profile', authMiddleware, async (req: Request, res: Response) => {
   const userId = (req as AuthenticatedRequest).userId;
-  const user = users.get(userId);
-  if (!user) {
-    return sendUnavailable(res, 404, '用户不存在');
+  try {
+    let user: User | undefined;
+    if (useMemoryUserStore()) {
+      user = users.get(userId);
+    } else {
+      const row = await db.connection('users').where('id', userId).first();
+      if (row) user = rowToUser(row as UserRow);
+    }
+    if (!user) {
+      return sendUnavailable(res, 404, '用户不存在');
+    }
+    // 脱敏投影：绝不外泄 passwordHash / mfaSecret 等内部字段
+    sendHonest(res, 'real', publicUser(user), 200, { storageNote: storageNote() });
+  } catch (error) {
+    console.error('获取用户信息失败:', error);
+    sendUnavailable(res, 500, '获取用户信息失败');
   }
-  // 脱敏投影：绝不外泄 passwordHash / mfaSecret 等内部字段
-  sendHonest(res, 'real', publicUser(user), 200, { storageNote: STORAGE_NOTE });
 });
 
 /**
  * 更新用户设置
  * PUT /api/user/settings
  */
-router.put('/user/settings', authMiddleware, (req: Request, res: Response) => {
+router.put('/user/settings', authMiddleware, async (req: Request, res: Response) => {
   const userId = (req as AuthenticatedRequest).userId;
-  const user = users.get(userId);
-  if (!user) {
-    return sendUnavailable(res, 404, '用户不存在');
+  try {
+    let user: User | undefined;
+    if (useMemoryUserStore()) {
+      user = users.get(userId);
+    } else {
+      const row = await db.connection('users').where('id', userId).first();
+      if (row) user = rowToUser(row as UserRow);
+    }
+    if (!user) {
+      return sendUnavailable(res, 404, '用户不存在');
+    }
+
+    const { theme, language, notifications, display } = req.body;
+    const nextSettings: UserSettings = {
+      ...user.settings,
+      notifications: { ...user.settings.notifications },
+      display: { ...user.settings.display },
+    };
+    if (theme) nextSettings.theme = theme;
+    if (language) nextSettings.language = language;
+    if (notifications) nextSettings.notifications = { ...nextSettings.notifications, ...notifications };
+    if (display) nextSettings.display = { ...nextSettings.display, ...display };
+
+    if (useMemoryUserStore()) {
+      user.settings = nextSettings;
+    } else {
+      await db.connection('users').where('id', userId).update({
+        settings: JSON.stringify(nextSettings),
+      });
+    }
+
+    sendHonest(res, 'real', nextSettings as unknown as Record<string, unknown>, 200, {
+      storageNote: storageNote(),
+    });
+  } catch (error) {
+    console.error('更新用户设置失败:', error);
+    sendUnavailable(res, 500, '更新用户设置失败');
   }
-
-  const { theme, language, notifications, display } = req.body;
-  if (theme) user.settings.theme = theme;
-  if (language) user.settings.language = language;
-  if (notifications) user.settings.notifications = { ...user.settings.notifications, ...notifications };
-  if (display) user.settings.display = { ...user.settings.display, ...display };
-
-  sendHonest(res, 'real', user.settings as unknown as Record<string, unknown>, 200, {
-    storageNote: STORAGE_NOTE,
-  });
 });
 
 /**
  * 记录操作历史
  * POST /api/user/history
+ *
+ * 注：操作历史仍存于进程内存（易失，重启丢失），本轮不落库；
+ * 响应 storageNote 已如实说明用户数据落库而历史仍为内存态。
  */
 router.post('/user/history', authMiddleware, (req: Request, res: Response) => {
   const userId = (req as AuthenticatedRequest).userId;
@@ -459,13 +732,15 @@ router.post('/user/history', authMiddleware, (req: Request, res: Response) => {
   actionHistory.set(userId, history);
 
   sendHonest(res, 'real', action as unknown as Record<string, unknown>, 200, {
-    storageNote: STORAGE_NOTE,
+    storageNote: storageNote(),
   });
 });
 
 /**
  * 获取操作历史
  * GET /api/user/history?type=stock_view&page=1&pageSize=20
+ *
+ * 注：与 POST /api/user/history 同源，操作历史当前为进程内存态（易失）。
  */
 router.get('/user/history', authMiddleware, (req: Request, res: Response) => {
   const userId = (req as AuthenticatedRequest).userId;
@@ -489,7 +764,7 @@ router.get('/user/history', authMiddleware, (req: Request, res: Response) => {
       pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) },
     },
     200,
-    { storageNote: STORAGE_NOTE },
+    { storageNote: storageNote() },
   );
 });
 
@@ -499,7 +774,12 @@ router.get('/user/history', authMiddleware, (req: Request, res: Response) => {
  */
 router.post('/user/logout', authMiddleware, (req: Request, res: Response) => {
   const token = req.headers.authorization?.replace('Bearer ', '');
-  if (token) tokens.delete(token);
+  if (token) {
+    tokens.delete(token);
+    // 若为 JWT accessToken，一并按 jti 撤销（middleware/auth 的撤销表）
+    const payload = verifyAccessToken(token);
+    if (payload?.jti) revokeToken(payload.jti);
+  }
   sendHonest(res, 'real', { message: '已登出' }, 200, { message: '已登出' });
 });
 
