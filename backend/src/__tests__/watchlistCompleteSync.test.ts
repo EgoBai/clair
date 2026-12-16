@@ -303,6 +303,36 @@ describe('GET /api/watchlist —— 行带 groupId/sortIndex + 分组列表', ()
     expect(String(res.body.data.message)).toContain('分组');
     expect((res.body.data.watchlist as any[]).map((r) => r.symbol)).toEqual(['300750', '000858', '600519']);
   });
+
+  it('带 groupId → 行只返回该分组（组内按 sortIndex 升序），groups 仍返回用户全部组；无 groupId 行为不变', async () => {
+    const g1 = await request(makeApp()).get('/api/watchlist?groupId=g1').set('Authorization', `Bearer ${TOKEN_U1}`);
+    expect(g1.status).toBe(200);
+    expect(g1.body.success).toBe(true);
+    expect(g1.body.data.dataSource).toBe('real');
+    const g1Rows = g1.body.data.watchlist as any[];
+    expect(g1Rows.map((r) => ({ s: r.symbol, g: r.groupId, i: r.sortIndex }))).toEqual([
+      { s: '000858', g: 'g1', i: 0 },
+      { s: '600519', g: 'g1', i: 1 },
+    ]);
+    expect(g1.body.data.groups).toEqual([
+      { id: 'default', name: '默认分组', sortIndex: 0 },
+      { id: 'g1', name: '核心持仓', sortIndex: 1 },
+    ]);
+
+    const def = await request(makeApp()).get('/api/watchlist?groupId=default').set('Authorization', `Bearer ${TOKEN_U1}`);
+    expect(def.status).toBe(200);
+    expect((def.body.data.watchlist as any[]).map((r) => r.symbol)).toEqual(['300750']);
+
+    // 不存在的分组 → 空行（不回落为全部）
+    const ghost = await request(makeApp()).get('/api/watchlist?groupId=ghost').set('Authorization', `Bearer ${TOKEN_U1}`);
+    expect(ghost.status).toBe(200);
+    expect(ghost.body.data.watchlist).toEqual([]);
+
+    // 无 groupId → 仍返回该用户全部自选
+    const all = await request(makeApp()).get('/api/watchlist').set('Authorization', `Bearer ${TOKEN_U1}`);
+    expect(all.status).toBe(200);
+    expect((all.body.data.watchlist as any[]).map((r) => r.symbol)).toEqual(['300750', '000858', '600519']);
+  });
 });
 
 describe('POST /api/watchlist —— 写 group_id 与组内 sort_index', () => {

@@ -124,14 +124,19 @@ router.get('/watchlist', validateQuery(schemas.watchlistQuery), async (req: Requ
   try {
     const userId = getAuthUserId(req);
     if (userId === null) return sendUnauthorized(res);
-    const groupId = req.query.groupId as string;
+    // groupId 为可选过滤：缺省/空串时返回该用户全部自选；传了则按 watchlist.group_id 精确过滤
+    const groupId = typeof req.query.groupId === 'string' && req.query.groupId ? req.query.groupId : undefined;
     const cacheKey = `watchlist:${userId}:${groupId || 'all'}`;
 
     const result = await queryCache.query(cacheKey, async () => {
       // 先获取自选股列表（带分组与组内排序），再逐个获取最新行情
-      const watchlistRows = await db.connection('watchlist as w')
+      const watchlistQuery = db.connection('watchlist as w')
         .join('stocks as s', 'w.stock_id', 's.id')
-        .where('w.user_id', userId)
+        .where('w.user_id', userId);
+      if (groupId) {
+        watchlistQuery.where('w.group_id', groupId);
+      }
+      const watchlistRows = await watchlistQuery
         .select(
           's.id',
           's.symbol',

@@ -310,7 +310,8 @@ router.get('/alerts/stats', async (req: Request, res: Response) => {
       change_below: userAlerts.filter((a) => a.alertType === 'change_below').length,
       volume_surge: userAlerts.filter((a) => a.alertType === 'volume_surge').length,
     },
-    historyCount: alertHistory.length,
+    // 归属校验：只统计服务端身份自己的触发历史（此前是 alertHistory.length 全局条数，跨用户可见）
+    historyCount: alertHistory.filter((h) => h.userId === userId).length,
   };
 
   // 全 0 是**真实计数结论**（该用户确实没建规则/没触发过），不是拿不到数据 → real

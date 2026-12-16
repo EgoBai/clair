@@ -241,4 +241,27 @@ describe('归属校验 · /api/alerts 按 id 端点 / 批量删除 / history', (
     expect(other.body.data.history.map((h: { id: number }) => h.id).sort()).toEqual([9502, 9504]);
     expect(other.body.data.pagination.totalCount).toBe(2);
   });
+
+  it('GET /api/alerts/stats 的 historyCount 只统计服务端身份的触发历史（不含他人的条数）', async () => {
+    seedAlert(9601, SELF_USER_ID);
+    seedAlert(9602, OTHER_USER_ID);
+    seedHistory(9601, SELF_USER_ID);
+    seedHistory(9602, OTHER_USER_ID);
+    seedHistory(9603, OTHER_USER_ID);
+    seedHistory(9604, SELF_USER_ID);
+
+    const self = await request(app)
+      .get('/api/alerts/stats')
+      .set('Authorization', `Bearer ${selfToken()}`);
+    expect(self.status).toBe(200);
+    expect(self.body.data.total).toBe(1);
+    expect(self.body.data.historyCount).toBe(2);
+
+    const other = await request(app)
+      .get('/api/alerts/stats')
+      .set('Authorization', `Bearer ${otherToken()}`);
+    expect(other.status).toBe(200);
+    expect(other.body.data.total).toBe(1);
+    expect(other.body.data.historyCount).toBe(2);
+  });
 });

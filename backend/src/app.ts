@@ -71,7 +71,7 @@ import factorRouter from './api/factors';
 import futureValueRouter from './routes/futureValue';
 import { wsService } from './websocket/server';
 import { dataSyncService } from './data-sync/DataSyncService';
-import { apiRateLimit, syncRateLimit } from './middleware/rateLimit';
+import { apiRateLimit, syncRateLimit, tokenRefreshRateLimit } from './middleware/rateLimit';
 import { csrfTokenEndpoint } from './middleware/csrf';
 import { enhancedSecurityHeaders } from './middleware/securityHeaders';
 
@@ -286,7 +286,7 @@ app.use(apiDocsRouter);
 app.get('/api/csrf-token', csrfTokenEndpoint);
 
 // ==================== Token 刷新端点 ====================
-app.post('/api/auth/refresh', asyncHandler(async (req, res) => handleTokenRefresh(req, res)));
+app.post('/api/auth/refresh', tokenRefreshRateLimit, asyncHandler(async (req, res) => handleTokenRefresh(req, res)));
 app.post('/api/auth/logout', authMiddleware, asyncHandler(async (req, res) => {
   const { handleLogout } = await import('./middleware/auth');
   handleLogout(req, res);
