@@ -18,6 +18,7 @@ import { db, isMemoryMode } from '../db/dbFactory';
 import { FabricatedDataRefusedError } from '../db/FabricatedDataRefusedError';
 import { queryCache } from '../utils/queryCache';
 import { validateBody, schemas } from '../middleware/validation';
+import { sendHonest, HonestDataSource } from '../utils/apiResponse';
 
 const router = Router();
 
@@ -69,6 +70,7 @@ interface MappedStock {
   circulatingMarketCap: number | null;
   dividendYield: number | null;
   roe: number | null;
+  roa: number | null;
   rsi: number | null;
   macd: number | null;
   macdSignal: number | null;
@@ -111,6 +113,11 @@ const ALLOWED_FIELDS = new Set([
 ]);
 
 // 字段到数据库列名映射
+//
+// 2026-12-15：ps_ratio / circulating_market_cap / dividend_yield / roe / roa 这 5 列
+// 在 daily_quotes 中并不存在，已补到独立表 stock_fundamentals（每只股票一行，别名 f）。
+// 查询仅在基本面表可用时 LEFT JOIN stock_fundamentals f ON f.stock_id = s.id；
+// 表不可用时这些字段按「缺列诚实标注」（decideAdvancedHonesty）降级，不再静默 1=0 却自称 real。
 const FIELD_MAP: Record<string, string> = {
   price: 'dq.close_price',
   change_percent: 'dq.change_percent',
@@ -120,12 +127,12 @@ const FIELD_MAP: Record<string, string> = {
   amplitude: 'dq.amplitude',
   pe_ratio: 'dq.pe_ratio',
   pb_ratio: 'dq.pb_ratio',
-  ps_ratio: 'dq.ps_ratio',
   market_cap: 'dq.market_cap',
-  circulating_market_cap: 'dq.circulating_market_cap',
-  dividend_yield: 'dq.dividend_yield',
-  roe: 'dq.roe',
-  roa: 'dq.roa',
+  ps_ratio: 'f.ps_ratio',
+  circulating_market_cap: 'f.circulating_market_cap',
+  dividend_yield: 'f.dividend_yield',
+  roe: 'f.roe',
+  roa: 'f.roa',
   high_price: 'dq.high_price',
   low_price: 'dq.low_price',
   open_price: 'dq.open_price',
@@ -335,16 +342,35 @@ interface CustomTemplate {
 const customTemplates: Map<string, CustomTemplate> = new Map();
 
 // ==================== 真实 schema 探测 ====================
-// live PostgreSQL 不一定存在 technical_indicators 表，daily_quotes 列集也可能
-// 与代码假设不同。按真实库探测一次并缓存：不存在的表不 JOIN、不存在的列不 SELECT；
-// 对无真实列支撑的条件按「不可满足」处理（AND → 空结果，OR 组内跳过）。
+// live PostgreSQL 不一定存在 technical_indicators / stock_fundamentals 表，daily_quotes
+// 列集也可能与代码假设不同。按真实库探测一次并缓存：不存在的表不 JOIN、不存在的列不 SELECT；
+// 对无真实列支撑的条件按「不可满足」处理（AND → 空结果，OR 组内跳过），
+// 并必须由 decideAdvancedHonesty() 在响应中诚实标注（real | partial | unavailable）。
+
+/** stock_fundamentals 的 11 个基本面列（与 api/screener.ts 的 FUNDAMENTAL_COLUMNS 同口径：
+ *  DDL 一次性建齐，缺任一列即视为表不可用——不拼半张表） */
+const FUNDAMENTAL_COLUMNS = [
+  'ps_ratio', 'roe', 'roa', 'circulating_market_cap', 'dividend_yield',
+  'debt_to_equity', 'revenue_growth', 'profit_growth', 'float_shares', 'total_shares', 'eps',
+] as const;
 
 interface AdvancedScreenerSchema {
   dq: Set<string>;       // daily_quotes 实际列
   ti: Set<string> | null; // technical_indicators 实际列（表不存在时为 null）
+  f: Set<string>;        // stock_fundamentals 实际列（表不存在/探测失败时为空集）
 }
 
 let schemaPromise: Promise<AdvancedScreenerSchema> | null = null;
+
+/** 探测单表列集；表不存在/无权限/内存库无 columnInfo 时返回空集（诚实降级为缺列） */
+async function probeColumns(table: string): Promise<Set<string>> {
+  try {
+    const info = await db.connection(table).columnInfo();
+    return new Set(Object.keys(info || {}));
+  } catch {
+    return new Set();
+  }
+}
 
 function getAdvancedSchema(): Promise<AdvancedScreenerSchema> {
   if (!schemaPromise) {
@@ -354,7 +380,10 @@ function getAdvancedSchema(): Promise<AdvancedScreenerSchema> {
       const ti = hasTi
         ? new Set(Object.keys(await db.connection('technical_indicators').columnInfo()))
         : null;
-      return { dq, ti };
+      // stock_fundamentals 是后建表（migrations/005_stock_fundamentals.sql）：不存在时
+      // columnInfo 抛错 → f 为空集 → f.* 字段走「缺列诚实标注」，不静默忽略条件。
+      const f = await probeColumns('stock_fundamentals');
+      return { dq, ti, f };
     })();
     p.catch(() => { schemaPromise = null; });
     schemaPromise = p;
@@ -368,10 +397,94 @@ function columnNameOf(dbField: string): string {
   return dot === -1 ? col : col.slice(dot + 1);
 }
 
+/** stock_fundamentals 表是否可用：11 列齐全才 JOIN/选取 f.* 列 */
+function hasFundamentalsTable(schema: AdvancedScreenerSchema): boolean {
+  return FUNDAMENTAL_COLUMNS.every((c) => schema.f.has(c));
+}
+
 function columnExists(dbField: string, schema: AdvancedScreenerSchema): boolean {
   if (dbField.startsWith('dq.')) return schema.dq.has(columnNameOf(dbField));
+  if (dbField.startsWith('f.')) return hasFundamentalsTable(schema) && schema.f.has(columnNameOf(dbField));
   if (dbField.startsWith('ti.')) return schema.ti !== null && schema.ti.has(columnNameOf(dbField));
   return true;
+}
+
+// ==================== 缺列诚实标注（诚实红线） ====================
+
+/**
+ * 收集一次请求中**无法评估**的条件字段（跨全部 groups，去重、保持出现顺序）。
+ *
+ * 两类都算「不支持」：
+ * 1. FIELD_MAP 无映射；
+ * 2. FIELD_MAP 有映射，但真实库没有该列（如 stock_fundamentals 表缺失时的 roe / roa / ...）。
+ *
+ * applyCondition 对这类条件施加 `1 = 0`（AND 下结果恒空，OR 组内跳过），
+ * 但结果为空**不得**被当成「没有符合条件的股票」—— 调用方必须用
+ * decideAdvancedHonesty() 把这类字段计入 unsupportedFields 并降级 dataSource。
+ */
+function collectUnsupportedFields(groups: ConditionGroup[], schema: AdvancedScreenerSchema): string[] {
+  const out: string[] = [];
+  for (const group of groups) {
+    for (const cond of group.conditions ?? []) {
+      if (!cond || typeof cond.field !== 'string') continue;
+      const dbField = FIELD_MAP[cond.field];
+      const unsupported = !dbField || !columnExists(dbField, schema);
+      if (unsupported && !out.includes(cond.field)) out.push(cond.field);
+    }
+  }
+  return out;
+}
+
+interface AdvancedHonesty {
+  dataSource: HonestDataSource;
+  unsupportedFields: string[];
+  /** 仅在非 real 时给出，说明为什么结果不能当真 */
+  unavailableReason?: string;
+}
+
+/**
+ * 依据「本次请求是否含无法评估的字段」决定 dataSource（词表取自 utils/apiResponse.ts）。
+ *
+ * groups 之间是 AND 串联，组内按 logic：
+ * - 无 unsupported → 'real'（此时 0 结果才真正表示「无符合条件的股票」）
+ * - 任一组必然假 → 整体结果恒空无意义 → 'unavailable'：
+ *     · logic==='and' 且组内含任一 unsupported 条件（applyCondition → 1=0）；
+ *     · logic==='or' 且该组全部条件 unsupported（整组 1=0）。
+ * - 其余只可能是「OR 组部分 unsupported 但仍有可支持条件」→ 'partial'（结果仅反映部分条件）。
+ */
+function decideAdvancedHonesty(groups: ConditionGroup[], schema: AdvancedScreenerSchema): AdvancedHonesty {
+  const unsupportedFields = collectUnsupportedFields(groups, schema);
+  if (unsupportedFields.length === 0) return { dataSource: 'real', unsupportedFields: [] };
+
+  const isSupported = (c: ScreenerCondition) => {
+    const dbField = c && typeof c.field === 'string' ? FIELD_MAP[c.field] : undefined;
+    return !!dbField && columnExists(dbField, schema);
+  };
+
+  let inevitablyEmpty = false;
+  for (const group of groups) {
+    const conds = group.conditions ?? [];
+    if (conds.length === 0) continue; // applyGroups 跳过空组
+    if (group.logic === 'and') {
+      if (conds.some((c) => !isSupported(c))) inevitablyEmpty = true;
+    } else if (!conds.some(isSupported)) {
+      inevitablyEmpty = true;
+    }
+  }
+
+  const list = unsupportedFields.join('、');
+  if (!inevitablyEmpty) {
+    return {
+      dataSource: 'partial',
+      unsupportedFields,
+      unavailableReason: `筛选字段 ${list} 在数据库中不存在，对应条件已被跳过，结果仅反映其余条件`,
+    };
+  }
+  return {
+    dataSource: 'unavailable',
+    unsupportedFields,
+    unavailableReason: `筛选字段 ${list} 在数据库中不存在，条件无法评估；空结果不代表「没有符合条件的股票」`,
+  };
 }
 
 // ==================== 辅助函数 ====================
@@ -449,6 +562,12 @@ function buildAdvancedQuery(schema: AdvancedScreenerSchema) {
         LIMIT 1
       )
     `);
+  // stock_fundamentals 表存在才 JOIN（缺失时 f.* 条件全部走缺列诚实标注，不会产生悬空列引用）
+  if (hasFundamentalsTable(schema)) {
+    query = query.joinRaw(`
+      LEFT JOIN stock_fundamentals f ON f.stock_id = s.id
+    `);
+  }
   // technical_indicators 表在真实库中不存在时不 JOIN，ti.* 列不选取
   if (schema.ti !== null) {
     query = query.joinRaw(`
@@ -496,14 +615,25 @@ function applyGroups(query: Knex.QueryBuilder, groups: ConditionGroup[], schema:
   return query;
 }
 
+/** 排序：f.* 列可为 NULL（基本面缺失），统一 NULLS LAST —— 避免 DESC 时 NULL 排到最前被当成「最高 ROE」 */
+function applySortOrder(query: Knex.QueryBuilder, dbField: string, order: string): Knex.QueryBuilder {
+  const direction = order === 'asc' ? 'asc' : 'desc';
+  if (dbField.startsWith('f.')) {
+    // 用常量 SQL 字面量 + 标识符绑定（不走模板插值，避免 SQL 拼接门禁/注入面）
+    const raw = direction === 'asc' ? '?? ASC NULLS LAST' : '?? DESC NULLS LAST';
+    return query.orderByRaw(raw, [dbField]);
+  }
+  return query.orderBy(dbField, direction as 'asc' | 'desc');
+}
+
 function applyAdvancedSorting(query: Knex.QueryBuilder, sortBy: string, sortOrder: string, secondarySort?: { field: string; order: string }, schema?: AdvancedScreenerSchema) {
   const sortField = FIELD_MAP[sortBy] || 'dq.change_percent';
   if (!schema || columnExists(sortField, schema)) {
-    query = query.orderBy(sortField, sortOrder as 'asc' | 'desc');
+    query = applySortOrder(query, sortField, sortOrder);
   }
 
   if (secondarySort && FIELD_MAP[secondarySort.field] && (!schema || columnExists(FIELD_MAP[secondarySort.field], schema))) {
-    query = query.orderBy(FIELD_MAP[secondarySort.field], secondarySort.order as 'asc' | 'desc');
+    query = applySortOrder(query, FIELD_MAP[secondarySort.field], secondarySort.order);
   }
 
   query = query.orderBy('s.id', 'asc');
@@ -515,13 +645,14 @@ const SELECT_COLUMNS = [
   'dq.close_price as price', 'dq.change_percent', 'dq.volume',
   'dq.turnover', 'dq.turnover_rate', 'dq.amplitude',
   'dq.pe_ratio', 'dq.pb_ratio', 'dq.market_cap',
-  'dq.circulating_market_cap', 'dq.dividend_yield', 'dq.roe',
+  // 基本面列来自 stock_fundamentals（别名 f）；表不可用时被 selectColumns 过滤 → mapStockRow 置 null
+  'f.circulating_market_cap', 'f.dividend_yield', 'f.roe', 'f.roa',
   'ti.rsi', 'ti.macd', 'ti.macd_signal', 'ti.macd_histogram',
   'ti.kdj_k', 'ti.kdj_d', 'ti.kdj_j',
   'ti.ma5', 'ti.ma10', 'ti.ma20', 'ti.ma60',
 ];
 
-/** 只选取真实库中存在的列（ti 表不存在时全部不取），响应字段缺列由 mapStockRow 置 null */
+/** 只选取真实库中存在的列（ti 表不存在时全部不取；f 表不可用时 f.* 全部不取），响应字段缺列由 mapStockRow 置 null */
 function selectColumns(schema: AdvancedScreenerSchema): string[] {
   return SELECT_COLUMNS.filter(c => columnExists(c, schema));
 }
@@ -547,6 +678,7 @@ function mapStockRow(s: Record<string, string | null>): MappedStock {
     circulatingMarketCap: pn(s.circulating_market_cap),
     dividendYield: pn(s.dividend_yield),
     roe: pn(s.roe),
+    roa: pn(s.roa),
     rsi: pn(s.rsi),
     macd: pn(s.macd),
     macdSignal: pn(s.macd_signal),
@@ -638,6 +770,8 @@ router.post('/screener/advanced-filter', validateBody(schemas.screenerFilter), a
       cacheKey,
       async () => {
         const schema = await getAdvancedSchema();
+        // 缺列诚实标注：必须在 applyGroups 之外按真实 schema 判定（applyCondition 的 1=0 只是执行层）
+        const honesty = decideAdvancedHonesty(groups, schema);
         let query = buildAdvancedQuery(schema);
         query = applyGroups(query, groups, schema);
 
@@ -674,6 +808,9 @@ router.post('/screener/advanced-filter', validateBody(schemas.screenerFilter), a
             groupCount: groups.length,
             totalConditions: groups.reduce((sum, g) => sum + (g.conditions?.length || 0), 0),
           },
+          unsupportedFields: honesty.unsupportedFields,
+          dataSource: honesty.dataSource,
+          unavailableReason: honesty.unavailableReason,
         };
       },
       30000
@@ -684,10 +821,30 @@ router.post('/screener/advanced-filter', validateBody(schemas.screenerFilter), a
       const csv = convertToCSV(result.stocks);
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');
       res.setHeader('Content-Disposition', `attachment; filename=screener_result_${Date.now()}.csv`);
+      // CSV 体保持原样（text/csv 无法内嵌 dataSource）；非 real 时用响应头明示，
+      // 避免「字段缺列 → 1=0 空表」被当成「没有符合条件的股票」（前端/调用方可读 X-DataSource）。
+      if (result.dataSource !== 'real') {
+        res.setHeader('X-DataSource', result.dataSource);
+        if (result.unsupportedFields.length > 0) {
+          res.setHeader('X-Unsupported-Fields', result.unsupportedFields.join(','));
+        }
+      }
       return res.send('\uFEFF' + csv); // BOM for Excel
     }
 
-    res.json({ success: true, data: { ...result, dataSource: 'real' } });
+    // 诚实响应：顶层与 data 内 dataSource 双写同值；unavailableReason 仅非 real 时出现
+    sendHonest(
+      res,
+      result.dataSource,
+      {
+        stocks: result.stocks,
+        pagination: result.pagination,
+        sortConfig: result.sortConfig,
+        filterSummary: result.filterSummary,
+        unsupportedFields: result.unsupportedFields,
+      },
+      result.unavailableReason,
+    );
   } catch (error) {
     console.error('高级筛选失败:', error);
     // 内存库降级态（R0′-9 后无行情/估值来源）：筛选字段全部依赖行情/技术指标，
@@ -696,17 +853,30 @@ router.post('/screener/advanced-filter', validateBody(schemas.screenerFilter), a
       const body = req.body as AdvancedScreenerRequest;
       const fallbackPageSize = Math.min(Math.max(body.pageSize ?? 50, 1), 200);
       const fallbackPage = Math.max(body.page ?? 1, 1);
-      return res.json({
-        success: true,
-        data: {
+      const reqGroups = Array.isArray(body.groups) ? body.groups : [];
+      // 内存降级态无真实行情/基本面表：请求里的每个筛选字段都无法评估 → 全部计入 unsupportedFields
+      const fallbackUnsupported: string[] = [];
+      let fallbackConditions = 0;
+      for (const group of reqGroups) {
+        for (const cond of group?.conditions ?? []) {
+          fallbackConditions += 1;
+          if (cond && typeof cond.field === 'string' && !fallbackUnsupported.includes(cond.field)) {
+            fallbackUnsupported.push(cond.field);
+          }
+        }
+      }
+      return sendHonest(
+        res,
+        'unavailable',
+        {
           stocks: [],
-          dataSource: 'unavailable',
-          notes: '数据库处于内存降级态，无真实行情/估值数据源，筛选条件无法评估',
+          unsupportedFields: fallbackUnsupported,
           pagination: { page: fallbackPage, pageSize: fallbackPageSize, totalCount: 0, totalPages: 0, hasNextPage: false, hasPrevPage: false },
           sortConfig: { sortBy: body.sortBy ?? 'change_percent', sortOrder: body.sortOrder ?? 'desc', secondarySort: body.secondarySort },
-          filterSummary: { groupCount: Array.isArray(body.groups) ? body.groups.length : 0, totalConditions: 0 },
+          filterSummary: { groupCount: reqGroups.length, totalConditions: fallbackConditions },
         },
-      });
+        '数据库处于内存降级态，无真实行情/估值数据源，筛选条件无法评估；空结果不代表「没有符合条件的股票」',
+      );
     }
     res.status(500).json({
       success: false,
