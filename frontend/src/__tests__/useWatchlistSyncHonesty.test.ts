@@ -6,16 +6,23 @@
  *
  * 通过「挂载两次、看 fetch 是否被调用两次」间接断言模块级 lastSyncTime 是否被
  * 失败响应污染——这正是旧实现「401 当成功、永久锁死」的可观测后果。
+ *
+ * 完整版补充：未登录（无 clair_auth_token）时 hook 直接 no-op（不请求、不写 marker），
+ * 未登录 no-op 用例见 useWatchlistSyncRestore.test.ts；本文件 beforeEach 先置 token。
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useWatchlistSync } from '../hooks/useWatchlistSync';
 
 const STORAGE_KEY = 'astock_watchlist_v2';
+const MARKER_KEY = 'astock_watchlist_restore_marker_v1';
+const TOKEN_KEY = 'clair_auth_token';
 
 describe('useWatchlistSync —— 云同步失败不得记为已同步', () => {
   beforeEach(() => {
     vi.useFakeTimers();
+    // 完整版起未登录（无 access token）hook 直接 no-op，不再发任何请求；本文件测的是已登录同步失败/节流
+    localStorage.setItem(TOKEN_KEY, 'test-access-token');
     localStorage.setItem(STORAGE_KEY, JSON.stringify([
       { id: 'default', name: '默认分组', stocks: [{ symbol: '600519', name: '贵州茅台' }] },
     ]));
@@ -26,6 +33,8 @@ describe('useWatchlistSync —— 云同步失败不得记为已同步', () => {
     vi.restoreAllMocks();
     vi.useRealTimers();
     localStorage.removeItem(STORAGE_KEY);
+    localStorage.removeItem(MARKER_KEY);
+    localStorage.removeItem(TOKEN_KEY);
   });
 
   async function fireSyncTimer() {

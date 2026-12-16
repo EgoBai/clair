@@ -1,16 +1,25 @@
 /**
- * 自选股云端同步 Hook（本地单用户版）
- * 页面加载时将 localStorage 自选与后端自选做双向衔接：
+ * 自选股云端同步 Hook（完整版：多分组 + 完整快照上传 + 未登录跳过）
+ *
+ * 页面加载 3 秒后与后端做双向衔接（本地为真源）：
+ *   0) 未登录（无 access token）→ 直接 no-op：不发请求、不写 localStorage、不写 marker。
+ *      （S4 起 /api/watchlist* 全部强制鉴权：未登录去请求只会 401，触发全局 401
+ *      handler 清 token/跳登录页；未登录时更不该把本地自选写进标记或覆盖。）
  *   1) 读回：本地为空（无任何自选）且从未同步/恢复过 → GET /api/watchlist，
- *      服务端有自选则恢复为本地分组格式（单组「默认分组」，id=default）；
- *   2) 上传：本地非空 → 本地为真源，POST /api/watchlist/sync 备份到后端。
+ *      按 data.groups（sortIndex 升序）+ 行上的 groupId/sortIndex 重建**多分组**到
+ *      astock_watchlist_v2（组内按 sortIndex 排序后重编号 0 起；id='default' 组带
+ *      isDefault:true；行归属的孤儿 groupId → 追加虚拟组；缺 default 组 → 前置补空组，
+ *      保证 useWatchlistStore.add() 的默认 groupId='default' 能命中）；
+ *   2) 上传：本地非空 → 本地为真源，POST /api/watchlist/sync 上传**完整快照**
+ *      { groups: [{ id, name, isDefault, stocks: [{ symbol, name, market, groupId, sortIndex }] }] }；
+ *      服务端按「完整快照」原子替换该用户云端自选（含分组与组内排序；本地没有的云端旧行会被删）。
  *
  * 合并策略（本地为真源）：
- *   - 本地非空：不 GET、不覆盖本地，只做 POST 备份；
+ *   - 本地非空：不 GET、不覆盖本地，只做 POST 快照备份；
  *   - 本地为空 + 服务端有数据：写回本地（不再立即 POST 回去）；
  *   - 本地为空 + 服务端为空/不可用/请求失败：不写本地，失败仅 console.warn；
  *   - 已同步或已恢复过（RESTORE_MARKER_KEY 置位）后再变空：视为用户主动清空，
- *     不再从云端“复活”旧备份（后端同步是幂等 upsert，不会删云端行）。
+ *     不再从云端“复活”旧快照（localStorage 整体被清空时 marker 一并消失，仍可恢复）。
  *
  * 诚实红线（2026-12-13 修复，保留）：
  *   旧实现 fetch 后不检查 resp.ok / body.success，连 401 都当成功，
@@ -19,6 +28,7 @@
  *   失败只在 console.warn 留痕（不打扰用户，数据仍在本地），允许下次挂载重试。
  */
 import { useEffect, useRef } from 'react';
+import { getAuthToken } from '../utils/authToken';
 
 const STORAGE_KEY = 'astock_watchlist_v2';
 /**
@@ -64,39 +74,159 @@ interface CloudWatchRow {
   symbol?: string;
   name?: string;
   market?: string;
+  /** 完整版 GET /api/watchlist 的行字段：所属分组（旧行缺省 default） */
+  groupId?: string;
+  /** 完整版 GET /api/watchlist 的行字段：组内排序（旧行缺省 0） */
+  sortIndex?: number;
+}
+
+interface CloudGroup {
+  id?: string;
+  name?: string;
+  sortIndex?: number;
+}
+
+interface LocalWatchStock {
+  symbol: string;
+  name: string;
+  market: string;
+  sortIndex: number;
+  groupId: string;
+}
+
+interface LocalWatchGroup {
+  id: string;
+  name: string;
+  stocks: LocalWatchStock[];
+  isDefault: boolean;
 }
 
 /**
- * 服务端 GET /api/watchlist 的 watchlist 行 → 本地分组格式（单组）。
- * 结构与 useWatchlistStore / useWatchlistData 读写的 astock_watchlist_v2 一致：
- * 分组数组，股项含 symbol/name/market/sortIndex/groupId；分组 id 固定 default，
- * 保证 useWatchlistStore.add() 的默认 groupId='default' 能命中该组。
- * （后端未落地分组能力，不伪造多分组。）
+ * 服务端 GET /api/watchlist 的 rows + groups → 本地多分组格式（完整版）。
+ *
+ * 归组规则：
+ *   - 分组顺序：data.groups 按 sortIndex 升序（等值保原顺序）；
+ *   - 行归属：row.groupId（缺省视作 'default'）；行上的 groupId 不在 groups 里时，
+ *     按行首次出现顺序追加虚拟组（name=groupId，default 显示「默认分组」）——不丢股票；
+ *   - 组内排序：按 row.sortIndex 升序（等值保原顺序），写回时重编号 0 起；
+ *   - 同 symbol 去重（只保留第一条）；
+ *   - 若最终没有 id='default' 的分组，前置补一个空默认组（保证 useWatchlistStore.add() 默认组可用）。
  * @returns 实际写入的股票数（0 表示无可恢复数据，未写本地）
  */
-function restoreGroupsFromCloud(watchlist: CloudWatchRow[]): number {
-  const seen = new Set<string>();
-  const stocks: Array<{ symbol: string; name: string; market: string; sortIndex: number; groupId: string }> = [];
-  for (const row of watchlist) {
+function restoreGroupsFromCloud(watchlist: CloudWatchRow[], serverGroupsRaw: unknown): number {
+  // 1) 行去重（缺 symbol 的行忽略）
+  const uniqueRows: CloudWatchRow[] = [];
+  const seenSymbols = new Set<string>();
+  for (const row of Array.isArray(watchlist) ? watchlist : []) {
     const symbol = typeof row?.symbol === 'string' ? row.symbol : '';
-    if (!symbol || seen.has(symbol)) continue;
-    seen.add(symbol);
-    stocks.push({
-      symbol,
-      name: row.name || symbol,
-      market: row.market || '',
-      sortIndex: stocks.length,
-      groupId: 'default',
-    });
+    if (!symbol || seenSymbols.has(symbol)) continue;
+    seenSymbols.add(symbol);
+    uniqueRows.push(row);
   }
-  if (stocks.length === 0) return 0;
+  if (uniqueRows.length === 0) return 0;
 
-  const groups = [{ id: 'default', name: '默认分组', stocks, isDefault: true }];
+  // 2) 分组元数据：服务端 groups 按 sortIndex 升序，再追加行上出现的孤儿 groupId
+  const groupMeta: Array<{ id: string; name: string }> = [];
+  const seenGroupIds = new Set<string>();
+  if (Array.isArray(serverGroupsRaw)) {
+    const ordered = (serverGroupsRaw as CloudGroup[])
+      .map((g, index) => ({ g, index }))
+      .filter(({ g }) => g && typeof g.id === 'string' && g.id.length > 0)
+      .map(({ g, index }) => {
+        const rawSort = Number(g.sortIndex);
+        return {
+          id: String(g.id),
+          name: typeof g.name === 'string' && g.name ? g.name : String(g.id),
+          sortIndex: Number.isFinite(rawSort) ? rawSort : index,
+          index,
+        };
+      })
+      .sort((a, b) => a.sortIndex - b.sortIndex || a.index - b.index);
+    for (const item of ordered) {
+      if (seenGroupIds.has(item.id)) continue;
+      seenGroupIds.add(item.id);
+      groupMeta.push({ id: item.id, name: item.name });
+    }
+  }
+  for (const row of uniqueRows) {
+    const gid = typeof row.groupId === 'string' && row.groupId ? row.groupId : 'default';
+    if (seenGroupIds.has(gid)) continue;
+    seenGroupIds.add(gid);
+    groupMeta.push({ id: gid, name: gid === 'default' ? '默认分组' : gid });
+  }
+  if (!groupMeta.some((g) => g.id === 'default')) {
+    groupMeta.unshift({ id: 'default', name: '默认分组' });
+  }
+
+  // 3) 组装分组 + 组内排序（按 sortIndex，等值按原行顺序）并重编号 0 起
+  const groups: LocalWatchGroup[] = groupMeta.map((meta) => {
+    const groupRows = uniqueRows
+      .map((row, rowIndex) => ({ row, rowIndex }))
+      .filter(({ row }) => (typeof row.groupId === 'string' && row.groupId ? row.groupId : 'default') === meta.id)
+      .map(({ row, rowIndex }) => {
+        const rawSort = Number(row.sortIndex);
+        return { row, rowIndex, sortIndex: Number.isFinite(rawSort) ? rawSort : rowIndex };
+      })
+      .sort((a, b) => a.sortIndex - b.sortIndex || a.rowIndex - b.rowIndex);
+    const stocks: LocalWatchStock[] = groupRows.map(({ row }, index) => ({
+      symbol: String(row.symbol),
+      name: typeof row.name === 'string' && row.name ? row.name : String(row.symbol),
+      market: typeof row.market === 'string' ? row.market : '',
+      sortIndex: index,
+      groupId: meta.id,
+    }));
+    return {
+      id: meta.id,
+      name: meta.name,
+      stocks,
+      isDefault: meta.id === 'default',
+    };
+  });
+
+  const total = groups.reduce((sum, g) => sum + g.stocks.length, 0);
+  if (total === 0) return 0;
+
   localStorage.setItem(STORAGE_KEY, JSON.stringify(groups));
   try {
     localStorage.setItem(RESTORE_MARKER_KEY, '1');
   } catch { /* quota / privacy mode：写标记失败不影响已恢复的本地数据 */ }
-  return stocks.length;
+  return total;
+}
+
+/**
+ * 本地分组数组 → POST /api/watchlist/sync 的完整快照 payload。
+ * 保留本地分组顺序（=服务端分组 sortIndex）与组内股票顺序（=服务端组内 sortIndex）；
+ * 缺 id/name 的历史脏数据补稳定缺省值；无 symbol 的脏项跳过。
+ */
+function buildSyncPayload(rawGroups: any[]): Array<{
+  id: string;
+  name: string;
+  isDefault: boolean;
+  stocks: Array<{ symbol: string; name: string; market: string; groupId: string; sortIndex: number }>;
+}> {
+  const groups = Array.isArray(rawGroups) ? rawGroups : [];
+  return groups.map((g: any, gi: number) => {
+    const id = typeof g?.id === 'string' && g.id.trim()
+      ? g.id.trim()
+      : (gi === 0 ? 'default' : `group_${gi + 1}`);
+    const stocks = (Array.isArray(g?.stocks) ? g.stocks : [])
+      .filter((s: any) => typeof s?.symbol === 'string' && s.symbol.trim())
+      .map((s: any, si: number) => ({
+        symbol: s.symbol.trim(),
+        name: typeof s.name === 'string' ? s.name : s.symbol.trim(),
+        market: typeof s.market === 'string' ? s.market : '',
+        groupId: id,
+        sortIndex: si,
+      }));
+    return {
+      id,
+      name: typeof g?.name === 'string' && g.name.trim()
+        ? g.name.trim()
+        : (id === 'default' ? '默认分组' : id),
+      isDefault: id === 'default',
+      stocks,
+    };
+  });
 }
 
 /**
@@ -157,7 +287,7 @@ async function restoreFromCloudIfLocalEmpty(): Promise<boolean> {
   if (countStocks(parseStoredGroups(rawNow)) > 0) return false;
 
   try {
-    return restoreGroupsFromCloud(data.watchlist) > 0;
+    return restoreGroupsFromCloud(data.watchlist, data.groups) > 0;
   } catch (e) {
     warnRestoreFailed((e as Error)?.message || '写入本地失败');
     return false;
@@ -169,8 +299,14 @@ export function useWatchlistSync() {
 
   useEffect(() => {
     if (synced.current) return;
+    // 未登录：强制鉴权端点一律 401（全局 401 handler 会清 token 并跳登录页）→ 直接 no-op。
+    // 不请求、不写 localStorage、不写 marker。
+    if (!getAuthToken()) return;
 
     const syncToBackend = async () => {
+      // 3 秒等待期间可能已登出/清 token：再守一道，避免无谓的 401
+      if (!getAuthToken()) return;
+
       const now = Date.now();
       if (now - lastSyncTime < SYNC_INTERVAL) return;
 
@@ -187,19 +323,18 @@ export function useWatchlistSync() {
         warnRestoreFailed((e as Error)?.message || '网络异常');
       }
 
-      // 2) 本地 → 云端（原有上传逻辑）
+      // 2) 本地非空 → 本地为真源，上传完整快照到云端
       try {
         const raw = localStorage.getItem(STORAGE_KEY);
         if (!raw) return;
 
-        const groups = JSON.parse(raw);
-        const stockCount = groups.reduce((sum: number, g: any) => sum + (g.stocks?.length || 0), 0);
-        if (stockCount === 0) return;
+        const groups = parseStoredGroups(raw);
+        if (countStocks(groups) === 0) return;
 
         const resp = await fetch('/api/watchlist/sync', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ groups }),
+          body: JSON.stringify({ groups: buildSyncPayload(groups) }),
         });
 
         // 1) HTTP 层失败（含 401/403/5xx）：不记为已同步、不节流，允许重试

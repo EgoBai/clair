@@ -134,12 +134,26 @@ CREATE TABLE IF NOT EXISTS money_flow (
 -- ============================================
 CREATE TABLE IF NOT EXISTS watchlist (
     id              SERIAL PRIMARY KEY,
-    user_id         VARCHAR(50) NOT NULL,             -- 用户ID（暂未实现用户系统）
+    user_id         VARCHAR(50) NOT NULL,             -- 用户ID（S4 起为 JWT sub 字符串）
     stock_id        INTEGER REFERENCES stocks(id) ON DELETE CASCADE,
     added_at        TIMESTAMP DEFAULT NOW(),
     notes           TEXT,
+    group_id        VARCHAR(64) NOT NULL DEFAULT 'default', -- 分组归属（'default' 为虚拟默认分组）
+    sort_index      INTEGER NOT NULL DEFAULT 0,       -- 组内排序（0 起，越小越靠前）
     UNIQUE(user_id, stock_id)
 );
+
+-- 自选股分组表（与 migrations/007_watchlist_groups.sql 同定义）
+CREATE TABLE IF NOT EXISTS watchlist_groups (
+    id          VARCHAR(64) NOT NULL,
+    user_id     VARCHAR(128) NOT NULL,
+    name        VARCHAR(64) NOT NULL,
+    sort_index  INTEGER NOT NULL DEFAULT 0,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (user_id, id)                 -- 分组 id 为「用户内唯一」（各用户都有 default 组）
+);
+CREATE INDEX IF NOT EXISTS idx_watchlist_groups_user_sort ON watchlist_groups(user_id, sort_index);
+CREATE INDEX IF NOT EXISTS idx_watchlist_user_group_sort ON watchlist(user_id, group_id, sort_index);
 
 -- ============================================
 -- 8. 预警规则表

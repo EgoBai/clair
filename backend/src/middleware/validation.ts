@@ -208,21 +208,23 @@ const portfolioPositionSymbolSchema = Joi.object({
 });
 
 // --- 自选股 ---
+// 分组 id 长度上限 64，与 watchlist_groups.id / watchlist.group_id VARCHAR(64) 对齐
+// （同步快照里的前端分组 id 最长 64，删除分组 :id 也必须放行同长度，否则删不掉）
 const watchlistQuerySchema = Joi.object({
   userId: Joi.number().integer().positive().default(1),
-  groupId: Joi.string().max(50).optional(),
+  groupId: Joi.string().max(64).optional(),
 });
 
 const watchlistAddSchema = Joi.object({
   symbol: Joi.string().max(20).pattern(/^[a-zA-Z0-9.]+$/).required(),
   notes: Joi.string().max(200).optional().allow(''),
-  groupId: Joi.string().max(50).optional().allow(null).default('default'),
+  groupId: Joi.string().max(64).optional().allow(null).default('default'),
   userId: Joi.number().integer().positive().default(1),
 });
 
 const watchlistUpdateSchema = Joi.object({
   notes: Joi.string().max(200).optional().allow(''),
-  groupId: Joi.string().max(50).optional(),
+  groupId: Joi.string().max(64).optional(),
   sortIndex: Joi.number().integer().min(0).optional(),
   userId: Joi.number().integer().positive().default(1),
 });
@@ -232,7 +234,7 @@ const watchlistReorderSchema = Joi.object({
     Joi.object({
       symbol: Joi.string().max(20).pattern(/^[a-zA-Z0-9.]+$/).required(),
       sortIndex: Joi.number().integer().min(0).required(),
-      groupId: Joi.string().max(50).optional(),
+      groupId: Joi.string().max(64).optional(),
     })
   ).min(1).max(200).required(),
   userId: Joi.number().integer().positive().default(1),
@@ -244,7 +246,7 @@ const watchlistGroupCreateSchema = Joi.object({
 });
 
 const watchlistGroupDeleteSchema = Joi.object({
-  id: Joi.string().max(50).required(),
+  id: Joi.string().max(64).required(),
 });
 
 // --- 选股器 ---
