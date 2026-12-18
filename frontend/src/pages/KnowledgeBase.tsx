@@ -45,6 +45,7 @@ import {
   type NoteStats,
 } from '../utils/knowledgeStore';
 import { renderMarkdown } from '../utils/markdown';
+import { splitNoteParagraphs } from '../utils/noteParagraphs';
 import { polishNote } from '../utils/notePolish';
 import { useGamificationStore } from '../store/useGamificationStore';
 import { useThesisStore } from '../store/useThesisStore';
@@ -106,14 +107,17 @@ const StatCard: React.FC<StatCardProps> = ({ icon, iconBg, title, value, suffix 
 interface NoteCardProps {
   entry: KnowledgeEntry;
   expanded: boolean;
+  /** 深链 para 指向的段落下标（0 基）；仅当本条笔记是被定位的笔记时才有值。 */
+  highlightParagraph?: number | null;
   onToggle: () => void;
   onDelete: () => void;
   onPolish: () => void;
   polishing: boolean;
 }
 
-const NoteCard: React.FC<NoteCardProps> = ({ entry, expanded, onToggle, onDelete, onPolish, polishing }) => {
+const NoteCard: React.FC<NoteCardProps> = ({ entry, expanded, highlightParagraph, onToggle, onDelete, onPolish, polishing }) => {
   const categoryInfo = CATEGORIES.find(c => c.key === entry.category);
+  const paragraphs = splitNoteParagraphs(entry.answer);
   const answerPreview = entry.answer.length > 120
     ? entry.answer.slice(0, 120).replace(/\n/g, ' ') + '...'
     : entry.answer.replace(/\n/g, ' ');
@@ -185,11 +189,31 @@ const NoteCard: React.FC<NoteCardProps> = ({ entry, expanded, onToggle, onDelete
       <div style={{ marginTop: 10 }}>
         {expanded ? (
           <div
+            className="note-answer"
             style={{
               color: TEXT_SEC, fontSize: 13, lineHeight: 1.75,
             }}
-            dangerouslySetInnerHTML={{ __html: renderMarkdown(entry.answer) }}
-          />
+          >
+            {paragraphs.map((paragraph, index) => {
+              const highlighted = highlightParagraph === index;
+              return (
+                <div
+                  key={index}
+                  id={`note-${entry.id}-p${index}`}
+                  data-note-paragraph={index}
+                  data-highlight={highlighted ? 'true' : undefined}
+                  style={highlighted ? {
+                    background: 'var(--accent-light, rgba(59,130,246,0.14))',
+                    borderLeft: `3px solid ${ACCENT}`,
+                    borderRadius: 6,
+                    padding: '8px 12px',
+                    margin: '6px -12px',
+                  } : { padding: '4px 0' }}
+                  dangerouslySetInnerHTML={{ __html: renderMarkdown(paragraph) }}
+                />
+              );
+            })}
+          </div>
         ) : (
           <Paragraph
             ellipsis={{ rows: 2 }}
@@ -255,11 +279,15 @@ const KnowledgeBase: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const view = searchParams.get('tab') === 'theses' ? 'theses' : 'notes';
   const noteParam = searchParams.get('note');
+  // para 为 0 基段落下标；非数字/负数/小数等非法值一律忽略（按未指定段落处理）。
+  const paraRaw = searchParams.get('para');
+  const paraParam = paraRaw !== null && /^\d+$/.test(paraRaw) ? Number(paraRaw) : null;
   const switchView = useCallback((next: string) => {
     const params = new URLSearchParams(searchParams);
     if (next === 'theses') {
       params.set('tab', 'theses');
       params.delete('note');
+      params.delete('para');
     } else {
       params.delete('tab');
     }
@@ -321,11 +349,15 @@ const KnowledgeBase: React.FC = () => {
 
   useEffect(() => {
     if (!noteParam || !entries.some((entry) => entry.id === noteParam)) return;
-    const target = document.getElementById(`note-${noteParam}`);
+    // 优先滚到深链指定的段落；para 越界/非法时退回整条笔记卡片。
+    const paragraphTarget = paraParam !== null
+      ? document.getElementById(`note-${noteParam}-p${paraParam}`)
+      : null;
+    const target = paragraphTarget ?? document.getElementById(`note-${noteParam}`);
     if (target && typeof target.scrollIntoView === 'function') {
       target.scrollIntoView({ block: 'center' });
     }
-  }, [entries, noteParam]);
+  }, [entries, noteParam, paraParam, expandedId]);
 
   const counts = useMemo(() => getCategoryCounts(), [entries]);
 
@@ -601,6 +633,7 @@ const KnowledgeBase: React.FC = () => {
                 <NoteCard
                   entry={entry}
                   expanded={expandedId === entry.id}
+                  highlightParagraph={entry.id === noteParam ? paraParam : null}
                   onToggle={() => setExpandedId(expandedId === entry.id ? null : entry.id)}
                   onDelete={() => handleDelete(entry.id)}
                   onPolish={() => handlePolish(entry)}

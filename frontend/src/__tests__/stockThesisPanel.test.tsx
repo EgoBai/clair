@@ -1,9 +1,11 @@
 import React from 'react';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import StockThesisPanel from '../components/Stock/StockThesisPanel';
 import { useThesisStore } from '../store/useThesisStore';
+import { clearAuthTokens, setAuthTokens, setStoredUser } from '../utils/authToken';
+import { fundamentalKeys, type FundamentalEvidence } from '@shared/fundamentals';
 
 const renderPanel = () => render(
   <MemoryRouter>
@@ -63,5 +65,247 @@ describe('我的观点卡', () => {
     expect(screen.getByText(/版本 2/)).toBeTruthy();
     expect(useThesisStore.getState().cards).toHaveLength(1);
     expect(useThesisStore.getState().cards[0].revisions[1].note).toContain('核心逻辑');
+  });
+});
+
+const DRAFT_KEY = 'clair_thesis_draft_v1:600519';
+const thesisInput = (overrides: Partial<Parameters<ReturnType<typeof useThesisStore.getState>['upsert']>[0]> = {}) => ({
+  symbol: '600519',
+  name: '贵州茅台',
+  stance: 'bullish' as const,
+  thesis: '',
+  catalysts: '',
+  risks: '',
+  invalidation: '',
+  valuation: { buy: null, fair: null, sell: null },
+  confidence: 'medium' as const,
+  evidence: [],
+  ...overrides,
+});
+
+const tick = async () => {
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+};
+
+describe('观点卡草稿 · 缺项 · 旧版对比', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    clearAuthTokens();
+    useThesisStore.setState({ cards: [] });
+  });
+
+  afterEach(async () => {
+    clearAuthTokens();
+    await tick();
+    vi.unstubAllGlobals();
+  });
+
+  it('草稿恢复：未保存关闭后重开输入原样恢复并提示，保存成功后清空草稿', async () => {
+    const first = renderPanel();
+    fireEvent.click(screen.getByRole('button', { name: /写观点卡/ }));
+    let dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByPlaceholderText(/高端酒需求稳定/), {
+      target: { value: '断网时写下的草稿逻辑' },
+    });
+    const stored = JSON.parse(localStorage.getItem(DRAFT_KEY) ?? 'null');
+    expect(stored?.values?.thesis).toBe('断网时写下的草稿逻辑');
+    expect(typeof stored?.at).toBe('number');
+    // 未保存：不产生观点卡
+    expect(useThesisStore.getState().cards).toHaveLength(0);
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /取\s*消/ }));
+    first.unmount();
+    // 取消不丢草稿
+    expect(localStorage.getItem(DRAFT_KEY)).not.toBeNull();
+
+    renderPanel();
+    fireEvent.click(screen.getByRole('button', { name: /写观点卡/ }));
+    dialog = await screen.findByRole('dialog');
+    expect(screen.getByTestId('thesis-draft-hint').textContent).toContain('已恢复未保存草稿');
+    expect((within(dialog).getByPlaceholderText(/高端酒需求稳定/) as HTMLTextAreaElement).value)
+      .toBe('断网时写下的草稿逻辑');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存观点' }));
+    await waitFor(() => expect(useThesisStore.getState().cards).toHaveLength(1));
+    await waitFor(() => expect(localStorage.getItem(DRAFT_KEY)).toBeNull());
+    expect(useThesisStore.getState().cards[0].thesis).toBe('断网时写下的草稿逻辑');
+  });
+
+  it('放弃草稿：清空草稿并回到卡里已保存的值', async () => {
+    useThesisStore.getState().upsert(thesisInput({ thesis: '已保存的逻辑' }));
+    renderPanel();
+    fireEvent.click(screen.getByRole('button', { name: /更新观点/ }));
+    let dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByPlaceholderText(/高端酒需求稳定/), {
+      target: { value: '未保存的改动' },
+    });
+    expect(localStorage.getItem(DRAFT_KEY)).not.toBeNull();
+    fireEvent.click(within(dialog).getByRole('button', { name: /取\s*消/ }));
+
+    fireEvent.click(screen.getByRole('button', { name: /更新观点/ }));
+    dialog = await screen.findByRole('dialog');
+    expect(screen.getByTestId('thesis-draft-hint')).toBeTruthy();
+    expect((within(dialog).getByPlaceholderText(/高端酒需求稳定/) as HTMLTextAreaElement).value)
+      .toBe('未保存的改动');
+
+    fireEvent.click(screen.getByTestId('thesis-draft-discard'));
+    expect(localStorage.getItem(DRAFT_KEY)).toBeNull();
+    expect(screen.queryByTestId('thesis-draft-hint')).toBeNull();
+    expect((within(dialog).getByPlaceholderText(/高端酒需求稳定/) as HTMLTextAreaElement).value)
+      .toBe('已保存的逻辑');
+    // 卡本身未被改动
+    expect(useThesisStore.getState().cards[0].thesis).toBe('已保存的逻辑');
+  });
+
+  it('保存失败（账号切换）时保留草稿并保持提示', async () => {
+    renderPanel();
+    fireEvent.click(screen.getByRole('button', { name: /写观点卡/ }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByPlaceholderText(/高端酒需求稳定/), {
+      target: { value: '写入前账号切走的逻辑' },
+    });
+    // 未登录匿名态打开，保存前切换账号（token 无匹配用户 → accountId 为 ''，与打开时 owner=null 不一致）
+    setAuthTokens('session-switched');
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存观点' }));
+    await waitFor(() => expect(screen.getByText(/请先复制草稿再刷新比较/)).toBeTruthy());
+    expect(useThesisStore.getState().cards).toHaveLength(0);
+    expect(localStorage.getItem(DRAFT_KEY)).not.toBeNull();
+    expect((within(dialog).getByPlaceholderText(/高端酒需求稳定/) as HTMLTextAreaElement).value)
+      .toBe('写入前账号切走的逻辑');
+  });
+
+  it('草稿按账号分区：B 看不到 A 的草稿', async () => {
+    setAuthTokens('session-A', 'refresh-A');
+    setStoredUser({ id: 'A' });
+    await tick();
+    const viewA = renderPanel();
+    fireEvent.click(screen.getByRole('button', { name: /写观点卡/ }));
+    let dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByPlaceholderText(/高端酒需求稳定/), {
+      target: { value: 'A 账号的草稿' },
+    });
+    const keyA = 'clair_thesis_draft_v1:user:A:600519';
+    expect(JSON.parse(localStorage.getItem(keyA) ?? 'null')?.values?.thesis).toBe('A 账号的草稿');
+    expect(localStorage.getItem(DRAFT_KEY)).toBeNull();
+    viewA.unmount();
+
+    clearAuthTokens();
+    setAuthTokens('session-B', 'refresh-B');
+    setStoredUser({ id: 'B' });
+    await tick();
+    renderPanel();
+    fireEvent.click(screen.getByRole('button', { name: /写观点卡/ }));
+    dialog = await screen.findByRole('dialog');
+    expect(screen.queryByTestId('thesis-draft-hint')).toBeNull();
+    expect((within(dialog).getByPlaceholderText(/高端酒需求稳定/) as HTMLTextAreaElement).value).toBe('');
+    expect(localStorage.getItem('clair_thesis_draft_v1:user:B:600519')).toBeNull();
+    expect(localStorage.getItem(keyA)).not.toBeNull();
+  });
+
+  it('缺项显示：缺证伪条件/复查日/证据时列出，齐全时不显示', () => {
+    useThesisStore.getState().upsert(thesisInput({ thesis: '只有逻辑' }));
+    const onlyThesis = renderPanel();
+    const missing = screen.getByTestId('thesis-missing');
+    expect(missing.textContent).toContain('证伪条件');
+    expect(missing.textContent).toContain('复查日');
+    expect(missing.textContent).toContain('证据');
+    expect(missing.textContent).not.toContain('核心逻辑');
+    onlyThesis.unmount();
+
+    useThesisStore.getState().upsert(thesisInput({
+      thesis: '完整逻辑',
+      invalidation: '营收转负',
+      reviewOn: '2027-01-15',
+      evidence: [{ type: 'data', label: '引用证据', url: '/stocks/600519' }],
+    }));
+    renderPanel();
+    expect(screen.queryByTestId('thesis-missing')).toBeNull();
+  });
+
+  it('两条旧版本各自对比当前，旧证据可点回旧快照', async () => {
+    const oldId = 'a'.repeat(64);
+    useThesisStore.getState().upsert(thesisInput({
+      thesis: '第一版逻辑',
+      invalidation: '营收转负',
+      evidence: [{
+        type: 'data', evidenceId: oldId, label: '旧证据快照',
+        url: `/stocks/600519?evidence=${oldId}#stock-thesis`,
+      }],
+    }));
+    useThesisStore.getState().upsert(thesisInput({ thesis: '第二版逻辑', invalidation: '营收转负' }));
+    useThesisStore.getState().upsert(thesisInput({ thesis: '当前逻辑', stance: 'bearish', invalidation: '毛利转负' }));
+
+    const view = renderPanel();
+    const summary = screen.getByText('历次判断');
+    const details = summary.closest('details') as HTMLDetailsElement;
+    fireEvent.click(summary);
+    details.open = true;
+
+    const revisions = screen.getAllByTestId('thesis-revision');
+    expect(revisions).toHaveLength(2);
+    expect(revisions[0].textContent).toContain('第一版逻辑');
+    expect(revisions[1].textContent).toContain('第二版逻辑');
+
+    const oldLink = within(revisions[0]).getByRole('link', { name: '旧证据快照' });
+    expect(oldLink.getAttribute('href')).toBe(`/stocks/600519?evidence=${oldId}#stock-thesis`);
+
+    fireEvent.click(within(revisions[0]).getByRole('button', { name: /对比当前/ }));
+    const compare = await screen.findByTestId('thesis-compare');
+    expect(compare.textContent).toContain('修改前');
+    expect(compare.textContent).toContain('当前');
+    expect(compare.textContent).toContain('第一版逻辑');
+    expect(compare.textContent).toContain('当前逻辑');
+    expect(compare.textContent).toContain('看多');
+    expect(compare.textContent).toContain('看空');
+    expect(within(compare).getByRole('link', { name: '旧证据快照' }).getAttribute('href'))
+      .toBe(`/stocks/600519?evidence=${oldId}#stock-thesis`);
+
+    // 第二条旧版本也能对比当前（展示的是第二版，不是第一版）。
+    // jsdom 下 antd Modal 的离场动画不会触发 transitionend，destroyOnHidden 不会卸载内容，
+    // 因此这里只确认「关闭」让弹窗进入 leave 状态，再卸载重挂载做第二次对比。
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /关\s*闭/ }));
+    await waitFor(() => expect(screen.getByRole('dialog').className).toMatch(/leave/));
+    view.unmount();
+    renderPanel();
+    const summary2 = screen.getByText('历次判断');
+    fireEvent.click(summary2);
+    (summary2.closest('details') as HTMLDetailsElement).open = true;
+    const revisions2 = screen.getAllByTestId('thesis-revision');
+    expect(revisions2).toHaveLength(2);
+    fireEvent.click(within(revisions2[1]).getByRole('button', { name: /对比当前/ }));
+    const compare2 = await screen.findByTestId('thesis-compare');
+    expect(compare2.textContent).toContain('第二版逻辑');
+    expect(compare2.textContent).not.toContain('第一版逻辑');
+  });
+
+  it('URL 指定旧证据版本时提示正在查看历史版本', async () => {
+    const oldId = 'a'.repeat(64);
+    const latestId = 'b'.repeat(64);
+    const makeEvidence = (id: string): FundamentalEvidence => ({
+      symbol: '600519.SH',
+      id,
+      tradeDate: '2026-12-18',
+      fetchedAt: '2026-12-18T08:00:00.000Z',
+      close: 1500,
+      distributions: [],
+      values: Object.fromEntries(fundamentalKeys.map((k) => [k, null])) as FundamentalEvidence['values'],
+      inputs: {},
+      missing: {},
+    } as unknown as FundamentalEvidence);
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      const evidence = url.includes('version=' + oldId) ? makeEvidence(oldId) : makeEvidence(latestId);
+      return { ok: true, json: async () => ({ success: true, data: { symbol: '600519.SH', evidence } }) } as unknown as Response;
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(
+      <MemoryRouter initialEntries={[`/stocks/600519?evidence=${oldId}#stock-thesis`]}>
+        <StockThesisPanel symbol="600519" name="贵州茅台" />
+      </MemoryRouter>,
+    );
+    const hint = await screen.findByTestId('thesis-history-version');
+    expect(hint.textContent).toContain(`正在查看历史证据版本 ${oldId.slice(0, 12)}`);
   });
 });

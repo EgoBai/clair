@@ -81,6 +81,16 @@ describe('观点卡列表', () => {
   });
 
   it('展示研究档案，并可按档案标题或来源检索观点', () => {
+    // 档案里的来源笔记必须真实存在，否则按「来源已失效」保留记录、不渲染死链。
+    localStorage.setItem('clair_knowledge_base', JSON.stringify([{
+      id: 'n1',
+      question: '白酒批价跟踪',
+      answer: '批价企稳，渠道库存回落。',
+      category: '学习笔记',
+      tags: [],
+      page: '手动笔记',
+      createdAt: '2026-11-05T02:00:00.000Z',
+    }]));
     useThesisStore.setState({
       cards: [
         makeCard({

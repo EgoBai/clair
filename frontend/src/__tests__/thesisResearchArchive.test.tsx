@@ -1,10 +1,11 @@
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import StockThesisPanel from '../components/Stock/StockThesisPanel';
 import { useThesisStore, type ThesisCard } from '../store/useThesisStore';
 import { apiService } from '../services/api';
+import { deleteEntry } from '../utils/knowledgeStore';
 
 const makeCard = (): ThesisCard => ({
   id: 'thesis_archive_1',
@@ -29,6 +30,19 @@ const seedNote = () => {
     id: 'note_archive_1',
     question: '白酒批价与渠道跟踪',
     answer: '批价企稳，渠道库存回落。',
+    category: '学习笔记',
+    tags: ['白酒'],
+    page: '手动笔记',
+    symbol: '600519',
+    createdAt: '2026-11-05T02:00:00.000Z',
+  }]));
+};
+
+const seedMultiParagraphNote = () => {
+  localStorage.setItem('clair_knowledge_base', JSON.stringify([{
+    id: 'note_para_1',
+    question: '渠道库存多段复盘',
+    answer: '批价企稳，渠道库存回落。\n\n合同负债改善，重点看春节动销。\n\n仍需跟踪动销数据。',
     category: '学习笔记',
     tags: ['白酒'],
     page: '手动笔记',
@@ -112,5 +126,84 @@ describe('观点卡研究档案', () => {
     const detailLink = await screen.findByRole('link', { name: '2026Q3点评：营收利润均超预期' });
     expect(detailLink.getAttribute('href')).toBe('/report-center/AP202611041831416424');
     expect(open).not.toHaveBeenCalled();
+  });
+
+  it('关联多段笔记可选第 2 段：记录段落地标、链接带 para、展示该段摘要', async () => {
+    localStorage.clear();
+    useThesisStore.setState({ cards: [makeCard()] });
+    seedMultiParagraphNote();
+
+    renderPanel();
+    fireEvent.click(screen.getByRole('button', { name: /关联笔记/ }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByText('渠道库存多段复盘'));
+
+    // 多段笔记勾选后出现段落选择，默认第 1 段
+    const combo = await within(dialog).findByRole('combobox');
+    expect(combo).toBeTruthy();
+    expect(within(dialog).getByText('第 1 段：批价企稳，渠道库存回落。')).toBeTruthy();
+    fireEvent.mouseDown(combo);
+    fireEvent.click(await screen.findByText(/第 2 段：合同负债改善/));
+    fireEvent.click(within(dialog).getByRole('button', { name: '关联选中（1）' }));
+
+    await waitFor(() => {
+      expect(useThesisStore.getState().cards[0].research).toHaveLength(1);
+    });
+    const stored = useThesisStore.getState().cards[0].research[0];
+    expect(stored.locator).toEqual({
+      paragraph: 1,
+      excerpt: '合同负债改善，重点看春节动销。',
+    });
+
+    const anchor = await screen.findByRole('link', { name: '渠道库存多段复盘' });
+    expect(anchor.getAttribute('href')).toBe('/knowledge?note=note_para_1&para=1');
+    expect(screen.getByText('「合同负债改善，重点看春节动销。」')).toBeTruthy();
+    expect(screen.getAllByText('学习笔记 · 600519 · 2026-11-05').length).toBeGreaterThan(0);
+  });
+
+  it('来源笔记被删除后不再渲染死链，保留标题、元数据、摘要并标注已失效', async () => {
+    localStorage.clear();
+    useThesisStore.setState({
+      cards: [{
+        ...makeCard(),
+        research: [{
+          kind: 'note',
+          id: 'note_para_1',
+          title: '渠道库存多段复盘',
+          meta: '学习笔记 · 600519 · 2026-11-05',
+          locator: { paragraph: 1, excerpt: '合同负债改善，重点看春节动销。' },
+          addedAt: '2026-11-06T10:00:00.000Z',
+        }],
+      }],
+    });
+    seedMultiParagraphNote();
+
+    const { unmount } = renderPanel();
+    const live = await screen.findByRole('link', { name: '渠道库存多段复盘' });
+    expect(live.getAttribute('href')).toBe('/knowledge?note=note_para_1&para=1');
+    unmount();
+
+    deleteEntry('note_para_1');
+    renderPanel();
+    expect(screen.getByText('渠道库存多段复盘')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: '渠道库存多段复盘' })).toBeNull();
+    expect(screen.getAllByText('学习笔记 · 600519 · 2026-11-05').length).toBeGreaterThan(0);
+    expect(screen.getByText(/已失效（保留记录）/)).toBeTruthy();
+    expect(screen.getByText(/合同负债改善，重点看春节动销。/)).toBeTruthy();
+  });
+
+  it('linkResearch 将段落地标随档案一并持久化', () => {
+    act(() => {
+      const ok = useThesisStore.getState().linkResearch('600519', {
+        kind: 'note',
+        id: 'note_loc_1',
+        title: '定位笔记',
+        meta: '学习笔记 · 2026-11-05',
+        locator: { paragraph: 1, excerpt: '合同负债改善，重点看春节动销。' },
+      });
+      expect(ok).toBe(true);
+    });
+    const stored = useThesisStore.getState().cards[0].research[0];
+    expect(stored.locator).toEqual({ paragraph: 1, excerpt: '合同负债改善，重点看春节动销。' });
   });
 });

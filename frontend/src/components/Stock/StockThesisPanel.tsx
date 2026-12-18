@@ -1,4 +1,4 @@
-import { accountId } from '../../utils/authToken';
+import { accountId, accountStorageKey } from '../../utils/authToken';
 import { withLocalWrite } from '../../utils/accountStore';
 import React, { useCallback, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -14,8 +14,10 @@ import {
   THESIS_STANCE_LABEL,
   THESIS_STANCE_COLOR,
   THESIS_CONFIDENCE_LABEL,
+  type ThesisCard,
   type ThesisConfidence,
   type ThesisEvidence, type ThesisInput,
+  type ThesisRevision,
   type ThesisStance,
 } from '../../store/useThesisStore';
 
@@ -54,6 +56,96 @@ const formatTime = (iso: string): string => {
   return date.toLocaleString('zh-CN', { hour12: false });
 };
 
+// ── 可恢复草稿：未保存的编辑按账号 + 股票分区存放，换号互不可见 ──
+const THESIS_DRAFT_BASE = 'clair_thesis_draft_v1';
+
+interface ThesisDraft {
+  values: ThesisFormValues;
+  at: number;
+}
+
+const draftKeyFor = (symbol: string): string => `${accountStorageKey(THESIS_DRAFT_BASE)}:${symbol}`;
+
+const hasDraftContent = (values: ThesisFormValues): boolean => Boolean(
+  values.thesis?.trim() || values.catalysts?.trim() || values.risks?.trim() || values.invalidation?.trim()
+  || values.reviewOn || values.field
+  || typeof values.buy === 'number' || typeof values.fair === 'number' || typeof values.sell === 'number',
+);
+
+function readThesisDraft(symbol: string): ThesisDraft | null {
+  try {
+    const raw = localStorage.getItem(draftKeyFor(symbol));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ThesisDraft> | null;
+    if (!parsed || typeof parsed !== 'object' || typeof parsed.at !== 'number' || !parsed.values || typeof parsed.values !== 'object') return null;
+    const values = parsed.values as ThesisFormValues;
+    if (!Object.prototype.hasOwnProperty.call(THESIS_STANCE_LABEL, values.stance)) return null;
+    if (!Object.prototype.hasOwnProperty.call(THESIS_CONFIDENCE_LABEL, values.confidence)) return null;
+    if (!hasDraftContent(values)) return null;
+    return { values, at: parsed.at };
+  } catch {
+    return null;
+  }
+}
+
+function writeThesisDraft(symbol: string, values: ThesisFormValues): void {
+  try {
+    localStorage.setItem(draftKeyFor(symbol), JSON.stringify({ values, at: Date.now() }));
+  } catch {
+    /* 隐私模式或配额不足：草稿存不下也不阻断编辑 */
+  }
+}
+
+function clearThesisDraft(symbol: string): void {
+  try {
+    localStorage.removeItem(draftKeyFor(symbol));
+  } catch {
+    /* ignore */
+  }
+}
+
+const cardFormValues = (card: ThesisCard | undefined): ThesisFormValues => ({
+  reviewOn: card?.reviewOn,
+  field: undefined,
+  stance: card?.stance ?? 'watch',
+  confidence: card?.confidence ?? 'medium',
+  thesis: card?.thesis ?? '',
+  catalysts: card?.catalysts ?? '',
+  risks: card?.risks ?? '',
+  invalidation: card?.invalidation ?? '',
+  buy: card?.valuation.buy ?? null,
+  fair: card?.valuation.fair ?? null,
+  sell: card?.valuation.sell ?? null,
+});
+
+/** 证据列表：带 evidenceId 的指向旧快照（可回看），其余保持文本。 */
+const EvidenceLinks: React.FC<{ items: ThesisEvidence[]; symbol: string }> = ({ items, symbol }) => {
+  if (!items.length) return <Text type="secondary" style={{ fontSize: 12 }}>未引用</Text>;
+  return (
+    <Space size={4} wrap>
+      {items.map((item, index) => (item.evidenceId ? (
+        <Link
+          key={item.label + index}
+          to={`/stocks/${symbol}?evidence=${encodeURIComponent(item.evidenceId)}#stock-thesis`}
+          style={{ fontSize: 12 }}
+        >
+          {item.label}
+        </Link>
+      ) : (
+        <Text key={item.label + index} type="secondary" style={{ fontSize: 12 }}>{item.label}</Text>
+      )))}
+    </Space>
+  );
+};
+
+const compareRow = (label: string, before: React.ReactNode, after: React.ReactNode) => (
+  <React.Fragment key={label}>
+    <div style={{ color: 'var(--text-secondary)' }}>{label}</div>
+    <div style={{ whiteSpace: 'pre-wrap', color: 'var(--text-primary)' }}>{before}</div>
+    <div style={{ whiteSpace: 'pre-wrap', color: 'var(--text-primary)' }}>{after}</div>
+  </React.Fragment>
+);
+
 const ThesisField: React.FC<{ label: string; value: string }> = ({ label, value }) => (
   <div style={{ minWidth: 0 }}>
     <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 4 }}>{label}</div>
@@ -78,43 +170,83 @@ const StockThesisPanel: React.FC<StockThesisPanelProps> = ({ symbol, name }) => 
   const version=params.get('evidence');
   const [proof,setProof]=useState<FundamentalEvidence|null>(null);
   const [pending,setPending]=useState(false);
+  const [draftAt,setDraftAt]=useState<number|null>(null);
+  const [compare,setCompare]=useState<ThesisRevision|null>(null);
+  const [historyVersion,setHistoryVersion]=useState<string|null>(null);
   React.useEffect(()=>{
     setOpen(false);
     setProof(null);
+    setCompare(null);
     if (version) document.getElementById('stock-thesis')?.scrollIntoView?.({block:'start'});
   },[version,symbol]);
+  // URL 指定了证据版本时，额外核对当前最新快照：仅当确认不是最新版本才提示「历史版本」。
+  React.useEffect(()=>{
+    setHistoryVersion(null);
+    if (!version) return;
+    let active=true;
+    apiFetch('/api/screener/evidence/'+encodeURIComponent(symbol))
+      .then(r=>r.json())
+      .then(body=>{
+        const latest=body?.data?.evidence;
+        if (active && latest?.id && latest.id!==version) setHistoryVersion(version);
+      })
+      .catch(()=>{/* 无法确认是否最新快照时，不冒充「历史版本」 */});
+    return ()=>{active=false;};
+  },[symbol,version]);
   React.useEffect(()=>{
     if (!open) return;
     let active=true;
     setPending(true);
     setProof(null);
+    // 快照不可用时不能保留失效的字段引用（否则禁用的下拉会挡住保存）。
+    const dropStaleField=()=>{
+      if (form.getFieldValue('field')!=null) form.setFieldsValue({field:undefined});
+    };
     const path='/api/screener/evidence/'+encodeURIComponent(symbol)+(version?'?version='+encodeURIComponent(version):'');
     apiFetch(path).then(r=>r.json()).then(body=>{
       const e=body?.data?.evidence;
-      if (active && e?.id && e?.values && (!version || version===e.id)) setProof(e);
-    }).catch(()=>{if(active)setProof(null);}).finally(()=>{if(active)setPending(false);});
+      if (!active) return;
+      if (e?.id && e?.values && (!version || version===e.id)) setProof(e);
+      else { setProof(null); dropStaleField(); }
+    }).catch(()=>{if(active){setProof(null);dropStaleField();}}).finally(()=>{if(active)setPending(false);});
     return ()=>{active=false;};
-  },[symbol,version,open]);
+  },[symbol,version,open,form]);
 
   const openEditor = useCallback(() => {
     setProof(null);
-    form.setFieldsValue({
-      reviewOn:card?.reviewOn,field:undefined,
-      stance: card?.stance ?? 'watch',
-      confidence: card?.confidence ?? 'medium',
-      thesis: card?.thesis ?? '',
-      catalysts: card?.catalysts ?? '',
-      risks: card?.risks ?? '',
-      invalidation: card?.invalidation ?? '',
-      buy: card?.valuation.buy ?? null,
-      fair: card?.valuation.fair ?? null,
-      sell: card?.valuation.sell ?? null,
-    });
+    const base=cardFormValues(card);
+    const draft=readThesisDraft(symbol);
+    if (draft) {
+      // 底层仍是 card 默认值 + 草稿覆盖；草稿只是未保存编辑，不是已保存观点。
+      form.setFieldsValue({...base,...draft.values});
+      setDraftAt(draft.at);
+    } else {
+      form.setFieldsValue(base);
+      setDraftAt(null);
+    }
     setOpen(true);
-  }, [card, form]);
+  }, [card, form, symbol]);
+
+  const handleValuesChange = useCallback((_changed: unknown, all: ThesisFormValues) => {
+    // 换号后放弃把旧账号的编辑写进新账号分区。
+    if (accountId() !== owner) return;
+    writeThesisDraft(symbol, all);
+  }, [owner, symbol]);
+
+  const discardDraft = useCallback(() => {
+    clearThesisDraft(symbol);
+    form.setFieldsValue(cardFormValues(card));
+    setDraftAt(null);
+  }, [card, form, symbol]);
 
   const handleSave = useCallback(async () => {
-    const values = await form.validateFields();
+    let values: ThesisFormValues;
+    try {
+      values = await form.validateFields();
+    } catch {
+      message.warning('请先修正表单提示，草稿已保留');
+      return;
+    }
     const evidence:ThesisEvidence[]=[...(card?.evidence || [])];
     const k=values.field;
     if (k) {
@@ -151,15 +283,28 @@ const StockThesisPanel: React.FC<StockThesisPanelProps> = ({ symbol, name }) => 
     };
     const result = await withLocalWrite(owner, () => upsert(input)).catch(() => null);
     if (!result) {
-      message.warning('观点有其他版本或本机写入失败，请先复制草稿再刷新比较');
+      // 保存失败不丢输入：草稿保留，刷新后仍可恢复。
+      message.warning('观点有其他版本或本机写入失败，请先复制草稿再刷新比较（本次输入已留作草稿）');
       return;
     }
+    clearThesisDraft(symbol);
+    setDraftAt(null);
     setOpen(false);
     message.success(result.created ? '观点卡已创建' : '观点卡已更新，并记录了本次变化');
   }, [form, name, symbol, upsert, owner, card, proof,version]);
 
   const valuation = card?.valuation;
   const hasValuation = !!valuation && [valuation.buy, valuation.fair, valuation.sell].some((v) => typeof v === 'number');
+  // 缺项只做提醒，不阻断保存（草稿可缺）。
+  const missingItems = card ? [
+    !card.thesis.trim() && '核心逻辑',
+    !card.invalidation.trim() && '证伪条件',
+    !card.reviewOn && '复查日',
+    !card.evidence.length && '证据引用',
+  ].filter((item): item is string => Boolean(item)) : [];
+  const historyHint = historyVersion
+    ? `正在查看历史证据版本 ${historyVersion.slice(0, 12)}（不是当前快照，仅用于对照）`
+    : '';
 
   return (
     <Card
@@ -179,6 +324,11 @@ const StockThesisPanel: React.FC<StockThesisPanelProps> = ({ symbol, name }) => 
       )}
       style={{ scrollMarginTop:76, marginBottom: 12, borderRadius: 8, border: '1px solid var(--border-subtle)' }}
     >
+      {historyVersion && (
+        <div data-testid="thesis-history-version" style={{ marginBottom: 8 }}>
+          <Text type="warning" style={{ fontSize: 12 }}>{historyHint}</Text>
+        </div>
+      )}
       {!card ? (
         <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
           <Text type="secondary" style={{ fontSize: 13 }}>
@@ -196,6 +346,14 @@ const StockThesisPanel: React.FC<StockThesisPanelProps> = ({ symbol, name }) => 
               版本 {card.revisions.length} · {card.reviewOn ? `复查日 ${card.reviewOn}` : '未设复查日'}
             </Text>
           </div>
+
+          {missingItems.length > 0 && (
+            <div data-testid="thesis-missing">
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                缺项：{missingItems.join('、')}（草稿可缺，不阻塞保存）
+              </Text>
+            </div>
+          )}
 
           <Paragraph style={{ margin: 0, color: card.thesis ? 'var(--text-primary)' : 'var(--text-tertiary)', whiteSpace: 'pre-wrap', lineHeight: 1.7 }}>
             {card.thesis || '尚未写下核心逻辑'}
@@ -238,7 +396,21 @@ const StockThesisPanel: React.FC<StockThesisPanelProps> = ({ symbol, name }) => 
             </details>)}
           {card.revisions.some(r=>r.previous) && <details>
             <summary style={{cursor:'pointer'}}>历次判断</summary>
-            {card.revisions.filter(r=>r.previous).map(r=><p key={r.at}>{formatTime(r.at)} 修改前 · {r.previous?.thesis} · {r.previous?.invalidation} · {r.previous?.evidence.map(e=>e.label).join('、')}</p>)}
+            {card.revisions.filter(r=>r.previous).map((r, index)=>(
+              <div key={`${r.at}-${index}`} data-testid="thesis-revision" style={{display:'flex',flexDirection:'column',gap:4,padding:'6px 0',fontSize:12,borderBottom:'1px dashed var(--border-subtle)'}}>
+                <div style={{display:'flex',gap:8,flexWrap:'wrap',alignItems:'center'}}>
+                  <span style={{color:'var(--text-secondary)'}}>{formatTime(r.at)} · {r.note}</span>
+                  <Button size="small" type="link" style={{padding:0}} onClick={()=>setCompare(r)}>对比当前</Button>
+                </div>
+                <div style={{color:'var(--text-secondary)',overflowWrap:'anywhere'}}>
+                  修改前：{r.previous?.thesis || '未填写'} · 结论：{r.previous ? THESIS_STANCE_LABEL[r.previous.stance] : '未填写'} · 证伪条件：{r.previous?.invalidation || '未填写'} · 复查日：{r.previous?.reviewOn || '未填写'}
+                </div>
+                <div style={{display:'flex',gap:6,flexWrap:'wrap',alignItems:'center'}}>
+                  <span style={{color:'var(--text-secondary)'}}>旧版证据：</span>
+                  <EvidenceLinks items={r.previous?.evidence ?? []} symbol={symbol} />
+                </div>
+              </div>
+            ))}
           </details>}
           <ThesisResearchSection card={{ ...card, research: card.research ?? [] }} />
         </div>
@@ -255,7 +427,18 @@ const StockThesisPanel: React.FC<StockThesisPanelProps> = ({ symbol, name }) => 
         destroyOnHidden
         styles={{ body: { maxHeight: '68vh', overflowY: 'auto', paddingRight: 8 } }}
       >
-        <Form form={form} layout="vertical" initialValues={{ stance: 'watch', confidence: 'medium' }}>
+        <Form form={form} layout="vertical" initialValues={{ stance: 'watch', confidence: 'medium' }} onValuesChange={handleValuesChange}>
+          {draftAt !== null && (
+            <div data-testid="thesis-draft-hint" style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 8, padding: '4px 8px', borderRadius: 6, border: '1px dashed var(--color-warning)' }}>
+              <Text type="warning" style={{ fontSize: 12 }}>已恢复未保存草稿（{formatTime(new Date(draftAt).toISOString())}）</Text>
+              <Button data-testid="thesis-draft-discard" size="small" type="link" style={{ padding: 0 }} onClick={discardDraft}>放弃草稿</Button>
+            </div>
+          )}
+          {historyVersion && (
+            <div data-testid="thesis-history-version-modal" style={{ marginBottom: 8 }}>
+              <Text type="warning" style={{ fontSize: 12 }}>{historyHint}</Text>
+            </div>
+          )}
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(235px,100%),1fr))', gap: 12 }}>
             <Form.Item name="stance" label="结论">
               <Radio.Group optionType="button" buttonStyle="solid">
@@ -307,6 +490,42 @@ const StockThesisPanel: React.FC<StockThesisPanelProps> = ({ symbol, name }) => 
             仅保存你选择的引用和自己的判断。数据保存在本机浏览器。
           </Text>
         </Form>
+      </Modal>
+
+      <Modal
+        title={compare ? `对比当前 · ${name}` : '对比当前'}
+        open={!!compare && !!card}
+        onCancel={() => setCompare(null)}
+        footer={<Button onClick={() => setCompare(null)}>关闭</Button>}
+        width={720}
+        destroyOnHidden
+      >
+        {compare && card && (
+          <>
+            {historyVersion && (
+              <div data-testid="thesis-history-version-modal" style={{ marginBottom: 8 }}>
+                <Text type="warning" style={{ fontSize: 12 }}>{historyHint}</Text>
+              </div>
+            )}
+            <div
+              data-testid="thesis-compare"
+              style={{ display: 'grid', gridTemplateColumns: '72px minmax(0,1fr) minmax(0,1fr)', gap: '8px 12px', fontSize: 13, overflowWrap: 'anywhere' }}
+            >
+              <div />
+              <div data-testid="thesis-compare-before" style={{ fontWeight: 600 }}>修改前（{formatTime(compare.at)}）</div>
+              <div data-testid="thesis-compare-current" style={{ fontWeight: 600 }}>当前（{formatTime(card.updatedAt)}）</div>
+              {compareRow('结论', THESIS_STANCE_LABEL[compare.previous?.stance ?? card.stance], THESIS_STANCE_LABEL[card.stance])}
+              {compareRow('核心逻辑', compare.previous?.thesis || '未填写', card.thesis || '未填写')}
+              {compareRow('证伪条件', compare.previous?.invalidation || '未填写', card.invalidation || '未填写')}
+              {compareRow('复查日', compare.previous?.reviewOn || '未填写', card.reviewOn || '未填写')}
+              {compareRow(
+                '证据',
+                <EvidenceLinks items={compare.previous?.evidence ?? []} symbol={symbol} />,
+                <EvidenceLinks items={card.evidence} symbol={symbol} />,
+              )}
+            </div>
+          </>
+        )}
       </Modal>
     </Card>
   );

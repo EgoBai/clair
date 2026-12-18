@@ -3,13 +3,14 @@ import { withLocalWrite } from '../../utils/accountStore';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  Alert, Button, Checkbox, Empty, Input, List, Modal, Space, Spin, Tag, Typography, message,
+  Alert, Button, Checkbox, Empty, Input, List, Modal, Select, Space, Spin, Tag, Typography, message,
 } from 'antd';
 import {
   BookOutlined, DeleteOutlined, FileTextOutlined, PlusOutlined, SearchOutlined,
 } from '@ant-design/icons';
 import { apiService } from '../../services/api';
 import { getEntries, type KnowledgeEntry } from '../../utils/knowledgeStore';
+import { noteExcerpt, splitNoteParagraphs } from '../../utils/noteParagraphs';
 import {
   useThesisStore,
   type ThesisCard,
@@ -69,12 +70,21 @@ export const ThesisResearchLinks: React.FC<{
   links: ThesisResearchLink[];
   onRemove?: (link: ThesisResearchLink) => void;
 }> = ({ links, onRemove }) => {
+  // 只有当来源笔记仍在本机知识库时才渲染可点击链接；笔记被删后保留原有信息，不留死链。
+  const liveNoteIds = new Set(getEntries().map((entry) => entry.id));
   if (!links.length) {
     return <Text type="secondary" style={{ fontSize: 12 }}>还没有关联笔记或研报。把研究过程沉淀到这里，复盘时不用重新找。</Text>;
   }
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-      {links.map((item) => (
+      {links.map((item) => {
+        const isNote = item.kind === 'note';
+        const noteMissing = isNote && !liveNoteIds.has(item.id);
+        const noteHref = item.locator
+          ? `/knowledge?note=${encodeURIComponent(item.id)}&para=${item.locator.paragraph}`
+          : `/knowledge?note=${encodeURIComponent(item.id)}`;
+        const excerpt = item.locator?.excerpt?.trim() ?? '';
+        return (
         <div
           key={`${item.kind}-${item.id}`}
           style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 }}
@@ -84,10 +94,14 @@ export const ThesisResearchLinks: React.FC<{
               {item.kind === 'note'
                 ? <BookOutlined style={{ color: 'var(--accent-solid)' }} />
                 : <FileTextOutlined style={{ color: 'var(--accent-solid)' }} />}
-              {item.kind === 'note' ? (
-                <Link to={`/knowledge?note=${encodeURIComponent(item.id)}`} style={{ fontSize: 13 }}>
-                  {item.title}
-                </Link>
+              {isNote ? (
+                noteMissing ? (
+                  <span style={{ fontSize: 13 }}>{item.title}</span>
+                ) : (
+                  <Link to={noteHref} style={{ fontSize: 13 }}>
+                    {item.title}
+                  </Link>
+                )
               ) : item.id ? (
                 <Link to={`/report-center/${encodeURIComponent(item.id)}`} style={{ fontSize: 13 }}>
                   {item.title}
@@ -107,8 +121,24 @@ export const ThesisResearchLinks: React.FC<{
                 <span style={{ fontSize: 13 }}>{item.title}</span>
               )}
               <Tag style={{ margin: 0, fontSize: 11 }}>{item.kind === 'note' ? '笔记' : '研报'}</Tag>
+              {noteMissing && <Tag color="warning" style={{ margin: 0, fontSize: 11 }}>已失效</Tag>}
             </Space>
             <div style={{ marginTop: 2, fontSize: 11, color: 'var(--text-tertiary)' }}>{item.meta || '—'}</div>
+            {noteMissing ? (
+              <div
+                data-note-source-missing="true"
+                style={{ marginTop: 2, fontSize: 11, color: 'var(--text-tertiary)' }}
+              >
+                已失效（保留记录）{excerpt ? `：「${excerpt}」` : '：来源笔记已不存在'}
+              </div>
+            ) : excerpt ? (
+              <div
+                data-note-excerpt="true"
+                style={{ marginTop: 2, fontSize: 11, color: 'var(--text-tertiary)' }}
+              >
+                「{excerpt}」
+              </div>
+            ) : null}
           </div>
           {onRemove && (
             <Button
@@ -121,7 +151,8 @@ export const ThesisResearchLinks: React.FC<{
             />
           )}
         </div>
-      ))}
+        );
+      })}
     </div>
   );
 };
@@ -139,12 +170,15 @@ const NotePickerModal: React.FC<PickerProps> = ({ open, onCancel, symbol, existi
   const [notes, setNotes] = useState<KnowledgeEntry[]>([]);
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<string[]>([]);
+  // 每条被勾选的多段笔记选中的段落下标（0 基），默认 0；单段笔记不需要选择。
+  const [paragraphChoice, setParagraphChoice] = useState<Record<string, number>>({});
 
   useEffect(() => {
     if (!open) return;
     setNotes(getEntries());
     setQuery('');
     setSelected([]);
+    setParagraphChoice({});
   }, [open]);
 
   const linkedIds = useMemo(
@@ -170,11 +204,17 @@ const NotePickerModal: React.FC<PickerProps> = ({ open, onCancel, symbol, existi
     for (const id of selected) {
       const entry = notes.find((item) => item.id === id);
       if (!entry) continue;
+      const paragraphs = splitNoteParagraphs(entry.answer);
+      // 只有多段笔记才记录段落地标；单段笔记保持原有的整篇定位链接。
+      const paragraphIndex = Math.min(Math.max(paragraphChoice[id] ?? 0, 0), paragraphs.length - 1);
       const ok = linkResearch(symbol, {
         kind: 'note',
         id: entry.id,
         title: entry.question,
         meta: noteMeta(entry),
+        ...(paragraphs.length >= 2
+          ? { locator: { paragraph: paragraphIndex, excerpt: noteExcerpt(paragraphs[paragraphIndex]) } }
+          : {}),
       });
       if (ok) count += 1;
     }
@@ -217,26 +257,57 @@ const NotePickerModal: React.FC<PickerProps> = ({ open, onCancel, symbol, existi
         <List
           size="small"
           dataSource={filtered}
-          renderItem={(entry) => (
+          renderItem={(entry) => {
+            const paragraphs = splitNoteParagraphs(entry.answer);
+            const checked = selected.includes(entry.id);
+            return (
             <List.Item>
-              <Checkbox
-                checked={selected.includes(entry.id)}
-                onChange={(event) => {
-                  setSelected((prev) => (event.target.checked
-                    ? [...prev, entry.id]
-                    : prev.filter((id) => id !== entry.id)));
-                }}
-                style={{ width: '100%' }}
-              >
-                <div>
-                  <div style={{ fontWeight: 600 }}>{entry.question || '未命名笔记'}</div>
-                  <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginTop: 2 }}>
-                    {noteMeta(entry)}
+              <div style={{ width: '100%' }}>
+                <Checkbox
+                  checked={checked}
+                  onChange={(event) => {
+                    setSelected((prev) => (event.target.checked
+                      ? [...prev, entry.id]
+                      : prev.filter((id) => id !== entry.id)));
+                    if (!event.target.checked) {
+                      setParagraphChoice((prev) => {
+                        const next = { ...prev };
+                        delete next[entry.id];
+                        return next;
+                      });
+                    }
+                  }}
+                  style={{ width: '100%' }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 600 }}>{entry.question || '未命名笔记'}</div>
+                    <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginTop: 2 }}>
+                      {noteMeta(entry)}
+                    </div>
                   </div>
-                </div>
-              </Checkbox>
+                </Checkbox>
+                {checked && paragraphs.length >= 2 && (
+                  <div style={{
+                    marginLeft: 24, marginTop: 8, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap',
+                  }}>
+                    <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>回到原段落</span>
+                    <Select
+                      size="small"
+                      value={Math.min(paragraphChoice[entry.id] ?? 0, paragraphs.length - 1)}
+                      onChange={(value: number) => setParagraphChoice((prev) => ({ ...prev, [entry.id]: value }))}
+                      aria-label={`${entry.question || '未命名笔记'} 定位段落`}
+                      style={{ minWidth: 260, maxWidth: '100%' }}
+                      options={paragraphs.map((paragraph, index) => ({
+                        value: index,
+                        label: `第 ${index + 1} 段：${noteExcerpt(paragraph, 36)}`,
+                      }))}
+                    />
+                  </div>
+                )}
+              </div>
             </List.Item>
-          )}
+            );
+          }}
         />
       )}
     </Modal>

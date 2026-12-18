@@ -44,12 +44,20 @@ export interface ThesisValuation {
 /** 研究档案：把一条笔记或一篇研报的快照挂到观点卡上。 */
 export type ThesisResearchKind = 'note' | 'report';
 
+/** 笔记来源的段落地标：0 基段落序号（对应 splitNoteParagraphs 的结果下标）+ 该段摘要。 */
+export interface ThesisResearchLocator {
+  paragraph: number;
+  excerpt: string;
+}
+
 export interface ThesisResearchLink {
   kind: ThesisResearchKind;
   id: string;
   title: string;
   meta: string;
   url?: string;
+  /** 仅笔记使用：定位到原笔记的哪一段；摘要用于来源失效后保留必要信息。 */
+  locator?: ThesisResearchLocator;
   addedAt: string;
 }
 
