@@ -10,8 +10,9 @@ import aiService from '../services/aiService';
 import { logger } from '../services/logger';
 import { getDb } from '../db/dbFactory';
 import { getRealMarketData } from '../services/realMarketData';
-import { resolveMarketQueryDate, localDayKey } from '../utils/tradingCalendar';
+import { resolveMarketQueryDate, localDayKey, toDateString } from '../utils/tradingCalendar';
 
+import { readEvidence, evidenceText, noEvidence } from '../utils/fundamentalEvidence';
 import { aiTiming } from '../middleware/aiTiming';
 
 const router = Router();
@@ -27,7 +28,7 @@ router.use(aiTiming);
  * IP-20 那类「顶层 real / 行级 unavailable」的矛盾。
  *
  * 【收敛例外 · 2026-12-09】暂未改为从 utils/apiResponse re-export：
- * 本文件 resolveStockData 的词表是 'real' | 'partial' | 'demo'，其中 'demo'
+ * 本文件 resolveStockData 的词表是 'real' | 'partial' | 'unavailable'，其中 'demo'
  * （确定性演示数据）不在共享 HonestDataSource（'real'|'partial'|'unavailable'）内；
  * 直接换用共享实现会让两处 sendHonest(res, dataSource, ...) 处 tsc 报错，
  * 且把 'demo' 改写为 'unavailable' 会改变响应语义。本实现响应结构与共享实现
@@ -93,25 +94,27 @@ function sendStreamUnavailable(res: Response, message: string): void {
 router.post('/ai/chat', asyncHandler(async (req: Request, res: Response) => {
   const { message, context, stream = true } = req.body;
 
-  if (!message) {
+  if (typeof message!=='string' || !message.trim()) {
     res.status(400).json({ error: 'Message is required' });
     return;
   }
 
   // 构建消息历史
   const messages = [
-    ...(context || []).map((msg: any) => ({
+    ...(Array.isArray(context) ? context : []).filter(msg=>msg &&
+      ['user','assistant'].includes(msg.role) && typeof msg.content==='string').map((msg: any) => ({
       role: msg.role,
       content: msg.content,
     })),
   ];
 
-  // 自动注入实时市场数据作为上下文
+  let evidenceId:string|null=null;
+  // 证据仅由服务端查询，调用方只能提供预期版本。
   try {
     const db = getDb();
-    const topSectors = await db.getSectorMomentumScore();
+    const topSectors = await db.getSectorMomentumScore().catch(() => []);
     const top5 = topSectors.slice(0, 5);
-    const marketContext = `
+    const marketContext = !top5.length ? '【市场概览不可用】' : `
 【当前市场数据】
 - 时间: ${new Date().toLocaleString('zh-CN')}
 - 板块景气度Top5: ${top5.map(s => `${s.industry}(${s.score}分, 涨${s.avg_change_percent}%)`).join(', ')}
@@ -125,49 +128,21 @@ router.post('/ai/chat', asyncHandler(async (req: Request, res: Response) => {
     // 个股上下文，AI 只能对库内明明有数据的 PE/PB 问题拒答。
     const symbol = req.body.symbol || extractSymbolFromMessage(message);
     if (symbol) {
-      // 改用 resolveStockData：它走 getStockWithLatestQuote → daily_quotes，
-      // 能拿到 PE/PB/市值。原实现直接查 stocks 表，而该表 pe_ratio/pb_ratio
-      // 实测全为 NULL（0/5546），即使传了 symbol 也注入不了估值。
-      const { stockData, dataSource } = await resolveStockData(symbol);
-      if (dataSource !== 'demo') {
-        const sd = stockData as Record<string, string | null>;
-        const fmt = (v: string | null | undefined, unit = '') => (v == null || v === '' ? '不可用' : `${v}${unit}`);
-        // 单独取数据日期：resolveStockData 不返回 tradeDate（它被 diagnose 等端点复用，
-        // 加字段会改变那些端点的输出）。AI 必须能引用数据日期，否则无法满足引用契约。
-        // 用 getStockBySymbol 而非裸 where：前者走 symbolCandidates 规范化，
-        // 裸码/带后缀/sh.600519 等写法都能命中同一只股票。
-        const stockRow = await db.getStockBySymbol(symbol);
-        const quoteRow = stockRow
-          ? await db.connection('daily_quotes').where('stock_id', stockRow.id).orderBy('trade_date', 'desc').first()
-          : null;
-        // 时区陷阱（实测）：PG 驱动把 date 列返回成 UTC 表示的本地零点
-        // （trade_date 2026-12-08 → "2026-12-07T16:00:00.000Z"），
-        // 用 toISOString().slice(0,10) 会得到 12-07 —— AI 会引用错误的数据日期。
-        // 必须用本地年月日格式化。
-        const toLocalDate = (d: unknown): string => {
-          const dt = new Date(d as string);
-          if (Number.isNaN(dt.getTime())) return '不可用';
-          return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
-        };
-        const asOf = quoteRow?.trade_date ? toLocalDate(quoteRow.trade_date) : '不可用';
-        // market_cap 在 daily_quotes 中的单位是**万元**（实测 max=6468703000 万元），
-        // 需先换算成亿元再展示。resolveStockData 按 /1e8 算会把万元当元，
-        // 结果 toFixed(0) 得 0 —— AI 会如实报告「市值 0 亿元」，属于诚实但错误的注入。
-        const rawCap = quoteRow?.market_cap;
-        const marketCapYi = rawCap != null && Number.isFinite(Number(rawCap))
-          ? (Number(rawCap) / 1e4).toFixed(0)
-          : null;
-        stockContext = `\n\n【当前股票】${sd.name}(${sd.symbol}) — 行业${sd.industry}`
-          + `\n- 收盘价 ${fmt(sd.price, '元')}，涨跌幅 ${fmt(sd.change, '%')}`
-          + `\n- 市盈率(PE) ${fmt(sd.pe)}，市净率(PB) ${fmt(sd.pb)}，ROE ${fmt(sd.roe, '%')}`
-          + `\n- 总市值 ${fmt(marketCapYi, '亿元')}`
-          + `\n- 技术指标：MA5 ${fmt(sd.ma5)}，MA20 ${fmt(sd.ma20)}，MA60 ${fmt(sd.ma60)}，MACD ${fmt(sd.macd)}，RSI ${fmt(sd.rsi)}`
-          + `\n- 数据日期 asOf：${asOf}`
-          + `\n- 数据来源：${dataSource === 'real' ? '库内真实行情' : '部分真实（行情缺失）'}`;
-      } else {
-        // 无真实数据时显式告知 AI 不可用，禁止它凭行业常识编造个股数值
-        stockContext = `\n\n【当前股票】${symbol} — 库内无该股行情数据，禁止编造任何价格/估值数值。`;
-      }
+      const stock = await db.getStockBySymbol(symbol);
+      const q = stock && await db.connection('daily_quotes').where('stock_id',stock.id).orderBy('trade_date','desc').first();
+      const e = q && await readEvidence(db.connection,stock?.id).catch(()=>null);
+      const asOf=q ? toDateString(q.trade_date) : null;
+      const linked=e && e.tradeDate===asOf && Number(q.close_price)===e.close && (q.market_cap==null?null:Number(q.market_cap))===e.capWan ? e : null;
+      const value=(x:unknown,unit='')=>x!=null && String(x).trim() && Number.isFinite(Number(x)) ? Number(x)+unit : '不可用';
+      stockContext=stock && q
+        ? `\n【当前股票】${stock.name}(${stock.symbol})，行业 ${stock.industry || '未知'}`
+          + `\n- 数据日期 asOf ${asOf}，来源为库内 daily_quotes`
+          + `\n- 收盘价 ${value(q.close_price,'元')}，涨跌幅 ${value(q.change_percent,'%')}`
+          + `\n- 市盈率(PE) ${value(q.pe_ratio,'倍')}，市净率(PB) ${value(q.pb_ratio,'倍')}`
+          + `\n- 总市值 ${value(q.market_cap==null?null:Number(q.market_cap)/1e4,'亿元')}`
+        : '\n无该股可核对的报价，禁止补报价格和估值。';
+      stockContext+='\n【基本面快照】'+evidenceText(linked);
+      evidenceId=linked?.id ?? null;
     }
 
     // 注入用户自选股作为个性化上下文
@@ -195,14 +170,21 @@ router.post('/ai/chat', asyncHandler(async (req: Request, res: Response) => {
 请基于以上实时市场数据回答用户问题。必须遵守：
 1. 凡引用上方注入的数值（价格、PE、PB、市值、涨跌幅等），必须在回答中标注数据日期（如「数据日期 2026-12-11」）与来源（库内真实行情）。
 2. 上方标注为「不可用」的字段，不得给出任何具体数值，也不得用行业常识估算后当成该股数据。
-3. 库内没有的数据（如财务报表、资金流），明确说明缺什么并拒绝编造。
+3. 财务指标单独引用报告期和财务来源，行情日和快照更新日均不能替代披露时间。没有数据时说明缺口，不得用估值推导利润金额或增长率。
 4. 区分事实与观点：库内数据是事实，行业推断是观点，需分开表述。`,
     });
   } catch (e) {
     // 数据注入失败不阻塞对话
+    evidenceId=null;
+    messages.unshift({role:'system',content:noEvidence+'行情数据注入失败，不得声称有报价。'});
     console.warn('[AIChat] 数据注入失败:', e);
   }
 
+  if (req.body.evidenceId!=null && req.body.evidenceId!==evidenceId) {
+    res.status(409).json({success:false,dataSource:'unavailable',error:'快照已变化或证据不可用，请复核后重新提问'});
+    return;
+  }
+  if (evidenceId) res.setHeader('X-Clair-Evidence',evidenceId);
   messages.push({ role: 'user' as const, content: message });
 
   if (stream) {
@@ -233,7 +215,7 @@ router.post('/ai/chat', asyncHandler(async (req: Request, res: Response) => {
             return;
           }
           // 仅真实生成了对话内容时，成功终止帧才可标注 real。
-          res.write(`data: ${JSON.stringify({ content: '', done: true, dataSource: 'real' })}\n\n`);
+          res.write(`data: ${JSON.stringify({ content: '', done: true, dataSource: 'real', evidenceId })}\n\n`);
           res.write('data: [DONE]\n\n');
           res.end();
           return;
@@ -254,6 +236,7 @@ router.post('/ai/chat', asyncHandler(async (req: Request, res: Response) => {
         success: true,
         // 对话文本由 LLM 基于上方注入的真实市场数据生成 → 数据来源为真实
         dataSource: 'real',
+        evidenceId,
         content: response.content,
         model: response.model,
         usage: response.usage,
@@ -329,68 +312,6 @@ router.get('/ai/market-analysis', asyncHandler(async (_req: Request, res: Respon
 // 真实数据解析 + 确定性演示兜底
 // ============================================================
 
-// 用 symbol 字符串生成稳定哈希种子（FNV-1a）
-function hashSeed(str: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < str.length; i++) {
-    h ^= str.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
-}
-
-// 确定性伪随机数发生器（mulberry32），保证同一 symbol 始终产出相同演示值
-function makeRng(seed: number): () => number {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-// DB 查不到时使用的确定性演示数据（标注为演示，不写真实数值）
-function buildDemoStockData(symbol: string): Record<string, unknown> {
-  const rng = makeRng(hashSeed(symbol));
-  const f = (v: number, d = 2) => v.toFixed(d);
-  const price = 20 + rng() * 80;
-  const ma5 = price * (0.95 + rng() * 0.1);
-  const ma20 = price * (0.90 + rng() * 0.15);
-  const ma60 = price * (0.85 + rng() * 0.2);
-  const macd = rng() * 2 - 1;
-  const rsi = rng() * 60 + 20;
-  return {
-    name: `演示-${symbol}`,
-    symbol,
-    industry: '演示行业',
-    price: f(price),
-    change: f(rng() * 10 - 5),
-    pe: f(rng() * 40 + 5, 1),
-    pb: f(rng() * 5 + 0.5, 1),
-    roe: f(rng() * 25, 1),
-    marketCap: Math.round(rng() * 900 + 100).toString(),
-    ma5: f(ma5),
-    ma20: f(ma20),
-    ma60: f(ma60),
-    macd: f(macd),
-    rsi: f(rsi, 1),
-    technicalIndicators: {
-      ma5: f(ma5),
-      ma20: f(ma20),
-      macd: f(macd),
-      rsi: f(rsi, 1),
-    },
-  };
-}
-
-// 优先取真实数据库数据；查不到或异常时降级为确定性演示数据
-//
-// 【台账 #33】dataSource 三态由**实际拿到的部分**推导，禁止「有股票行就标 real」：
-//   - 股票行 + 最新行情都在 → 'real'
-//   - 股票行在、最新行情缺失 → 'partial'（股票身份/行业/技术/财务可能是真的，
-//     但 price/change/pe/pb/marketCap 全为 null——此时标 real 等于用空值给 AI 结论背书）
-//   - 股票行都查不到 / 查询异常 → 'demo'（确定性演示数据，明示 demo，不冒充真实）
 /**
  * 从用户自然语言消息中识别股票代码。
  *
@@ -400,24 +321,25 @@ function buildDemoStockData(symbol: string): Record<string, unknown> {
  *
  * 识别三类写法：
  * - 带后缀：600707.SH / 000001.SZ / 300750.sz
- * - 裸六位码：600707（需 6 开头或 0/3 开头，避免误抓年份、金额）
+ * - 裸六位码：600707、920 开头的北交所代码，旧北交所代码须带 .BJ
  * - 不处理中文简称——同名/简称歧义大，宁可漏识别也不误识别（诚实优先）
  */
-const SYMBOL_WITH_SUFFIX_RE = /\b([036]\d{5})\.(SH|SZ|BJ)\b/i;
-const SYMBOL_BARE_RE = /(?:^|[^\d.])([036]\d{5})(?![\d.])/;
+const SYMBOL_WITH_SUFFIX_RE = /\b([034689]\d{5})\.(SH|SZ|BJ)\b/i;
+const SYMBOL_BARE_RE = /(?<![\d.])([036]\d{5}|920\d{3})(?![\d.]|\s*(?:%|％|万|亿|元|股(?!票)))/g;
 
 export function extractSymbolFromMessage(message: string): string | null {
   if (!message) return null;
   const withSuffix = message.match(SYMBOL_WITH_SUFFIX_RE);
   if (withSuffix) return `${withSuffix[1]}.${withSuffix[2].toUpperCase()}`;
-  const bare = message.match(SYMBOL_BARE_RE);
-  if (bare) return bare[1];
+  for (const bare of message.matchAll(SYMBOL_BARE_RE)) {
+    if (!/(?:订单号?|账号|编号|流水号)\s*[：:]?\s*$/.test(message.slice(0, bare.index))) return bare[1];
+  }
   return null;
 }
 
 async function resolveStockData(symbol: string): Promise<{
   stockData: Record<string, unknown>;
-  dataSource: 'real' | 'partial' | 'demo';
+  dataSource: 'real' | 'partial' | 'unavailable';
 }> {
   try {
     const db = getDb();
@@ -427,9 +349,9 @@ async function resolveStockData(symbol: string): Promise<{
       const ti = stock.technicalIndicators && stock.technicalIndicators.length
         ? stock.technicalIndicators[stock.technicalIndicators.length - 1]
         : undefined;
-      const fin = stock.financialIndicators && stock.financialIndicators.length
-        ? stock.financialIndicators[stock.financialIndicators.length - 1]
-        : undefined;
+      const candidate=q && await readEvidence(db.connection,stock.id).catch(()=>null);
+      const fin=candidate && q?.tradeDate && candidate.tradeDate===toDateString(q.tradeDate)
+        && candidate.close===q.closePrice && candidate.capWan===(q.marketCap ?? null) ? candidate : null;
       const stockData: Record<string, unknown> = {
         name: stock.name,
         symbol: stock.symbol,
@@ -438,8 +360,9 @@ async function resolveStockData(symbol: string): Promise<{
         change: q ? q.changePercent.toFixed(2) : null,
         pe: q?.peRatio != null ? q.peRatio.toFixed(1) : null,
         pb: q?.pbRatio != null ? q.pbRatio.toFixed(1) : null,
-        roe: fin?.roe != null ? fin.roe.toFixed(1) : null,
-        marketCap: q?.marketCap != null ? (q.marketCap / 1e8).toFixed(0) : null,
+        roe: fin?.values.roe ?? null,
+        financialEvidence:evidenceText(fin),
+        marketCap: q?.marketCap != null ? String(q.marketCap / 1e4) : null,
         ma5: ti?.ma5 != null ? ti.ma5.toFixed(2) : null,
         ma20: ti?.ma20 != null ? ti.ma20.toFixed(2) : null,
         ma60: ti?.ma60 != null ? ti.ma60.toFixed(2) : null,
@@ -459,7 +382,7 @@ async function resolveStockData(symbol: string): Promise<{
   } catch (e) {
     console.warn('[AIChat] 获取真实股票数据失败，降级演示数据:', e);
   }
-  return { stockData: buildDemoStockData(symbol), dataSource: 'demo' };
+  return { stockData: {}, dataSource: 'unavailable' };
 }
 
 // ============================================================
@@ -471,8 +394,9 @@ router.get('/ai/diagnose/:symbol', asyncHandler(async (req: Request, res: Respon
 
   try {
     const { stockData, dataSource } = await resolveStockData(symbol);
+    if (dataSource==='unavailable') return sendUnavailable(res,'STOCK_UNAVAILABLE','缺少个股证据，未调用模型。');
     const diagnosis = await aiService.diagnoseStock(stockData);
-    // 顶层与行级同用 resolveStockData 的结论（real / demo），不允许两级矛盾
+    // 顶层与行级同用 resolveStockData 的结论（real / partial），不允许两级矛盾
     sendHonest(res, dataSource, { diagnosis });
   } catch (error) {
     logger.error('Stock diagnosis error:', error as Error);
@@ -512,6 +436,7 @@ router.post('/ai/strategy', asyncHandler(async (req: Request, res: Response) => 
 
   try {
     const { stockData: base, dataSource } = await resolveStockData(symbol);
+    if (dataSource==='unavailable') return sendUnavailable(res,'STOCK_UNAVAILABLE','缺少个股证据，未调用模型。');
     const stockData = {
       name: base.name,
       symbol: base.symbol,

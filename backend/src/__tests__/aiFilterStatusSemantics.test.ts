@@ -35,7 +35,7 @@ vi.mock('../middleware/aiTiming', () => ({
   aiTiming: (_req: unknown, _res: unknown, next: () => void) => next(),
 }));
 
-import request from 'supertest';
+import request from './helpers/localRequest';
 import express from 'express';
 import aiFilterRouter from '../api/ai-filter';
 import { getDb } from '../db/dbFactory';

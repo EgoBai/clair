@@ -11,7 +11,9 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import request from 'supertest';
+import { signAccessToken } from '../middleware/auth';
+const identity = (sub: string) => 'Bearer '+ signAccessToken({sub,email:'fixture@local.test',roles:['user']});
+import request from './helpers/localRequest';
 import express from 'express';
 import analyticsRouter from '../api/analytics';
 
@@ -33,13 +35,14 @@ describe('analytics 读接口不泄露 ip / userAgent', () => {
 
     const post = await request(app)
       .post('/api/analytics')
+      .set('Authorization',identity('anon-user-1'))
       .set('X-Forwarded-For', CLIENT_IP)
       .set('User-Agent', CLIENT_UA)
       .send({
         sessionId: 'sess-privacy-1',
-        userId: 'anon-user-1',
+        userId: 'other',
         events: [
-          { name: 'page_view', timestamp: now, properties: { path: '/' } },
+          { name: 'page_view', timestamp: now, properties: { path: '/?secret=hide-me', userAgent: CLIENT_UA, query: 'hide-me' } },
           { name: 'ai_chat', timestamp: now, properties: { symbol: '600519' } },
         ],
       });
@@ -49,6 +52,7 @@ describe('analytics 读接口不泄露 ip / userAgent', () => {
 
     const get = await request(app)
       .get('/api/analytics/events')
+      .set('Authorization',identity('anon-user-1'))
       .query({ limit: 10, user_id: 'anon-user-1' });
 
     expect(get.status).toBe(200);
@@ -71,6 +75,11 @@ describe('analytics 读接口不泄露 ip / userAgent', () => {
     // 响应体（任意层级/任意字段）都不应出现客户端 IP 或 UA 原文
     const raw = JSON.stringify(get.body);
     expect(raw).not.toContain(CLIENT_IP);
+    expect(raw).not.toContain('hide-me');
+    await request(app).get('/api/analytics/events').expect(401);
+    const other = await request(app).get('/api/analytics/events')
+      .set('Authorization',identity('other')).query({user_id:'anon-user-1'});
+    expect(other.body.data.events).toEqual([]);
     expect(raw).not.toContain('secret-ua-token');
 
     // 具体埋点内容未被破坏
@@ -85,6 +94,7 @@ describe('analytics 读接口不泄露 ip / userAgent', () => {
 
     const res = await request(app)
       .get('/api/analytics/events')
+      .set('Authorization',identity('anon-user-1'))
       .query({ event_name: '__no_such_event_name__' });
 
     expect(res.status).toBe(200);

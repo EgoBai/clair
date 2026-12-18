@@ -19,7 +19,7 @@ import { StockOutlined, CompassOutlined,
 import type { KLineData } from '../components/Charts/KLineChart';
 const KLineChart = React.lazy(() => import('../components/Charts/KLineChart'));
 const IndicatorPanel = React.lazy(() => import('../components/Charts/IndicatorPanel'));
-import { useStockActions, useWatchlist } from '../store/useStockStore';
+import { useWatchlistStore } from '../hooks/useWatchlistStore';
 import { setPageDataSource } from '../utils/pageDataSource';
 import { analyze } from '../utils/strategy';
 import { readJson } from '../utils/api';
@@ -117,8 +117,7 @@ const StockDetailPage: React.FC = () => {
     else next.set('tab', key);
     setSearchParams(next, { replace: true });
   }, [searchParams, setSearchParams]);
-  const watchlist = useWatchlist();
-  const { toggleWatchlist } = useStockActions();
+  const watchlist = useWatchlistStore();
 
   const [stockInfo, setStockInfo] = useState<StockInfo | null>(null);
   const [latestQuote, setLatestQuote] = useState<QuoteData | null>(null);
@@ -154,7 +153,7 @@ const StockDetailPage: React.FC = () => {
     return Number(latestQuote.changePercent) >= 0 ? COLOR_UP : COLOR_DOWN;
   }, [latestQuote]);
 
-  const isInWatchlist = symbol ? watchlist.includes(symbol) : false;
+  const isInWatchlist = symbol ? watchlist.has(symbol) : false;
 
   // 技术指标中心: 从 K 线计算全部 11 个指标 (useMemo 缓存避免重复计算)
   const indicatorSeries = useMemo(
@@ -431,7 +430,7 @@ const StockDetailPage: React.FC = () => {
                   <Tooltip title={isInWatchlist ? '取消自选' : '加入自选'}>
                     <Button type="text" size="small"
                       icon={isInWatchlist ? <StarFilled style={{ color: 'var(--color-warning)' }} /> : <StarOutlined />}
-                      onClick={() => symbol && toggleWatchlist(symbol)} />
+                      onClick={() => symbol && watchlist.toggle({symbol, name: stockInfo?.name || symbol})} />
                   </Tooltip>
                 </Space>
                 {stockInfo?.industry && (

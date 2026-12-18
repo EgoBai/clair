@@ -10,7 +10,7 @@
  * 注意：portfolio 是进程内 Map（重启即失），测试用独立 JWT sub 避免互相污染。
  */
 import { describe, it, expect, beforeAll } from 'vitest';
-import request from 'supertest';
+import request from './helpers/localRequest';
 import { app } from '../app';
 import { signAccessToken } from '../middleware/auth';
 

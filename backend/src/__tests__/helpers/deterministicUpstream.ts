@@ -242,6 +242,7 @@ function financialsPayload(code: string) {
           SECURITY_CODE: code,
           SECURITY_NAME_ABBR: `TEST-${code}`,
           REPORTDATE: '2025-12-31 00:00:00',
+          NOTICE_DATE:'2026-01-05 00:00:00',
           DATEMMDD: '年报',
           DATATYPE: '2025年年报',
           DATAYEAR: '2025',

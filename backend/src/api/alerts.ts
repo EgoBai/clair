@@ -13,12 +13,14 @@ import type { DailyQuote } from '../models/Stock';
 import { wsPushEngine } from '../services/notification/wsPushEngine';
 import { notificationRouter } from '../services/notification/priorityRouter';
 import { authMiddleware } from '../middleware/auth';
-import { getServerNumericUserId } from '../utils/serverIdentity';
+import { assetStorage, readAsset, saveAssets, type Asset } from '../db/accountAssets';
+import { revision, requireRevision } from '../utils/assetRevision';
+import { getServerUserId } from '../utils/serverIdentity';
 
 const router = Router();
 
 // 鉴权口径（S4 强制鉴权）：本路由所有端点先过 authMiddleware，
-// 无/无效 Bearer token 一律 401；路由内一律用 getServerNumericUserId(req)
+// 无/无效 Bearer token 一律 401；路由内一律用 getServerUserId(req)
 // 取服务端身份，绝不读取 req.body.userId / req.query.userId 作为身份（防 IDOR 越权取数）。
 router.use('/alerts', authMiddleware);
 
@@ -33,7 +35,7 @@ type IndicatorCondition = 'macd_cross_up' | 'macd_cross_down' | 'rsi_above' | 'r
 
 interface AlertRule {
   id: number;
-  userId: number;
+  userId: string;
   symbol: string;
   alertType: 'price_above' | 'price_below' | 'change_above' | 'change_below' | 
     'volume_surge' | 'indicator' | 'composite';
@@ -68,7 +70,7 @@ let alertIdCounter = 1;
 const alertHistory: Array<{
   id: number;
   alertId: number;
-  userId: number;
+  userId: string;
   symbol: string;
   alertType: string;
   threshold: number;
@@ -78,24 +80,36 @@ const alertHistory: Array<{
   channels: string[];
 }> = [];
 
-// 已推送的预警ID（避免重复推送）
-const pushedAlerts: Set<number> = new Set();
+interface AlertState {
+  asset: Asset;
+  alertRules: Map<number, AlertRule>;
+  alertHistory: typeof alertHistory;
+  sequence: number;
+}
+function alertState(res:Response):AlertState { return res.locals.rules; }
+router.use('/alerts', async (req,res,next)=>{
+  try {
+    const owner = getServerUserId(req);
+    const asset = await readAsset(owner,'alerts');
+    const payload = asset.payload as {rules: AlertRule[]; history:typeof alertHistory; sequence:number} | undefined;
+    if (payload && (!Array.isArray(payload.rules) || !Array.isArray(payload.history)
+      || !Number.isSafeInteger(payload.sequence) || payload.rules.some(r=>r.userId !== owner || r.id >= payload.sequence)
+      || payload.history.some(r=>r.userId !== owner))) throw Error('预警归属错误');
+    res.locals.rules = {
+      asset,
+      alertRules: asset.persistent ? new Map((payload?.rules ?? []).map(r=>[r.id,r])) : alertRules,
+      alertHistory: asset.persistent ? payload?.history ?? [] : alertHistory,
+      sequence:payload?.sequence ?? 1,
+    };
+    res.set('Cache-Control','private, no-store');
+    next();
+  } catch { res.status(503).json({success:false,error:'预警存储不可用'}); }
+});
+async function persistAlerts(res: Response) {
+  const {asset,alertRules,alertHistory,sequence} = alertState(res);
+  return saveAssets(res,[{...asset,payload:{rules:[...alertRules.values()],history:alertHistory,sequence}}]);
+}
 
-/**
- * 诚实数据契约发送器（本文件统一出口）：顶层 dataSource 与 data 内同源。
- *
- * 本文件的规则集合**存于进程内存**（见上方 alertRules / alertHistory，注释自承
- * 「生产环境应使用数据库」）。返回的内容确实是用户真实创建的（不是造数），
- * 但**不具持久性**：服务重启即丢失。故成功路径标 'real'，同时用 `storageNote`
- * 写明存储性质，避免调用方把它当成已落库的持久数据。
- *
- * 【收敛例外 · 2026-12-09】暂未改为从 utils/apiResponse re-export：
- * 本地实现多一个 statusCode 形参，POST /api/alerts 以 201 表创建成功
- * （见下方 sendHonest(..., 201) 调用点）；共享 sendHonest 恒 200，
- * 替换会改变该端点的运行时状态码。响应体结构其余部分与共享实现逐字一致。
- */
-// 本地包装：保留 statusCode 形参（POST /api/alerts 传 201），
-// 响应信封委托共享底层，避免 dataSource/timestamp 双写逻辑漂移。
 function sendHonest(
   res: Response,
   dataSource: 'real' | 'unavailable',
@@ -122,21 +136,22 @@ function sendUnavailable(res: Response, statusCode: number, error: string): void
   });
 }
 
-/**
- * 最近一次 `checkAlerts()` 的可观测计数。
- *
- * 动机：旧实现在「股票不存在 / 最新行情取不到」时是**静默 `continue`**，
- * 而 `/api/alerts/check` 仍回报 `checked: alertRules.size`，调用方无法区分
- * 「真的逐条判过了、结论是 0 条触发」与「行情全不可得、一条也没判成」——
- * 后者被当成前者就是伪结论。故把判定覆盖率显式记下来并由端点如实披露。
- */
-let lastCheckStats = { rulesScanned: 0, quotesResolved: 0, quotesMissing: 0, unevaluable: 0 };
+function ruleVersion(rule: AlertRule) {
+  return revision('alert', rule.userId, rule);
+}
+function ruleView(rule: AlertRule) {
+  return { ...rule, revision: ruleVersion(rule) };
+}
+function listVersion(userId: string, alertRules: Map<number, AlertRule>) {
+  return revision('alerts', userId, [...alertRules.values()].filter(r => r.userId === userId));
+}
 
 /**
  * 创建预警规则
  * POST /api/alerts
  */
 router.post('/alerts', validateBody(schemas.alertCreate), async (req: Request, res: Response) => {
+  const {alertRules} = alertState(res);
   try {
     const { symbol, alertType, threshold, message, indicatorType, indicatorParams,
       compositeOperator, subConditions, triggerMode, channels } = req.body;
@@ -163,8 +178,8 @@ router.post('/alerts', validateBody(schemas.alertCreate), async (req: Request, r
       return sendUnavailable(res, 400, 'threshold 必须是数字');
     }
 
-    // 身份只认服务端（JWT sub 或默认本地匿名池），忽略客户端 req.body.userId
-    const userId = getServerNumericUserId(req);
+    // 身份只认服务端（JWT sub），忽略客户端 req.body.userId
+    const userId = getServerUserId(req);
 
     // 验证股票是否存在
     const stock = await db.getStockBySymbol(symbol);
@@ -174,7 +189,7 @@ router.post('/alerts', validateBody(schemas.alertCreate), async (req: Request, r
     }
 
     const alert: AlertRule = {
-      id: alertIdCounter++,
+      id: alertState(res).asset.persistent ? alertState(res).sequence++ : alertIdCounter++,
       userId,
       symbol,
       alertType,
@@ -195,7 +210,8 @@ router.post('/alerts', validateBody(schemas.alertCreate), async (req: Request, r
 
     alertRules.set(alert.id, alert);
 
-    sendHonest(res, 'real', { ...alert, storageNote: STORAGE_NOTE }, 201);
+    if (!await persistAlerts(res)) return;
+    sendHonest(res, 'real', { ...ruleView(alert), storageNote: assetStorage(STORAGE_NOTE) }, 201);
   } catch (error) {
     console.error('创建预警失败:', error);
     sendUnavailable(res, 500, '创建预警失败');
@@ -207,9 +223,10 @@ router.post('/alerts', validateBody(schemas.alertCreate), async (req: Request, r
  * GET /api/alerts
  */
 router.get('/alerts', validateQuery(schemas.alertQuery), async (req: Request, res: Response) => {
+  const {alertRules} = alertState(res);
   try {
     // 身份只认服务端，忽略客户端 req.query.userId（?userId=2 不得读取他人预警）
-    const userId = getServerNumericUserId(req);
+    const userId = getServerUserId(req);
     const isActive = req.query.isActive !== undefined ? req.query.isActive === 'true' : undefined;
     const symbol = req.query.symbol as string | undefined;
     const page = parseInt(req.query.page as string) || 1;
@@ -234,14 +251,15 @@ router.get('/alerts', validateQuery(schemas.alertQuery), async (req: Request, re
 
     // 列表为空是**真实结论**（该用户确实没有匹配规则），不是数据不可得 → real
     sendHonest(res, 'real', {
-      alerts: pagedAlerts,
+      alerts: pagedAlerts.map(ruleView),
+      revision: listVersion(userId, alertRules),
       pagination: {
         page,
         pageSize,
         totalCount,
         totalPages: Math.ceil(totalCount / pageSize),
       },
-      storageNote: STORAGE_NOTE,
+      storageNote: assetStorage(STORAGE_NOTE),
     });
   } catch (error) {
     console.error('查询预警列表失败:', error);
@@ -257,12 +275,13 @@ router.get('/alerts', validateQuery(schemas.alertQuery), async (req: Request, re
  * （旧实现里 `history`/`stats` 均被 `/alerts/:id` 的 validateParams 拦截返回 400）。
  */
 router.get('/alerts/history', validateQuery(schemas.alertHistory), async (req: Request, res: Response) => {
+  const {alertHistory} = alertState(res);
   const page = parseInt(req.query.page as string) || 1;
   const pageSize = Math.min(parseInt(req.query.pageSize as string) || 20, 100);
   const symbol = req.query.symbol as string | undefined;
 
   // 归属校验：只返回服务端身份自己的触发历史（先按归属过滤再分页，totalCount 随之）
-  const userId = getServerNumericUserId(req);
+  const userId = getServerUserId(req);
   let history = alertHistory.filter((h) => h.userId === userId);
   if (symbol) {
     history = history.filter((h) => h.symbol === symbol);
@@ -283,7 +302,7 @@ router.get('/alerts/history', validateQuery(schemas.alertHistory), async (req: R
       totalCount,
       totalPages: Math.ceil(totalCount / pageSize),
     },
-    storageNote: STORAGE_NOTE,
+    storageNote: assetStorage(STORAGE_NOTE),
   });
 });
 
@@ -294,8 +313,9 @@ router.get('/alerts/history', validateQuery(schemas.alertHistory), async (req: R
  * 注意：静态路径必须注册在 `/alerts/:id` 之前（见上方 history 注释）。
  */
 router.get('/alerts/stats', async (req: Request, res: Response) => {
+  const {alertRules, alertHistory} = alertState(res);
   // 身份只认服务端，忽略客户端 req.query.userId
-  const userId = getServerNumericUserId(req);
+  const userId = getServerUserId(req);
   const userAlerts = Array.from(alertRules.values())
     .filter((a) => a.userId === userId);
 
@@ -315,7 +335,7 @@ router.get('/alerts/stats', async (req: Request, res: Response) => {
   };
 
   // 全 0 是**真实计数结论**（该用户确实没建规则/没触发过），不是拿不到数据 → real
-  sendHonest(res, 'real', { ...stats, storageNote: STORAGE_NOTE });
+  sendHonest(res, 'real', { ...stats, storageNote: assetStorage(STORAGE_NOTE) });
 });
 
 /**
@@ -323,15 +343,16 @@ router.get('/alerts/stats', async (req: Request, res: Response) => {
  * GET /api/alerts/:id
  */
 router.get('/alerts/:id', validateParams(schemas.alertId), async (req: Request, res: Response) => {
+  const {alertRules} = alertState(res);
   const id = parseInt(req.params.id);
   const alert = alertRules.get(id);
 
   // 归属校验：不存在或不属于服务端身份 → 同口径 404（不泄露存在性）
-  if (!alert || alert.userId !== getServerNumericUserId(req)) {
+  if (!alert || alert.userId !== getServerUserId(req)) {
     return sendUnavailable(res, 404, '预警规则不存在');
   }
 
-  sendHonest(res, 'real', { ...alert, storageNote: STORAGE_NOTE });
+  sendHonest(res, 'real', { ...ruleView(alert), storageNote: assetStorage(STORAGE_NOTE) });
 });
 
 /**
@@ -339,14 +360,16 @@ router.get('/alerts/:id', validateParams(schemas.alertId), async (req: Request, 
  * PUT /api/alerts/:id
  */
 router.put('/alerts/:id', validateParams(schemas.alertId), validateBody(schemas.alertUpdate), async (req: Request, res: Response) => {
+  const {alertRules} = alertState(res);
   const id = parseInt(req.params.id);
   const alert = alertRules.get(id);
 
   // 归属校验：不存在或不属于服务端身份 → 同口径 404（不泄露存在性）
-  if (!alert || alert.userId !== getServerNumericUserId(req)) {
+  if (!alert || alert.userId !== getServerUserId(req)) {
     return sendUnavailable(res, 404, '预警规则不存在');
   }
 
+  if (!requireRevision(req, res, ruleVersion(alert))) return;
   const { threshold, isActive, message, triggerMode, channels, indicatorType, indicatorParams } = req.body;
 
   if (threshold !== undefined) {
@@ -362,7 +385,6 @@ router.put('/alerts/:id', validateParams(schemas.alertId), validateBody(schemas.
       alert.isTriggered = false;
       alert.triggeredAt = undefined;
       alert.triggeredValue = undefined;
-      pushedAlerts.delete(id);
     }
   }
   if (message !== undefined) {
@@ -387,7 +409,8 @@ router.put('/alerts/:id', validateParams(schemas.alertId), validateBody(schemas.
 
   alertRules.set(id, alert);
 
-  sendHonest(res, 'real', { ...alert, storageNote: STORAGE_NOTE });
+  if (!await persistAlerts(res)) return;
+  sendHonest(res, 'real', { ...ruleView(alert), storageNote: assetStorage(STORAGE_NOTE) });
 });
 
 /**
@@ -395,18 +418,20 @@ router.put('/alerts/:id', validateParams(schemas.alertId), validateBody(schemas.
  * DELETE /api/alerts/:id
  */
 router.delete('/alerts/:id', validateParams(schemas.alertId), async (req: Request, res: Response) => {
+  const {alertRules} = alertState(res);
   const id = parseInt(req.params.id);
   const alert = alertRules.get(id);
 
   // 归属校验：不存在或不属于服务端身份 → 同口径 404（不泄露存在性）
-  if (!alert || alert.userId !== getServerNumericUserId(req)) {
+  if (!alert || alert.userId !== getServerUserId(req)) {
     return sendUnavailable(res, 404, '预警规则不存在');
   }
 
+  if (!requireRevision(req, res, ruleVersion(alert))) return;
   alertRules.delete(id);
-  pushedAlerts.delete(id);
 
-  sendHonest(res, 'real', { deleted: true, id, storageNote: STORAGE_NOTE });
+  if (!await persistAlerts(res)) return;
+  sendHonest(res, 'real', { deleted: true, id, storageNote: assetStorage(STORAGE_NOTE) });
 });
 
 /**
@@ -414,25 +439,23 @@ router.delete('/alerts/:id', validateParams(schemas.alertId), async (req: Reques
  * POST /api/alerts/batch-delete
  */
 router.post('/alerts/batch-delete', validateBody(schemas.alertBatchDelete), async (req: Request, res: Response) => {
+  const {alertRules} = alertState(res);
   const { ids } = req.body;
 
   if (!Array.isArray(ids) || ids.length === 0) {
     return sendUnavailable(res, 400, 'ids 必须是非空数组');
   }
 
-  // 归属校验：只删除属于服务端身份的规则；他人/不存在的 id 跳过且不计数
-  const userId = getServerNumericUserId(req);
-  let deleted = 0;
-  for (const id of ids) {
-    const alert = alertRules.get(id);
-    if (alert && alert.userId === userId) {
-      alertRules.delete(id);
-      pushedAlerts.delete(id);
-      deleted++;
-    }
+  const userId = getServerUserId(req);
+  if (!requireRevision(req, res, listVersion(userId, alertRules))) return;
+  if (new Set(ids).size !== ids.length || ids.some((id:number) => alertRules.get(id)?.userId !== userId)) {
+    return sendUnavailable(res, 422, '清单有重复或不可用的预警，整批未删除');
   }
+  for (const id of ids) alertRules.delete(id);
+  const deleted = ids.length;
 
-  sendHonest(res, 'real', { deleted, total: ids.length, storageNote: STORAGE_NOTE });
+  if (!await persistAlerts(res)) return;
+  sendHonest(res, 'real', { deleted, total: ids.length, storageNote: assetStorage(STORAGE_NOTE) });
 });
 
 /**
@@ -448,8 +471,10 @@ router.post('/alerts/batch-delete', validateBody(schemas.alertBatchDelete), asyn
  */
 router.post('/alerts/check', async (req: Request, res: Response) => {
   try {
-    const triggered = await checkAlerts();
-    const { rulesScanned, quotesResolved, quotesMissing, unevaluable } = lastCheckStats;
+    const { triggered, stats, dispatch } = await evaluateRules(getServerUserId(req), alertState(res));
+    if (triggered.length && !await persistAlerts(res)) return;
+    dispatch();
+    const { rulesScanned, quotesResolved, quotesMissing, unevaluable } = stats;
 
     let dataSource: 'real' | 'unavailable' = 'real';
     let message: string;
@@ -471,7 +496,7 @@ router.post('/alerts/check', async (req: Request, res: Response) => {
       quotesMissing,
       unevaluable,
       triggered: triggered.length,
-      alerts: triggered,
+      alerts: triggered.map(ruleView),
       message,
     });
   } catch (error) {
@@ -506,29 +531,40 @@ function generateAlertMessage(symbol: string, alertType: string, threshold: numb
  * 检查所有活跃预警规则
  * 返回被触发的预警列表
  */
+function temporaryRules() { return {alertRules, alertHistory}; }
 export async function checkAlerts(): Promise<AlertRule[]> {
+  const evaluated = await evaluateRules();
+  evaluated.dispatch();
+  return evaluated.triggered;
+}
+
+async function evaluateRules(owner?: string, state = temporaryRules()) {
+  const {alertRules,alertHistory} = state;
+  const pending: Array<() => void> = [];
   const triggeredAlerts: AlertRule[] = [];
   const now = new Date().toISOString();
   const todayBar = now.substring(0, 10); // YYYY-MM-DD 用于 once_per_bar
 
   // 判定覆盖率计数：让「没判成」与「判过了、结论是不触发」可被区分
-  lastCheckStats = { rulesScanned: 0, quotesResolved: 0, quotesMissing: 0, unevaluable: 0 };
+  const stats = { rulesScanned: 0, quotesResolved: 0, quotesMissing: 0, unevaluable: 0 };
 
-  for (const [id, alert] of alertRules) {
+  for (const [id, alert] of [...alertRules]) {
+    if (owner !== undefined && alert.userId !== owner) continue;
+    const before = ruleVersion(alert);
     if (!alert.isActive) continue;
     // once 模式：已触发则跳过
     if (alert.triggerMode === 'once' && alert.isTriggered) continue;
     // once_per_bar：同日已触发则跳过
     if (alert.triggerMode === 'once_per_bar' && alert.lastTriggerBar === todayBar) continue;
 
-    lastCheckStats.rulesScanned++;
+    stats.rulesScanned++;
     try {
       const stock = await db.getStockBySymbol(alert.symbol);
-      if (!stock) { lastCheckStats.quotesMissing++; continue; }
+      if (!stock) { stats.quotesMissing++; continue; }
 
       const quote = await db.getLatestDailyQuote(stock.id);
-      if (!quote) { lastCheckStats.quotesMissing++; continue; }
-      lastCheckStats.quotesResolved++;
+      if (!quote) { stats.quotesMissing++; continue; }
+      stats.quotesResolved++;
 
       let isTriggered = false;
       let actualValue = 0;
@@ -571,7 +607,7 @@ export async function checkAlerts(): Promise<AlertRule[]> {
             // 现在按「不可评估」处理：不触发，且不写入伪造的 actualValue。
             if (avgVolume === null || avgVolume <= 0) {
               // 均量不可得（含真实为 0 的除零）→ 倍数无从计算，记为「不可评估」
-              lastCheckStats.unevaluable++;
+              stats.unevaluable++;
               isTriggered = false;
               break;
             }
@@ -582,8 +618,9 @@ export async function checkAlerts(): Promise<AlertRule[]> {
         }
       }
 
+      // 行情读取期间可能有删除、修改或另一次检查。旧结果不可复活或重复触发。
+      if (alertRules.get(id) !== alert || ruleVersion(alert) !== before) continue;
       if (isTriggered) {
-        // 更新触发状态
         alert.isTriggered = true;
         alert.triggeredAt = now;
         alert.triggeredValue = actualValue;
@@ -607,7 +644,7 @@ export async function checkAlerts(): Promise<AlertRule[]> {
         alertHistory.push(historyEntry);
 
         // WebSocket 推送通知
-        pushAlertNotification(alert, actualValue);
+        pending.push(() => pushAlertNotification(alert, actualValue));
 
         triggeredAlerts.push(alert);
       }
@@ -616,7 +653,7 @@ export async function checkAlerts(): Promise<AlertRule[]> {
     }
   }
 
-  return triggeredAlerts;
+  return { triggered: triggeredAlerts, stats, dispatch: () => pending.forEach(send => send()) };
 }
 
 /**
@@ -754,13 +791,12 @@ export function resetAlerts(): void {
       alertRules.set(id, alert);
     }
   }
-  pushedAlerts.clear();
 }
 
 // 导出数据供外部访问
 export function getAlertRules() { return alertRules; }
 export function getAlertHistory() { return alertHistory; }
-export function getPushedAlerts() { return pushedAlerts; }
+
 export function getAlertStats() { return { totalRules: alertRules.size, historyCount: alertHistory.length }; }
 export { AlertRule, AlertTriggerMode, IndicatorCondition };
 

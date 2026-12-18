@@ -25,7 +25,7 @@
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import express from 'express';
-import request from 'supertest';
+import request from './helpers/localRequest';
 
 const h = vi.hoisted(() => {
   /** daily_quotes 真实列集（不含 roe/roa/ps_ratio/dividend_yield/circulating_market_cap） */
@@ -37,7 +37,7 @@ const h = vi.hoisted(() => {
   ];
   /** stock_fundamentals 列集（11 个基本面字段 + stock_id） */
   const FUND_COLUMNS = [
-    'stock_id', 'roe', 'roa', 'ps_ratio', 'eps', 'dividend_yield',
+    'stock_id','report_date','balance_date','evidence','evidence_id','source','updated_at','roe', 'roa', 'ps_ratio', 'eps', 'dividend_yield',
     'circulating_market_cap', 'debt_to_equity', 'revenue_growth', 'profit_growth',
     'float_shares', 'total_shares',
   ];

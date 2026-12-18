@@ -14,6 +14,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import express from 'express';
 import request from 'supertest';
+import { localTestServer, shape } from './helpers/localTestServer';
 import { signAccessToken } from '../middleware/auth';
 
 interface StockRow { id: number; symbol: string; name: string; market: string; industry: string }
@@ -72,7 +73,7 @@ vi.mock('../db/dbFactory', () => {
       },
       update: async () => 0,
       then(resolve: any, reject?: any) {
-        let rows: any[] = [];
+        let rows: any[] = table === 'watchlist' ? apply(h.watchlist) : [];
         if (table === 'watchlist as w') {
           rows = apply(h.watchlist)
             .map((w) => {
@@ -96,9 +97,13 @@ vi.mock('../db/dbFactory', () => {
     return q;
   }
 
+  const connection = Object.assign((table: string) => makeQuery(table), {
+    raw: async () => undefined,
+    transaction: async (fn: (tx: unknown) => Promise<unknown>): Promise<unknown> => fn(connection),
+  });
   return {
     db: {
-      connection: (table: string) => makeQuery(table),
+      connection,
       getStockBySymbol: async (symbol: string) => h.stocks.find((s) => s.symbol === symbol) ?? null,
     },
     isMemoryMode: () => false,
@@ -111,7 +116,8 @@ vi.mock('../utils/queryCache', () => ({
 
 import watchlistRouter from '../api/watchlist';
 
-function makeApp() {
+const server = localTestServer(buildApp(), 'watchlist-local');
+function buildApp() {
   const app = express();
   app.use(express.json());
   app.use('/api', watchlistRouter);
@@ -137,23 +143,25 @@ beforeEach(() => {
 
 describe('watchlist 强制鉴权 + 服务端字符串身份隔离（S4）', () => {
   it('无 token GET /api/watchlist → 401', async () => {
-    const res = await request(makeApp()).get('/api/watchlist');
-    expect(res.status).toBe(401);
+    const res = await request(server).get('/api/watchlist');
+    expect(res.headers['x-clair-fixture'], shape(res)).toBe('watchlist-local');
+    expect(res.status, shape(res)).toBe(401);
     expect(res.body.code).toBe('UNAUTHORIZED');
   });
 
   it('无 token POST /api/watchlist → 401 且不写库', async () => {
     const before = h.watchlist.length;
-    const res = await request(makeApp())
+    const res = await request(server)
       .post('/api/watchlist')
       .send({ symbol: '600519' });
-    expect(res.status).toBe(401);
+    expect(res.headers['x-clair-fixture'], shape(res)).toBe('watchlist-local');
+    expect(res.status, shape(res)).toBe(401);
     expect(h.watchlist).toHaveLength(before);
   });
 
   it('无 token POST /api/watchlist/sync → 401 且不写库', async () => {
     const before = h.watchlist.length;
-    const res = await request(makeApp())
+    const res = await request(server)
       .post('/api/watchlist/sync')
       .send({
         groups: [
@@ -167,12 +175,13 @@ describe('watchlist 强制鉴权 + 服务端字符串身份隔离（S4）', () =
           },
         ],
       });
-    expect(res.status).toBe(401);
+    expect(res.headers['x-clair-fixture'], shape(res)).toBe('watchlist-local');
+    expect(res.status, shape(res)).toBe(401);
     expect(h.watchlist).toHaveLength(before);
   });
 
   it('带 JWT（sub=7）GET → 只返回 user 7 的自选，不泄露 user 1 的数据', async () => {
-    const res = await request(makeApp())
+    const res = await request(server)
       .get('/api/watchlist')
       .set('Authorization', `Bearer ${tokenFor('7')}`);
     expect(res.status).toBe(200);
@@ -183,9 +192,11 @@ describe('watchlist 强制鉴权 + 服务端字符串身份隔离（S4）', () =
   });
 
   it('带 JWT（sub=7）POST /sync → 写入 user_id=7，不碰 user 1（即使 body 里传 userId=1）', async () => {
-    const res = await request(makeApp())
+    const view = await request(server).get('/api/watchlist').set('Authorization', `Bearer ${tokenFor('7')}`);
+    const res = await request(server)
       .post('/api/watchlist/sync')
       .set('Authorization', `Bearer ${tokenFor('7')}`)
+      .set('If-Match', '"' + view.body.data.revision + '"')
       .send({
         userId: 1,
         groups: [{ id: 'default', name: '默认分组', stocks: [{ symbol: '600519', name: '贵州茅台' }] }],
@@ -194,13 +205,13 @@ describe('watchlist 强制鉴权 + 服务端字符串身份隔离（S4）', () =
     expect(res.body.success).toBe(true);
     expect(res.body.synced).toBe(1);
 
-    // user '7' 新增了 stock 1；user '1' 仍只有 stock 1（未被重复写/未被冒名）
-    expect(h.watchlist.filter((r) => r.user_id === '7').map((r) => r.stock_id).sort()).toEqual([1, 2]);
+    // user 7 的完整快照只保留 stock 1，user 1 自选不受影响
+    expect(h.watchlist.filter((r) => r.user_id === '7').map((r) => r.stock_id).sort()).toEqual([1]);
     expect(h.watchlist.filter((r) => r.user_id === '1').map((r) => r.stock_id)).toEqual([1]);
   });
 
   it('带 JWT（sub=7）+ query 传 userId=1 → 仍只读 user 7（客户端传参不能越权）', async () => {
-    const res = await request(makeApp())
+    const res = await request(server)
       .get('/api/watchlist?userId=1')
       .set('Authorization', `Bearer ${tokenFor('7')}`);
     expect(res.status).toBe(200);
@@ -212,7 +223,7 @@ describe('watchlist 强制鉴权 + 服务端字符串身份隔离（S4）', () =
   it('真实格式字符串 sub（user_xxx）按其字符串身份隔离：只看到自己名下的行', async () => {
     const realSub = 'user_1734000000000_abc123';
     // 先以该身份写入一条自选，再读取
-    const add = await request(makeApp())
+    const add = await request(server)
       .post('/api/watchlist')
       .set('Authorization', `Bearer ${tokenFor(realSub)}`)
       .send({ symbol: '600519', name: '贵州茅台' });
@@ -222,14 +233,14 @@ describe('watchlist 强制鉴权 + 服务端字符串身份隔离（S4）', () =
     expect(h.watchlist.filter((r) => r.user_id === '1').map((r) => r.stock_id)).toEqual([1]);
     expect(h.watchlist.filter((r) => r.user_id === '7').map((r) => r.stock_id)).toEqual([2]);
 
-    const list = await request(makeApp())
+    const list = await request(server)
       .get('/api/watchlist')
       .set('Authorization', `Bearer ${tokenFor(realSub)}`);
     expect(list.status).toBe(200);
     expect((list.body.data.watchlist || []).map((r: any) => r.symbol)).toEqual(['600519']);
 
     // 没有任何数据的字符串用户：200 空列表，看不到他人数据
-    const empty = await request(makeApp())
+    const empty = await request(server)
       .get('/api/watchlist')
       .set('Authorization', `Bearer ${tokenFor('ghost-user')}`);
     expect(empty.status).toBe(200);

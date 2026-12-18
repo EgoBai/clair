@@ -20,7 +20,7 @@
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import express from 'express';
-import request from 'supertest';
+import request from './helpers/localRequest';
 
 const h = vi.hoisted(() => {
   /** daily_quotes 真实列集（12 个可筛选列的底层列） */
@@ -32,7 +32,7 @@ const h = vi.hoisted(() => {
   ];
   /** stock_fundamentals 新表列集（11 个补上的基本面字段 + stock_id） */
   const FUND_COLUMNS = [
-    'stock_id', 'roe', 'roa', 'ps_ratio', 'eps', 'dividend_yield',
+    'stock_id','report_date','balance_date','evidence','evidence_id','source','updated_at','roe', 'roa', 'ps_ratio', 'eps', 'dividend_yield',
     'circulating_market_cap', 'debt_to_equity', 'revenue_growth', 'profit_growth',
     'float_shares', 'total_shares',
   ];
@@ -236,6 +236,8 @@ describe('POST /api/screener/filter —— 基本面字段补上 stock_fundament
     expect(res.status).toBe(200);
     expect(res.body.data.stocks.length).toBe(1);
     const row = res.body.data.stocks[0];
+    expect(row.marketCap).toBe(232095000000);
+    expect(row.circulatingMarketCap).toBe(23209200);
     expect(row.roe).toBeNull();
     expect(row.roe).not.toBe(0);
     expect(row.eps).toBeNull();
@@ -249,6 +251,7 @@ describe('加回的 high_dividend / small_cap_growth 模板在数据源到位后
     expect(res.status).toBe(200);
     expect(res.body.data.dataSource).toBe('real');
     expect(res.body.data.unsupportedFields ?? []).toEqual([]);
+    expect(h.state.whereCalls.some(c => c.col === 'dq.market_cap' && c.rest[1] === 1000000)).toBe(true);
     expect(h.state.whereCalls.some(c => c.col === 'f.dividend_yield' && c.rest[0] === '>=' && c.rest[1] === 3)).toBe(true);
     expect(h.state.joinSql.join('\n')).toMatch(/JOIN\s+stock_fundamentals/i);
   });

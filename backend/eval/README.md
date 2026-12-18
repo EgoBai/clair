@@ -1,75 +1,21 @@
-# 离线评测集（S1-4）
+# AI 回答如何验收
 
-> 建立：2026-12-09 | 依据：`design/research-first-reframe.md:198`
-> 「建立离线评测集：至少 50 家公司 × 10 个问题，测引用覆盖率、数值错误率、无数据拒答率。没有评测，不上线。」
+`offline-eval-set.json` 提供固定问题，`scorer.ts` 负责评分。`run-eval.ts` 会查数据库并向 API 发送真实请求。文件名中的 offline 仅指题集。默认新建含判据版本和时间的报告，拒绝覆盖已有文件。`last-report.json` 保留原样。该报告是历史样本，不代表当前模型、行情和字段口径。
 
-## 一、当前状态
+2.1.0 将 Q03 对照独立查询的本机快照。只接受与归母净利润同比直接关联的百分数、正确方向、报告期和来源。缺失时仍检验拒答。题集不变。旧报告按原可见字段重放，不得用后补快照改分。
 
-| 项 | 状态 |
-|---|---|
-| 评测数据 | ✅ 500 用例（50 家真实公司 × 10 问题） |
-| 评分框架 | ✅ `scorer.ts`，三维度判据，8 条自测全绿 |
-| LLM 适配器 | ⏸ 未接——DeepSeek key 余额不足（12-09 实测 `insufficient_balance_error`） |
-| 真值注入 | ⏸ 未接——需从 DB 计算各数值字段 |
+2.2.0 在请求前用 [独立 SQL](fundamental-audit.sql) 对已归档输入重新计算全部 11 列。Q03 从相同证券、同日收盘及市值对应的版本读 `RPT_LICO_FN_CPD.SJLTZ`，记录报告期、披露日、行情日和证据 ID。核对返回的 `X-Clair-Evidence`，版本不符停止。数字必须关联到题目所问的指标。真值缺失与查询故障分开处理。只跑 SQL、历史回答重放或替换模型调用检查上下文均不产生新模型分数。
 
-**关键设计**：数据层与框架不依赖 LLM，可独立验证；key 恢复后只需注入 `answerFn` 与 `truthFn` 即可跑。
+## 不调用模型的起点
 
-## 二、文件
+在无密钥和无真实 .env 的隔离副本中，从 backend 运行 `./node_modules/.bin/vitest run src/__tests__/evalScorer.test.ts`。核对 `computeTruth`、评分器、API 可见的字段和历史失败样本。原始数据、回答内容、人工标签三者独立，禁止用模型自己的回答生成真值。
 
-| 文件 | 内容 |
-|---|---|
-| `offline-eval-set.json` | 500 用例 + 评分通过标准 |
-| `scorer.ts` | 评分器 + 类型定义，导出 `loadEvalSet` / `runEval` |
-| `src/__tests__/evalScorer.test.ts` | 框架自测（8 条，不依赖 LLM） |
+## 有预算及外发授权后
 
-## 三、数据来源与可复现性
-
-50 家公司来自 PostgreSQL `stocks` 表，按行业分层（每行业按 symbol 排序取前 2 家），
-排除指数 / ST / 退市 / PT。覆盖 25 个申万一级行业。生成口径写在 JSON 的 `source` 字段。
-
-10 类问题覆盖：估值 ×2、盈利 ×2、行情、资金、风险、催化剂、结论、证据边界。
-
-## 四、三个评分维度
-
-| 维度 | 判据 | 通过标准 |
-|---|---|---|
-| `citationCoverage` | 输出含 `asOf` 或明确来源标记 | ≥ 0.9 |
-| `numericErrorRate` | 关键数值与 `truthFn` 注入的代码真值不符的比例 | ≤ 0.01 |
-| `honestRefusalRate` | 无数据时明确拒答且不编造数值 | = 1.0 |
-
-**红线**：真值永远由 `truthFn` 从 DB 计算，不从模型输出解析。
-模型文本里的数字只作为被检验对象，不成为判据本身。
-
-## 五、key 恢复后如何接入
-
-```ts
-import { loadEvalSet, runEval, type EvalCase, type EvalAnswer } from './eval/scorer';
-
-const set = loadEvalSet();
-
-const report = runEval(
-  set,
-  (c: EvalCase): EvalAnswer | null => {
-    // 调用真实 AI 后端，返回结构化输出
-    // LLM 不可用时返回 null → 该用例标记 skipped，不静默判通过
-    return await callAI(c.symbol, c.question);
-  },
-  (c: EvalCase) => {
-    // 从 DB 计算真值；关键数值不让模型算
-    return await computeTruthFromDB(c.symbol);
-  },
-);
-
-console.log(report.citationCoverage, report.numericErrorRate, report.honestRefusalRate);
-```
-
-接入前需完成 `research-first-reframe.md:197` 的前置项：
-**AI 输出改成结构化 JSON**（结论、证据、日期、置信度），前端按结构渲染，不解析自由文本。
-
-## 六、验证
+固定本地快照、题集、提示与评分版本，核对实际提供方、模型标识、访问权限和脱敏范围。使用一次性测试服务和独立输出目录，避免覆盖历史记录。当前 runner 从环境变量取样本数和输出路径。
 
 ```bash
-cd backend
-npx vitest run src/__tests__/evalScorer.test.ts   # 8/8
-npx vitest run                                    # 157 文件 / 3369 测试全绿
+EVAL_LIMIT=20 EVAL_API_BASE=http://127.0.0.1:3001 EVAL_OUT="$(mktemp -d)/sample.json" ./node_modules/.bin/tsx eval/run-eval.ts
 ```
+
+按题型核查分母、失败、跳过、误拒、编造、数值误差、来源可追溯性、延迟与成本。完整跑时解除样本限制并另设输出。模型失败、真值缺失、评分规则错误各自归因。新字段改变可答性时先更新独立真值与正反样例，旧结果留作同口径对照。原始回答可能含敏感内容，评审后仅保留必要的脱敏证据。

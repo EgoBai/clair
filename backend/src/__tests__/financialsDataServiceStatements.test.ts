@@ -105,7 +105,7 @@ const INCOME_ROW = {
   OPERATE_PROFIT: 1.0e11,
   TOTAL_PROFIT: 1.01e11,
   INCOME_TAX: 2.5e10,
-  NETPROFIT: 7.6e10,
+  NETPROFIT: 7.6e10, MINORITY_INTEREST: 1e9,
   PARENT_NETPROFIT: 7.5e10,
   BASIC_EPS: 58.5,
 };
@@ -123,7 +123,7 @@ const CASH_ROW = {
   WITHDRAW_INVEST: 8.0e9,
   RECEIVE_INVEST_INCOME: 2.0e9,
   NETCASH_INVEST: -5.0e9,
-  TOTAL_FINANCE_INFLOW: 0,
+  TOTAL_FINANCE_INFLOW: 0, CCE_ADD: 3.9e10, DISPOSAL_LONG_ASSET: 1000,
   PAY_DEBT_CASH: 1.0e9,
   ASSIGN_DIVIDEND_PORFIT: 3.5e10,
   NETCASH_FINANCE: -3.6e10,
@@ -157,7 +157,7 @@ function stubFetch(opts: StubOpts = {}) {
       if (opts.statementOk === false) {
         return jsonResponse({}, { ok: false, status: opts.statementStatus ?? 500 });
       }
-      if (u.includes('zcfzbAjaxNew')) return jsonResponse({ data: opts.balanceRows ?? [BALANCE_ROW] });
+      if (u.includes('zcfzbAjaxNew')) return jsonResponse({ data: opts.balanceRows ?? [{...BALANCE_ROW,REPORT_DATE:new URL(u).searchParams.get('dates')}] });
       if (u.includes('lrbAjaxNew')) return jsonResponse({ data: opts.incomeRows ?? [INCOME_ROW] });
       if (u.includes('xjllbAjaxNew')) return jsonResponse({ data: opts.cashRows ?? [CASH_ROW] });
     }
@@ -198,8 +198,8 @@ describe('financialsDataService 三大报表 (honest-data)', () => {
       expect(bs.quickRatio).toBe(4);
       // debtToAssetRatio = 5.0e10 / 2.6e11 * 100 ≈ 19.23
       expect(bs.debtToAssetRatio).toBeCloseTo(19.23, 2);
-      // equityRatio = 2.1e11 / 5.0e10 * 100 = 420
-      expect(bs.equityRatio).toBe(420);
+      // equityRatio = 2.1e11 / 2.6e11 * 100
+      expect(bs.equityRatio).toBe(80.77);
     });
 
     it('getIncomeStatement 映射利润表并计算毛利率/净利率', async () => {
@@ -212,12 +212,12 @@ describe('financialsDataService 三大报表 (honest-data)', () => {
       expect(inc.operatingRevenue).toBe(1.48e11);
       // grossProfit = 1.48e11 - 1.2e10 = 1.36e11（毛利不含「税金及附加」，与 XSMLL 口径一致）
       expect(inc.grossProfit).toBe(1.36e11);
-      // minorityInterest = NETPROFIT - PARENT_NETPROFIT = 1e9
+      // minorityInterest = MINORITY_INTEREST = 1e9
       expect(inc.minorityInterest).toBe(1.0e9);
       // grossMargin = 1.36e11 / 1.48e11 * 100 ≈ 91.89
       expect(inc.grossMargin).toBeCloseTo(91.89, 2);
-      // netMargin = 7.6e10 / 1.5e11 * 100 ≈ 50.67
-      expect(inc.netMargin).toBeCloseTo(50.67, 2);
+      // netMargin = 7.5e10 / 1.5e11 * 100 = 50
+      expect(inc.netMargin).toBeCloseTo(50, 2);
       // ROE/ROA 利润表端诚实置 null（不用 0 冒充；唯一口径是 summary.indicators.roe）
       expect(inc.roe).toBeNull();
       expect(inc.roa).toBeNull();
@@ -235,13 +235,13 @@ describe('financialsDataService 三大报表 (honest-data)', () => {
       expect(cf.taxPaid).toBe(-4.0e10);
       expect(cf.netOperatingCashFlow).toBe(8.0e10);
       expect(cf.purchaseFixedAssets).toBe(-3.0e9);
-      // disposalProceeds = WITHDRAW_INVEST + RECEIVE_INVEST_INCOME
-      expect(cf.disposalProceeds).toBe(8.0e9 + 2.0e9);
+      // disposalProceeds = DISPOSAL_LONG_ASSET
+      expect(cf.disposalProceeds).toBe(1000);
       expect(cf.dividendsPaid).toBe(-3.5e10);
       // netCashFlow = 8.0e10 - 5.0e9 - 3.6e10 = 3.9e10
       expect(cf.netCashFlow).toBe(3.9e10);
-      // freeCashFlow = 8.0e10 + (-5.0e9) = 7.5e10
-      expect(cf.freeCashFlow).toBe(7.5e10);
+      // freeCashFlow = 8.0e10 - 3.0e9
+      expect(cf.freeCashFlow).toBe(7.7e10);
       // operatingCashToNetProfit = 8.0e10 / 7.6e10 * 100 ≈ 105.26
       expect(cf.operatingCashToNetProfit).toBeCloseTo(105.26, 2);
     });

@@ -17,7 +17,7 @@ describe('我的观点卡', () => {
     useThesisStore.setState({ cards: [] });
   });
 
-  it('未建立时如实空态，保存后显示结论、逻辑与证据链接', async () => {
+  it('未建立时如实空态，未引用字段时不把页面入口算作证据', async () => {
     renderPanel();
     expect(screen.getByText(/还没有观点卡/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /写观点卡/ }));
@@ -34,9 +34,9 @@ describe('我的观点卡', () => {
       expect(screen.getByText('高端酒需求稳定，直营占比提升带动利润率。')).toBeTruthy();
     });
     expect(screen.getAllByText('看多').length).toBeGreaterThan(0);
-    expect(screen.getByText('复盘 1 次')).toBeTruthy();
-    expect(screen.getByRole('link', { name: '本页行情与财务数据' }).getAttribute('href')).toBe('/stocks/600519');
-    expect(screen.getByRole('link', { name: '该股研报列表' }).getAttribute('href')).toBe('/report-center?symbol=600519');
+    expect(screen.getByText(/版本 1/)).toBeTruthy();
+    expect(screen.getByText('尚未引用可复查字段')).toBeTruthy();
+    expect(useThesisStore.getState().cards[0].evidence).toEqual([]);
   });
 
   it('更新观点会写回复盘记录，不新建第二张卡', async () => {
@@ -60,7 +60,7 @@ describe('我的观点卡', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: '保存观点' }));
 
     await waitFor(() => expect(screen.getByText('批价企稳，逻辑加强。')).toBeTruthy());
-    expect(screen.getByText('复盘 2 次')).toBeTruthy();
+    expect(screen.getByText(/版本 2/)).toBeTruthy();
     expect(useThesisStore.getState().cards).toHaveLength(1);
     expect(useThesisStore.getState().cards[0].revisions[1].note).toContain('核心逻辑');
   });

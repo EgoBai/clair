@@ -16,7 +16,11 @@ import { Request, Response, Router } from 'express';
 import { Knex } from 'knex';
 import { db, isMemoryMode } from '../db/dbFactory';
 import { FabricatedDataRefusedError } from '../db/FabricatedDataRefusedError';
-import { queryCache } from '../utils/queryCache';
+import { coverageFor, evidenceColumns, fundamentalJoin, withSnapshot } from '../utils/fundamentalEvidence';
+import { fundamentalKeys, fundamentals } from '@shared/fundamentals';
+import { filterBy, marketCapYuan, screeningEvidence } from '../utils/screenerValues';
+import { catalogAuth, templateStore } from '../db/screenerTemplates';
+import { authMiddleware } from '../middleware/auth';
 import { validateBody, schemas } from '../middleware/validation';
 import { sendHonest, HonestDataSource } from '../utils/apiResponse';
 
@@ -53,7 +57,7 @@ interface AdvancedScreenerRequest {
   format?: 'json' | 'csv';
 }
 
-interface MappedStock {
+interface MappedStock extends ReturnType<typeof screeningEvidence> {
   id: number;
   symbol: string;
   name: string;
@@ -71,6 +75,14 @@ interface MappedStock {
   dividendYield: number | null;
   roe: number | null;
   roa: number | null;
+  eps: number | null;
+  psRatio: number | null;
+  debtToEquity: number | null;
+  debtToAssetRatio: number | null;
+  revenueGrowth: number | null;
+  profitGrowth: number | null;
+  floatShares: number | null;
+  totalShares: number | null;
   rsi: number | null;
   macd: number | null;
   macdSignal: number | null;
@@ -104,7 +116,7 @@ const INDICATOR_DESCRIPTIONS: Record<string, { name: string; nameEn: string; des
 const ALLOWED_FIELDS = new Set([
   'price', 'change_percent', 'volume', 'turnover', 'turnover_rate',
   'amplitude', 'pe_ratio', 'pb_ratio', 'ps_ratio', 'market_cap', 'circulating_market_cap',
-  'dividend_yield', 'roe', 'roa',
+  ...fundamentalKeys,
   'high_price', 'low_price', 'open_price',
   'rsi', 'macd', 'macd_signal', 'macd_histogram',
   'kdj_k', 'kdj_d', 'kdj_j',
@@ -133,6 +145,8 @@ const FIELD_MAP: Record<string, string> = {
   dividend_yield: 'f.dividend_yield',
   roe: 'f.roe',
   roa: 'f.roa',
+  eps:'f.eps', debt_to_equity:'f.debt_to_equity', revenue_growth:'f.revenue_growth',
+  profit_growth:'f.profit_growth', float_shares:'f.float_shares', total_shares:'f.total_shares',
   high_price: 'dq.high_price',
   low_price: 'dq.low_price',
   open_price: 'dq.open_price',
@@ -308,7 +322,7 @@ const ADVANCED_PRESETS = [
     id: 'high_dividend_value',
     name: '高息价值',
     nameEn: 'High Dividend Value',
-    description: '高股息率+低估值的价值股',
+    description: '近一年税前现金股息率与同日估值，缺记录或涉及送转时不入选',
     icon: '💰',
     category: 'value',
     groups: [
@@ -339,20 +353,13 @@ interface CustomTemplate {
   secondarySort?: { field: string; order: 'asc' | 'desc' };
 }
 
-const customTemplates: Map<string, CustomTemplate> = new Map();
+const customTemplates = templateStore<CustomTemplate>('advanced-filters');
 
 // ==================== 真实 schema 探测 ====================
 // live PostgreSQL 不一定存在 technical_indicators / stock_fundamentals 表，daily_quotes
 // 列集也可能与代码假设不同。按真实库探测一次并缓存：不存在的表不 JOIN、不存在的列不 SELECT；
 // 对无真实列支撑的条件按「不可满足」处理（AND → 空结果，OR 组内跳过），
 // 并必须由 decideAdvancedHonesty() 在响应中诚实标注（real | partial | unavailable）。
-
-/** stock_fundamentals 的 11 个基本面列（与 api/screener.ts 的 FUNDAMENTAL_COLUMNS 同口径：
- *  DDL 一次性建齐，缺任一列即视为表不可用——不拼半张表） */
-const FUNDAMENTAL_COLUMNS = [
-  'ps_ratio', 'roe', 'roa', 'circulating_market_cap', 'dividend_yield',
-  'debt_to_equity', 'revenue_growth', 'profit_growth', 'float_shares', 'total_shares', 'eps',
-] as const;
 
 interface AdvancedScreenerSchema {
   dq: Set<string>;       // daily_quotes 实际列
@@ -399,7 +406,7 @@ function columnNameOf(dbField: string): string {
 
 /** stock_fundamentals 表是否可用：11 列齐全才 JOIN/选取 f.* 列 */
 function hasFundamentalsTable(schema: AdvancedScreenerSchema): boolean {
-  return FUNDAMENTAL_COLUMNS.every((c) => schema.f.has(c));
+  return evidenceColumns.every((c) => schema.f.has(c));
 }
 
 function columnExists(dbField: string, schema: AdvancedScreenerSchema): boolean {
@@ -495,86 +502,25 @@ function applyCondition(query: Knex.QueryBuilder, cond: ScreenerCondition, schem
   // 真实库无此列/表 → 条件不可满足（AND 语义下整个结果为空）
   if (!columnExists(dbField, schema)) return query.whereRaw('1 = 0');
 
-  switch (cond.operator) {
-    case 'gt': return query.where(dbField, '>', cond.value);
-    case 'gte': return query.where(dbField, '>=', cond.value);
-    case 'lt': return query.where(dbField, '<', cond.value);
-    case 'lte': return query.where(dbField, '<=', cond.value);
-    case 'eq': return query.where(dbField, '=', cond.value);
-    case 'neq': return query.where(dbField, '!=', cond.value);
-    case 'between':
-      if (Array.isArray(cond.value) && cond.value.length === 2) {
-        return query.whereBetween(dbField, cond.value as [number, number]);
-      }
-      return query;
-    case 'in':
-      if (Array.isArray(cond.value)) {
-        return query.whereIn(dbField, cond.value as string[]);
-      }
-      return query;
-    case 'not_in':
-      if (Array.isArray(cond.value)) {
-        return query.whereNotIn(dbField, cond.value as string[]);
-      }
-      return query;
-    default: return query;
-  }
+  return filterBy(query, dbField, cond);
 }
 
-function applyConditionToBuilder(builder: Knex.QueryBuilder, cond: ScreenerCondition, dbField: string, method: string): void {
-  const fn = (builder as unknown as Record<string, (...args: unknown[]) => unknown>)[method];
-  switch (cond.operator) {
-    case 'gt': fn.call(builder, dbField, '>', cond.value); break;
-    case 'gte': fn.call(builder, dbField, '>=', cond.value); break;
-    case 'lt': fn.call(builder, dbField, '<', cond.value); break;
-    case 'lte': fn.call(builder, dbField, '<=', cond.value); break;
-    case 'eq': fn.call(builder, dbField, '=', cond.value); break;
-    case 'neq': fn.call(builder, dbField, '!=', cond.value); break;
-    case 'between':
-      if (Array.isArray(cond.value) && cond.value.length === 2) {
-        fn.call(builder, dbField, '>=', cond.value[0]);
-        fn.call(builder, dbField, '<=', cond.value[1]);
-      }
-      break;
-    case 'in':
-      if (Array.isArray(cond.value)) {
-        const fnIn = (builder as unknown as Record<string, (...args: unknown[]) => unknown>)[method + 'In'];
-        fnIn.call(builder, dbField, cond.value);
-      }
-      break;
-    case 'not_in':
-      if (Array.isArray(cond.value)) {
-        const fnNotIn = (builder as unknown as Record<string, (...args: unknown[]) => unknown>)[method === 'where' ? 'whereNotIn' : 'orWhereNotIn'];
-        fnNotIn.call(builder, dbField, cond.value);
-      }
-      break;
-  }
-}
-
-function buildAdvancedQuery(schema: AdvancedScreenerSchema) {
-  let query = db.connection
+function buildAdvancedQuery(schema: AdvancedScreenerSchema, connection: typeof db.connection) {
+  let query = connection
     .from('stocks as s')
     .joinRaw(`
-      JOIN daily_quotes dq ON dq.id = (
-        SELECT id FROM daily_quotes
-        WHERE stock_id = s.id
-        ORDER BY trade_date DESC
-        LIMIT 1
-      )
+      JOIN daily_quotes dq ON dq.stock_id = s.id
+       AND dq.trade_date = (SELECT MAX(trade_date) FROM daily_quotes)
     `);
   // stock_fundamentals 表存在才 JOIN（缺失时 f.* 条件全部走缺列诚实标注，不会产生悬空列引用）
   if (hasFundamentalsTable(schema)) {
-    query = query.joinRaw(`
-      LEFT JOIN stock_fundamentals f ON f.stock_id = s.id
-    `);
+    query = query.joinRaw(fundamentalJoin);
   }
   // technical_indicators 表在真实库中不存在时不 JOIN，ti.* 列不选取
   if (schema.ti !== null) {
     query = query.joinRaw(`
       LEFT JOIN technical_indicators ti ON ti.stock_id = s.id
-      AND ti.trade_date = (
-        SELECT MAX(trade_date) FROM technical_indicators WHERE stock_id = s.id
-      )
+      AND ti.trade_date = dq.trade_date
     `);
   }
   return query.where('s.is_active', true);
@@ -603,11 +549,7 @@ function applyGroups(query: Knex.QueryBuilder, groups: ConditionGroup[], schema:
           const cond = applicable[i];
           const dbField = FIELD_MAP[cond.field];
 
-          if (i === 0) {
-            applyConditionToBuilder(this, cond, dbField, 'where');
-          } else {
-            applyConditionToBuilder(this, cond, dbField, 'orWhere');
-          }
+          filterBy(this, dbField, cond, i > 0);
         }
       });
     }
@@ -618,7 +560,7 @@ function applyGroups(query: Knex.QueryBuilder, groups: ConditionGroup[], schema:
 /** 排序：f.* 列可为 NULL（基本面缺失），统一 NULLS LAST —— 避免 DESC 时 NULL 排到最前被当成「最高 ROE」 */
 function applySortOrder(query: Knex.QueryBuilder, dbField: string, order: string): Knex.QueryBuilder {
   const direction = order === 'asc' ? 'asc' : 'desc';
-  if (dbField.startsWith('f.')) {
+  if (dbField.startsWith('f.') || dbField === 'dq.market_cap') {
     // 用常量 SQL 字面量 + 标识符绑定（不走模板插值，避免 SQL 拼接门禁/注入面）
     const raw = direction === 'asc' ? '?? ASC NULLS LAST' : '?? DESC NULLS LAST';
     return query.orderByRaw(raw, [dbField]);
@@ -642,11 +584,12 @@ function applyAdvancedSorting(query: Knex.QueryBuilder, sortBy: string, sortOrde
 
 const SELECT_COLUMNS = [
   's.id', 's.symbol', 's.name', 's.market', 's.industry',
-  'dq.close_price as price', 'dq.change_percent', 'dq.volume',
+  'dq.trade_date', 'dq.close_price as price', 'dq.change_percent', 'dq.volume',
+  'f.report_date', 'f.balance_date', 'f.source', 'f.updated_at', 'f.evidence_id', 'f.evidence',
   'dq.turnover', 'dq.turnover_rate', 'dq.amplitude',
   'dq.pe_ratio', 'dq.pb_ratio', 'dq.market_cap',
   // 基本面列来自 stock_fundamentals（别名 f）；表不可用时被 selectColumns 过滤 → mapStockRow 置 null
-  'f.circulating_market_cap', 'f.dividend_yield', 'f.roe', 'f.roa',
+  ...fundamentalKeys.map(k=>'f.'+k),
   'ti.rsi', 'ti.macd', 'ti.macd_signal', 'ti.macd_histogram',
   'ti.kdj_k', 'ti.kdj_d', 'ti.kdj_j',
   'ti.ma5', 'ti.ma10', 'ti.ma20', 'ti.ma60',
@@ -674,11 +617,16 @@ function mapStockRow(s: Record<string, string | null>): MappedStock {
     turnoverRate: pf(s.turnover_rate),
     peRatio: pn(s.pe_ratio),
     pbRatio: pn(s.pb_ratio),
-    marketCap: pn(s.market_cap),
+    ...screeningEvidence(s),
+    marketCap: marketCapYuan(s.market_cap),
     circulatingMarketCap: pn(s.circulating_market_cap),
     dividendYield: pn(s.dividend_yield),
     roe: pn(s.roe),
     roa: pn(s.roa),
+    debtToAssetRatio:pn(s.debt_to_equity),
+    eps: pn(s.eps), psRatio: pn(s.ps_ratio), debtToEquity: pn(s.debt_to_equity),
+    revenueGrowth: pn(s.revenue_growth),profitGrowth: pn(s.profit_growth),
+    floatShares: pn(s.float_shares),totalShares: pn(s.total_shares),
     rsi: pn(s.rsi),
     macd: pn(s.macd),
     macdSignal: pn(s.macd_signal),
@@ -699,7 +647,8 @@ function convertToCSV(data: MappedStock[]): string {
   const headers = [
     '代码', '名称', '市场', '行业', '最新价', '涨跌幅%',
     '成交量', '成交额', '换手率%', '市盈率', '市净率',
-    '总市值', '流通市值', '股息率%', 'ROE%',
+    '行情日', '总市值（元）', '报告期','披露日','资产负债表披露日','获取时间','证据版本',
+    ...fundamentalKeys.map(k=>fundamentals[k][0]+'（'+fundamentals[k][1]+'）'),'缺失说明',
     'RSI', 'MACD', 'KDJ-J',
     'MA5', 'MA10', 'MA20', 'MA60',
   ];
@@ -709,13 +658,19 @@ function convertToCSV(data: MappedStock[]): string {
     s.price, s.changePercent,
     s.volume, s.turnover, s.turnoverRate,
     s.peRatio ?? '', s.pbRatio ?? '',
-    s.marketCap ?? '', s.circulatingMarketCap ?? '',
-    s.dividendYield ?? '', s.roe ?? '',
+    s.tradeDate ?? '', s.marketCap ?? '', s.reportDate,s.fundamentalEvidence?.disclosedOn,
+    s.fundamentalEvidence?.balanceDisclosedOn,s.fundamentalEvidence?.fetchedAt,s.fundamentalEvidence?.id,
+    ...fundamentalKeys.map(k=>s.fundamentalEvidence?.values[k]),
+    s.fundamentalEvidence ? Object.entries(s.fundamentalEvidence.missing).map(([k,v])=>k+' '+v).join('、') : '无同日证据',
     s.rsi ?? '', s.macdHistogram ?? '', s.kdjJ ?? '',
     s.ma5 ?? '', s.ma10 ?? '', s.ma20 ?? '', s.ma60 ?? '',
   ]);
 
-  return [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+  return [headers.join(','), ...rows.map(r=>r.map(value=>{
+    const str=String(value ?? '');
+    const safe=typeof value==='string' && /^[=+@-]/.test(str) ? "'"+str : str;
+    return /[",\r\n]/.test(safe) ? '"'+safe.replaceAll('"','""')+'"' : safe;
+  }).join(','))].join('\n');
 }
 
 // ==================== 路由 ====================
@@ -764,15 +719,14 @@ router.post('/screener/advanced-filter', validateBody(schemas.screenerFilter), a
     const safePageSize = format === 'csv' ? 10000 : Math.min(Math.max(pageSize, 1), 200);
     const safePage = Math.max(page, 1);
 
-    const cacheKey = `adv_screener:v2:${JSON.stringify({ groups, sortBy, sortOrder, secondarySort, page: safePage, pageSize: safePageSize })}`;
-
-    const result = await queryCache.query(
-      cacheKey,
-      async () => {
-        const schema = await getAdvancedSchema();
+    const result = await withSnapshot(db.connection, async (connection) => {
+        const original = await getAdvancedSchema();
         // 缺列诚实标注：必须在 applyGroups 之外按真实 schema 判定（applyCondition 的 1=0 只是执行层）
+        let query = buildAdvancedQuery(original,connection);
+        const {available:schema,coverage,empty}=await coverageFor(query,original,FIELD_MAP,groups.flatMap(g=>g.conditions));
         const honesty = decideAdvancedHonesty(groups, schema);
-        let query = buildAdvancedQuery(schema);
+        if (empty.length) honesty.unavailableReason=`当日无可核验值的条件为 ${empty.join('、')}。`+
+          (honesty.dataSource==='partial'?'结果仅反映可用条件。':'条件无法评估，空结果不代表无人命中。');
         query = applyGroups(query, groups, schema);
 
         // 获取总数
@@ -794,6 +748,7 @@ router.post('/screener/advanced-filter', validateBody(schemas.screenerFilter), a
           .offset(offset);
 
         return {
+          coverage,
           stocks: stocks.map(mapStockRow),
           pagination: {
             page: safePage,
@@ -806,15 +761,13 @@ router.post('/screener/advanced-filter', validateBody(schemas.screenerFilter), a
           sortConfig: { sortBy, sortOrder, secondarySort },
           filterSummary: {
             groupCount: groups.length,
-            totalConditions: groups.reduce((sum, g) => sum + (g.conditions?.length || 0), 0),
+            totalConditions: groups.reduce((sum, g) => sum + g.conditions.length, 0),
           },
           unsupportedFields: honesty.unsupportedFields,
           dataSource: honesty.dataSource,
           unavailableReason: honesty.unavailableReason,
         };
-      },
-      30000
-    );
+    });
 
     // CSV 导出
     if (format === 'csv') {
@@ -837,6 +790,7 @@ router.post('/screener/advanced-filter', validateBody(schemas.screenerFilter), a
       res,
       result.dataSource,
       {
+        coverage: result.coverage,
         stocks: result.stocks,
         pagination: result.pagination,
         sortConfig: result.sortConfig,
@@ -917,7 +871,9 @@ router.get('/screener/indicator-conditions', async (_req: Request, res: Response
  * 获取高级预设模板
  * GET /api/screener/advanced-presets
  */
-router.get('/screener/advanced-presets', async (req: Request, res: Response) => {
+router.get('/screener/advanced-presets', catalogAuth, async (req: Request, res: Response) => {
+  const customs = await customTemplates.list(req, res);
+  if (!customs) return;
   const category = req.query.category as string | undefined;
   let presets = ADVANCED_PRESETS;
 
@@ -929,7 +885,7 @@ router.get('/screener/advanced-presets', async (req: Request, res: Response) => 
     success: true,
     data: {
       presets,
-      customs: Array.from(customTemplates.values()),
+      customs,
       categories: ['technical', 'value', 'momentum', 'custom'],
     },
   });
@@ -939,7 +895,7 @@ router.get('/screener/advanced-presets', async (req: Request, res: Response) => 
  * 保存自定义高级模板
  * POST /api/screener/advanced-templates
  */
-router.post('/screener/advanced-templates', async (req: Request, res: Response) => {
+router.post('/screener/advanced-templates', authMiddleware, validateBody(schemas.advancedTemplateSave), async (req: Request, res: Response) => {
   try {
     const { name, description, groups, sortBy, sortOrder, secondarySort } = req.body;
 
@@ -975,7 +931,6 @@ router.post('/screener/advanced-templates', async (req: Request, res: Response) 
     }
 
     const template = {
-      id: `adv_custom_${Date.now()}`,
       name,
       description: description || '',
       icon: '🔧',
@@ -986,9 +941,7 @@ router.post('/screener/advanced-templates', async (req: Request, res: Response) 
       secondarySort,
     };
 
-    customTemplates.set(template.id, template);
-
-    res.status(201).json({ success: true, data: template });
+    await customTemplates.create(req, res, template);
   } catch (error) {
     console.error('保存高级模板失败:', error);
     res.status(500).json({ success: false, error: '保存失败' });
@@ -999,18 +952,6 @@ router.post('/screener/advanced-templates', async (req: Request, res: Response) 
  * 删除自定义高级模板
  * DELETE /api/screener/advanced-templates/:id
  */
-router.delete('/screener/advanced-templates/:id', async (req: Request, res: Response) => {
-  const { id } = req.params;
-
-  if (!customTemplates.has(id)) {
-    return res.status(404).json({
-      success: false,
-      error: '模板不存在或为系统预设模板',
-    });
-  }
-
-  customTemplates.delete(id);
-  res.json({ success: true, data: { deleted: true, id } });
-});
+router.delete('/screener/advanced-templates/:id', authMiddleware, customTemplates.remove);
 
 export default router;

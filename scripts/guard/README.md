@@ -170,17 +170,11 @@ node scripts/guard/redgreen.mjs \
 
 **实测（2026-11-04）**：上面命令输出 `poisoned=FAIL restored=PASS`，投毒跑 1.2s、还原跑 0.7s，工作树最终干净。
 
-## 8. 度量采集 `metrics.mjs`（S5，2026-11-04 新增）
+## 8. 本地行情日期
 
-```bash
-node scripts/guard/metrics.mjs --week 2026-W45          # 文本
-node scripts/guard/metrics.mjs --week 2026-W45 --json   # JSON
-```
+根目录运行 `npm run data:validate -- --json`。默认近 12 个应到交易日，容忍滞后 0 天。19 时前按前一交易日，时区为上海。窗口缺日或超限返回 1，连接、参数或空表错误返回 2，临时日历的 WARN 要人工复核。检查使用 PostgreSQL 只读会话，无写库、无补数、无自动发布。根命令启用 `--require-coverage`，按最近的成功收盘审计比对证券 ID 集合。缺回执或集合不符均返回 1。`missingTradingDays`、`coverageMismatch`、`unverifiedDays` 分别是缺日、集合不符和缺回执的日期。逐日覆盖无法保证字段完整或定价正确。参见[本机采集](../../README.md#本机行情采集)。
 
-- 输出设计稿 §5 的五个指标：一次通过率 / 缺陷回潮率 / 验收返工轮次 / 门禁拦截数 / 平均修复时长。
-- **缺数据显式 `n/a` + 原因，不用 0 顶替**。当前真实可算的只有「门禁拦截数」（`gh run list --workflow=CI` 按 ISO 周窗口统计 failure）；其余四项因台账只有当前状态、没有流转日志/历史快照，一律 `n/a`。
-- 台账表头缺 `编号`/`状态` 列时 `exit 2` 并打印缺失列名（防止「解析失败 = 0 条 = 零缺陷」的静默错误）。
-- 口径说明：门禁拦截数统计的是**整条 CI workflow 的失败 run 数**（含 unit/honesty/e2e 任一 job），比设计稿的「honesty-guard / unit-tests 失败次数」略宽；若需按 job 精确统计，后续改用 `gh run view --json jobs`。
+无真实数据库时，从 backend 执行 `node --test ../scripts/guard/data-freshness.test.mjs`。用固定时钟和模拟 psql 验证 CLI 的失败与通过路径。Worker 观测与本地库分开报告。
 
 ## 9. 证据门禁 `evidence-check.mjs`（E2，2026-11-04 新增）
 

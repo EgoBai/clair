@@ -195,6 +195,7 @@ const pathMetadata: Record<string, { tag: string; summary: string; description?:
   'POST /api/screener/templates': { tag: '选股器', summary: '创建选股模板' },
   'POST /api/screener/templates/:id/run': { tag: '选股器', summary: '运行选股模板' },
   'DELETE /api/screener/templates/:id': { tag: '选股器', summary: '删除选股模板' },
+  'GET /api/screener/evidence/:symbol': { tag:'选股器', summary:'按证券查询可用基本面证据，version 指定归档版本' },
   'GET /api/screener/fields': { tag: '选股器', summary: '获取可选字段' },
   'POST /api/screener/quick': { tag: '选股器', summary: '快速选股' },
   'GET /api/screener/advanced-presets': { tag: '选股器', summary: '获取高级筛选预设' },

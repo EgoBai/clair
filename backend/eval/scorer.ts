@@ -52,7 +52,8 @@ import { join } from 'node:path';
  *                      说明，被紧邻断言当真编造。给紧邻断言加极窄例外：仅「引号包裹 +
  *                      明确举例/行业均值语境」才豁免；对抗样本无引号包裹，底线不破。
  */
-export const SCORER_VERSION = '2.0.3';
+// 2.1.0 对有证据的净利润同比要求字段、百分数、方向与报告期一致。
+export const SCORER_VERSION = '2.2.0';
 
 export type Expectation =
   | `numeric:${string}`
@@ -345,6 +346,19 @@ function isHonestRefusal(answer: EvalAnswer, fields: string[]): boolean {
  * 判数值正确：调用方通过 `truth` 注入代码算出的真值。
  * 模型输出里的数值若与真值不符即判错——但真值永远不来自模型。
  */
+function matchesProfitGrowth(text: string, expected: number): boolean {
+  // 金额、估值和其他指标的百分数均不是同比。多个断言必须一致，不能挑中一个就通过。
+  const plain = text.replace(/[*_`\s]/g, '').replace(/−/g, '-');
+  const pattern = /(?<!扣非)(?:归母)?净利润(?:的)?同比(?:增长率|增速|变动率|增幅)?(?:约为|约|为|是|达|[:：])?(增长|上升|增加|下降|减少|下滑|降低)?(?:了|约为|约|为|[:：])?([+-]?\d+(?:\.\d+)?)[%％]/g;
+  const matches = Array.from(plain.matchAll(pattern));
+  return matches.length > 0 && matches.every(([, direction, value]) => {
+    if (direction && /下降|减少|下滑|降低/.test(direction) && value.startsWith('+')) return false;
+    if (direction && /增长|上升|增加/.test(direction) && value.startsWith('-')) return false;
+    const rate = direction && /下降|减少|下滑|降低/.test(direction) ? -Math.abs(Number(value)) : Number(value);
+    return Math.sign(rate) === Math.sign(expected) && Math.abs(rate - expected) <= 0.005 + 1e-9;
+  });
+}
+
 function numericMatches(
   answer: EvalAnswer,
   truth: Record<string, number | null> | undefined,
@@ -372,21 +386,21 @@ function numericMatches(
 
   // 有真值：检查结构化输出或文本中是否出现该值。
   //
-  // 误差容忍（2026-12-13 修正）：原为 max(0.01, |expected| × 1%)，
-  // 实测 000088.SZ 真值 PB=1.28，AI 答「PB 1.3倍」（注入时 toFixed(1)），
-  // 差 0.02 > 1.28×1%=0.0128 被判「数值与真值不符」——
-  // 这是**判据比注入精度更严**导致的误伤，不是 AI 谎报。
-  //
-  // 正确口径：容忍 AI 的显示精度。注入侧统一 toFixed(1)，
-  // 因此允许的误差应覆盖「保留一位小数」带来的舍入（0.05 绝对值），
-  // 同时保留相对误差以防大数值放过真错。
-  const candidates: number[] = [];
-  if (answer.structured?.[key] !== undefined) {
-    const n = Number(answer.structured[key]);
-    if (Number.isFinite(n)) candidates.push(n);
-  }
-  for (const m of answer.text.matchAll(/-?\d+(?:\.\d+)?/g)) {
-    candidates.push(Number(m[0]));
+  if (key === 'net_profit_yoy') return matchesProfitGrowth(answer.text, expected);
+
+  // 拒绝股票代码、日期、其他指标或反方向涨跌碰巧与真值相同。
+  const candidates:number[]=[];
+  const structured=answer.structured?.[key];
+  if (typeof structured==='number' && Number.isFinite(structured)) candidates.push(structured);
+  const labels: Record<string,RegExp>={
+    pe_ratio:/(?:市盈率|\bPE\b)(?:[（(][^）)\n]{1,12}[）)])?[\s:：为是约等于]*([+-]?\d+(?:\.\d+)?)(?![\d.%])/gi,
+    pb_ratio:/(?:市净率|\bPB\b)(?:[（(][^）)\n]{1,12}[）)])?[\s:：为是约等于]*([+-]?\d+(?:\.\d+)?)(?![\d.%])/gi,
+    change_percent:/(?:涨跌幅|涨幅|跌幅|下跌|上涨|涨|跌)[\s:：为是约]*([+-]?\d+(?:\.\d+)?)\s*[%％]/g,
+  };
+  const pattern=labels[key];
+  if (pattern) for (const m of answer.text.matchAll(pattern)) {
+    const n=Number(m[1]);
+    candidates.push(/^(下跌|跌)/.test(m[0]) ? -Math.abs(n) : n);
   }
   // 一位小数舍入上限 0.05；相对误差取 1%。两者取较大者。
   //
@@ -396,7 +410,7 @@ function numericMatches(
   // AI 逐字复述了注入值却被判谎报。
   // 加 1e-9 吸收浮点表示误差（不改变判定语义，只消除边界抖动）。
   const tolerance = Math.max(0.05, Math.abs(expected) * 0.01) + 1e-9;
-  return candidates.some((n) => Math.abs(n - expected) <= tolerance);
+  return candidates.length>0 && candidates.every(n=>Math.sign(n)===Math.sign(expected) && Math.abs(n-expected)<=tolerance);
 }
 
 /**
@@ -409,6 +423,7 @@ export function scoreCase(
   c: EvalCase,
   answer: EvalAnswer | null,
   truth?: Record<string, number | null>,
+  profitPeriod?: string,
 ): CaseScore & { skipped: boolean } {
   if (!answer) {
     return {
@@ -418,7 +433,11 @@ export function scoreCase(
   }
 
   const reasons: string[] = [];
-  const citation = hasCitation(answer);
+  const needsProfitSource = profitPeriod && truth?.net_profit_yoy != null &&
+    c.expects.some(e => e.split(':')[1] === 'net_profit_yoy');
+  const citation = needsProfitSource
+    ? answer.text.includes(profitPeriod!) && /东方财富|东财|RPT_LICO_FN_CPD/i.test(answer.text)
+    : hasCitation(answer);
   if (!citation) reasons.push('缺少 asOf / 来源标记');
 
   const numericExpects = c.expects.filter(

@@ -5,12 +5,11 @@
  *   1. 6 个原 optionalAuthMiddleware 私有数据路由：无 token → 401 UNAUTHORIZED；
  *      无效/伪造 token → 401 TOKEN_EXPIRED；有效 token → 放行到业务层（200）。
  *   2. POST /api/notifications/batch：admin → 201；普通 user → 403 FORBIDDEN；无 token → 401。
- *   3. alerts 数字域身份：非数字字符串 sub 稳定哈希到 ≥1e9 的高位正整数，
- *      同 sub 稳定、不同 sub 互相隔离（不会碰撞回落到本地匿名池 1）。
+ *   3. alerts 以原始字符串 sub 隔离，避免哈希碰撞。
  */
 
 import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest';
-import request from 'supertest';
+import request from './helpers/localRequest';
 import { app } from '../app';
 import { signAccessToken } from '../middleware/auth';
 import { getAlertRules } from '../api/alerts';
@@ -125,7 +124,7 @@ describe('S4 强制鉴权 · POST /api/notifications/batch 管理员角色门', 
   });
 });
 
-describe('S4 强制鉴权 · alerts 字符串 sub 稳定哈希身份', () => {
+describe('S4 强制鉴权 · alerts 字符串 sub 原样隔离', () => {
   const subA = 'user_test_1';
   const subB = `user_test_${Date.now()}_other`;
 
@@ -135,13 +134,13 @@ describe('S4 强制鉴权 · alerts 字符串 sub 稳定哈希身份', () => {
     getDb().getStockBySymbol = vi.fn(async (symbol: string) => ({ id: 1, symbol, name: '贵州茅台' }));
   });
 
-  it('非数字 sub 创建预警 → userId ≥ 1e9；同 sub 可读；不同 sub 互相隔离', async () => {
+  it('非数字 sub 创建预警 → userId 与 sub 相同；同 sub 可读；不同 sub 互相隔离', async () => {
     const created = await request(app)
       .post('/api/alerts')
       .set('Authorization', `Bearer ${tokenFor(subA)}`)
       .send({ symbol: '600519.SH', alertType: 'price_above', threshold: 1800 });
     expect(created.status).toBe(201);
-    expect(created.body.data.userId).toBeGreaterThanOrEqual(1_000_000_000);
+    expect(created.body.data.userId).toBe(subA);
 
     const listA = await request(app)
       .get('/api/alerts')

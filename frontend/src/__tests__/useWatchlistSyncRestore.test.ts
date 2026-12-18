@@ -8,7 +8,7 @@
  *      按 data.groups（sortIndex 升序）+ 行上的 groupId/sortIndex 重建**多分组**写入
  *      astock_watchlist_v2（组内按 sortIndex 排序并重编号；default 组带 isDefault:true）；
  *      行 groupId 不在 groups 里 → 追加虚拟组（不丢股票）；无 default 组 → 前面补空默认组；
- *   2. 本地非空 → 本地为真源，不 GET、不覆盖本地，只 POST /api/watchlist/sync
+ *   2. 本地非空 → 挂载不写入。用户比较版本且确认后向 /api/watchlist/sync
  *      上传完整快照（groups: [{id,name,isDefault,stocks:[{symbol,name,market,groupId,sortIndex}]}]）；
  *   3. GET 失败 / 服务端为空 → 不写本地、不抛错，不影响本地使用；
  *   4. 已同步/已恢复过（marker 置位）后本地被清空 → 不把服务端旧备份“复活”回本地；
@@ -19,12 +19,13 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 
-const STORAGE_KEY = 'astock_watchlist_v2';
-const MARKER_KEY = 'astock_watchlist_restore_marker_v1';
+const STORAGE_KEY = 'astock_watchlist_v2:user:u1';
+const MARKER_KEY = 'astock_watchlist_restore_marker_v1:user:u1';
 const TOKEN_KEY = 'clair_auth_token';
 
 function login() {
   localStorage.setItem(TOKEN_KEY, 'test-access-token');
+  localStorage.setItem('clair_auth_user', JSON.stringify({id:'u1'}));
 }
 
 async function loadHook() {
@@ -42,7 +43,7 @@ async function fireTimer() {
 /** 旧形态单组响应：行上没有 groupId/sortIndex，groups 只有默认组 */
 const SERVER_BODY = {
   success: true,
-  data: {
+  data: { ownerId:'u1',revision:'a'.repeat(64),
     watchlist: [
       { id: 1, symbol: '600519', name: '贵州茅台', market: 'SH', industry: '白酒', addedAt: '2026-12-01T00:00:00.000Z', notes: null },
       { id: 2, symbol: '000858', name: '五粮液', market: 'SZ', industry: '白酒', addedAt: '2026-12-02T00:00:00.000Z', notes: null },
@@ -56,7 +57,7 @@ const SERVER_BODY = {
 /** 完整版多分组响应：groups 故意乱序；g2 组内行也乱序；601318 归属一个 groups 里没有的组 */
 const MULTI_GROUP_BODY = {
   success: true,
-  data: {
+  data: { ownerId:'u1',revision:'a'.repeat(64),
     watchlist: [
       { id: 1, symbol: '600519', name: '贵州茅台', market: 'SH', groupId: 'g2', sortIndex: 1 },
       { id: 2, symbol: '000858', name: '五粮液', market: 'SZ', groupId: 'g2', sortIndex: 0 },
@@ -197,7 +198,7 @@ describe('useWatchlistSync —— 本地空时从云端读回自选（完整版�
   it('服务端只有自定义组（无 default）→ 前面补一个空的默认分组，保证 useWatchlistStore.add() 默认组可用', async () => {
     const body = {
       success: true,
-      data: {
+      data: { ownerId:'u1',revision:'a'.repeat(64),
         watchlist: [
           { id: 1, symbol: '600519', name: '贵州茅台', market: 'SH', groupId: 'g9', sortIndex: 0 },
         ],
@@ -220,7 +221,7 @@ describe('useWatchlistSync —— 本地空时从云端读回自选（完整版�
     expect(stored[1].stocks.map((s: any) => s.symbol)).toEqual(['600519']);
   });
 
-  it('本地非空 → 不 GET、不覆盖本地，POST /api/watchlist/sync 上传完整多分组快照', async () => {
+  it('本地非空 → 自动不写。主动比较并确认才按版本提交完整多分组快照', async () => {
     const localGroups = [
       {
         id: 'default',
@@ -242,6 +243,7 @@ describe('useWatchlistSync —— 本地空时从云端读回自选（完整版�
     const calls: Array<{ url: string; init?: RequestInit }> = [];
     const fetchMock = vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
       calls.push({ url, init });
+      if(!init?.method)return {ok:true,status:200,json:async()=>SERVER_BODY};
       return { ok: true, status: 200, json: async () => ({ success: true, synced: 3, failed: 0 }) };
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -251,9 +253,15 @@ describe('useWatchlistSync —— 本地空时从云端读回自选（完整版�
     await fireTimer();
     unmount();
 
-    expect(calls.map((c) => c.url)).toEqual(['/api/watchlist/sync']);
-    expect(calls[0].init?.method).toBe('POST');
-    const payload = JSON.parse(String(calls[0].init?.body));
+    expect(calls).toHaveLength(0);
+    const {previewWatchlist,confirmWatchlist}=await import('../hooks/useWatchlistSync');
+    const proposal=await previewWatchlist();
+    expect(calls.map(c=>c.url)).toEqual(['/api/watchlist']);
+    await confirmWatchlist(proposal);
+    expect(calls.map((c) => c.url)).toEqual(['/api/watchlist','/api/watchlist/sync']);
+    expect(calls[1].init?.method).toBe('POST');
+    expect(new Headers(calls[1].init?.headers).get('If-Match')).toBe('"'+SERVER_BODY.data.revision+'"');
+    const payload = JSON.parse(String(calls[1].init?.body));
     expect(payload).toEqual({
       groups: [
         {
@@ -286,7 +294,7 @@ describe('useWatchlistSync —— 本地空时从云端读回自选（完整版�
       status: 200,
       json: async () => ({
         success: true,
-        data: { watchlist: [], groups: [{ id: 'default', name: '默认分组', sortIndex: 0 }], groupsUnavailable: false, dataSource: 'real' },
+        data: { ownerId:'u1',revision:'a'.repeat(64), watchlist: [], groups: [{ id: 'default', name: '默认分组', sortIndex: 0 }], groupsUnavailable: false, dataSource: 'real' },
       }),
     });
     vi.stubGlobal('fetch', fetchMock);

@@ -18,7 +18,8 @@ import { ROUTE_PATHS } from '../routes/paths';
 
 const { Title, Text, Paragraph } = Typography;
 
-import { safeGetItem, safeSetItem } from '../utils/safeStorage';
+import { safeGetItem } from '../utils/safeStorage';
+import { saveGroups, watchlistKey } from '../hooks/useWatchlistGroups';
 // (演示数据生成器已移除：诚实数据红线 —— 无真实源时如实置空，绝不注入伪造数据)
 import {
   DataSourceBanner, DataSourceBadge, DimLoadingPlaceholder,
@@ -1816,7 +1817,7 @@ const DiscoverPage: React.FC = () => {
                       onClick={e => {
                         e.stopPropagation();
                         try {
-                          const KEY = 'astock_watchlist_v2';
+                          const KEY = watchlistKey();
                           const saved = safeGetItem(KEY);
                           const groups = saved ? JSON.parse(saved) : [{ id: 'default', name: '默认分组', stocks: [], isDefault: true }];
                           const def = groups.find((g: any) => g.id === 'default') || groups[0];
@@ -1825,7 +1826,7 @@ const DiscoverPage: React.FC = () => {
                             return;
                           }
                           def.stocks.push({ symbol: r.symbol, name: r.name, market: r.market || '', sortIndex: def.stocks.length, groupId: def.id });
-                          safeSetItem(KEY, JSON.stringify(groups));
+                          saveGroups(KEY, groups, saved);
                           message.success(`已将 ${r.name} 添加到自选股`);
                         } catch { message.error('添加失败'); }
                       }} />

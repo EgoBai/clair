@@ -3,6 +3,7 @@
  * 支持本地存储、自动去重、最大条目限制
  */
 
+import { accountStorageKey } from '../utils/authToken';
 import { useState, useCallback, useEffect } from 'react';
 
 interface UseSearchHistoryOptions {
@@ -12,12 +13,14 @@ interface UseSearchHistoryOptions {
 }
 
 export function useSearchHistory(options: UseSearchHistoryOptions = {}) {
-  const { key = 'search-history', maxItems = 20, onSearch } = options;
+  const { key: base = 'search-history', maxItems = 20, onSearch } = options;
+  const key = accountStorageKey(base);
   const [history, setHistory] = useState<string[]>([]);
 
   // 从 localStorage 加载
   useEffect(() => {
     try {
+      setHistory([]);
       const stored = localStorage.getItem(key);
       if (stored) {
         setHistory(JSON.parse(stored));
@@ -28,9 +31,10 @@ export function useSearchHistory(options: UseSearchHistoryOptions = {}) {
   // 保存到 localStorage
   const save = useCallback((items: string[]) => {
     try {
+      if (key !== accountStorageKey(base)) return;
       localStorage.setItem(key, JSON.stringify(items));
     } catch { /* ignore */ }
-  }, [key]);
+  }, [base, key]);
 
   // 添加搜索记录
   const add = useCallback((query: string) => {

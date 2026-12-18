@@ -1,3 +1,5 @@
+import { accountId } from '../../utils/authToken';
+import { withLocalWrite } from '../../utils/accountStore';
 /**
  * ChatPanel — AI对话界面组件（上下文感知版）
  * 
@@ -19,9 +21,9 @@
  */
 
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
-import { chatStream, type ChatMessage } from '../../services/aiClient';
+import { AiUnavailableError, chatStream, type ChatMessage } from '../../services/aiClient';
 import { buildDataAvailabilityClause } from '../../utils/aiDataAvailability';
-import { Tag } from 'antd';
+import { Tag, message as feedback } from 'antd';
 import { renderMarkdown } from '../../utils/markdown';
 import { saveEntry, CATEGORIES } from '../../utils/knowledgeStore';
 import { retrieveRelevantNotes, buildRagContext } from '../../utils/knowledgeRetrieval';
@@ -58,6 +60,8 @@ interface Message {
   content: string;
   timestamp: Date;
   isStreaming?: boolean;
+  snapshot?: string;
+  snapshotError?:boolean;
   isFallback?: boolean; // 降级·演示：chatStream 失败/超时后由本地兜底回复承接
   ragNoteCount?: number; // 本轮 AI 回复参考的投资笔记条数（RAG 一期）
   sources?: DataSourceRef[]; // 本轮回答实际引用的数据来源快照（C-02）
@@ -67,6 +71,7 @@ interface PageContext {
   page: string;
   pageName: string;
   symbol?: string;
+  evidenceId?: string;
   stockName?: string;
   systemHint: string;
   /** 本页接口自报的数据可用性（real/partial/unavailable/unknown），用于给 AI 划边界 */
@@ -188,6 +193,7 @@ function formatSourceLine(sources: DataSourceRef[]): string | null {
 }
 
 const ChatPanel: React.FC<ChatPanelProps> = ({ pageContext, suggestedQuestions = [], prefilledQuestion, contextSources = [] }) => {
+  const owner = accountId();
   const companion = useCompanion();
   const [messages, setMessages] = useState<Message[]>([]);
   const [inputValue, setInputValue] = useState('');
@@ -274,11 +280,12 @@ ${pageContext?.page === 'stock-detail' ? '- 🔍 深度诊断当前股票\n- �
     // 添加 AI 占位消息（流式）
     const aiMessageId = (Date.now() + 1).toString();
 
+    const pinned = pageContext?.evidenceId !== undefined;
     // RAG 一期：检索用户投资笔记，命中则注入为系统提示（静默容错）
     let ragContext = '';
     let ragNoteCount = 0;
     try {
-      const notes = retrieveRelevantNotes(
+      const notes = pinned ? [] : retrieveRelevantNotes(
         content,
         pageContext?.symbol ? { symbol: pageContext.symbol } : undefined,
       );
@@ -291,7 +298,7 @@ ${pageContext?.page === 'stock-detail' ? '- 🔍 深度诊断当前股票\n- �
     }
 
     // C-02：快照本轮实际可用的数据来源，避免后续刷新导致展示与回答不一致
-    const sourcesSnapshot = contextSources.length > 0 ? [...contextSources] : undefined;
+    const sourcesSnapshot = !pinned && contextSources.length > 0 ? [...contextSources] : undefined;
 
     const aiMessage: Message = {
       id: aiMessageId,
@@ -304,15 +311,14 @@ ${pageContext?.page === 'stock-detail' ? '- 🔍 深度诊断当前股票\n- �
     };
     setMessages(prev => [...prev, aiMessage]);
 
-    // 构建上下文：系统提示 + 最近5条消息；chatStream 不接收 symbol，
-    // 故把当前查看标的并入 system 上下文，保留个股页语义。
+    // 固定证据的追问只发送股票代码、快照 ID 和本页对话，由服务端核验，不附本地研究资料。
     const systemContent = pageContext?.symbol
       ? `${systemHint}\n\n[当前查看标的: ${pageContext.symbol}]`
       : systemHint;
     const context: ChatMessage[] = [
-      { role: 'system', content: systemContent },
+      ...(pinned ? [] : [{ role: 'system' as const, content: systemContent }]),
       ...(ragContext ? [{ role: 'system' as const, content: ragContext }] : []),
-      ...messages.slice(-5).map(m => ({ role: m.role, content: m.content })),
+      ...messages.filter(m=>m.id!=='welcome' && !m.isFallback).slice(-5).map(m => ({ role: m.role, content: m.content })),
     ];
 
     // F12/A-07：采集首字时延与完整响应时延（本地聚合，无第三方 SDK）
@@ -321,7 +327,8 @@ ${pageContext?.page === 'stock-detail' ? '- 🔍 深度诊断当前股票\n- �
     let acc = '';
     try {
       // 流式逐 chunk 追加；首包 15s 超时 -> streamWithTimeout 抛错进入降级
-      for await (const chunk of streamWithTimeout(chatStream(content, context), 15000)) {
+      for await (const chunk of streamWithTimeout(chatStream(content, context,
+        pageContext?.symbol ? {symbol:pageContext.symbol,evidenceId:pageContext.evidenceId} : undefined), 15000)) {
         timer.firstToken(); // 仅首次生效，记录首字时延
         acc += chunk.content;
         setMessages(prev =>
@@ -332,18 +339,20 @@ ${pageContext?.page === 'stock-detail' ? '- 🔍 深度诊断当前股票\n- �
       if (!acc.trim()) throw new Error('AI 返回内容为空');
       timer.end(true);
       setMessages(prev =>
-        prev.map(m => (m.id === aiMessageId ? { ...m, content: acc, isStreaming: false } : m)),
+        prev.map(m => (m.id === aiMessageId ? { ...m, content: acc, isStreaming: false, snapshot:pageContext?.evidenceId } : m)),
       );
     } catch (error) {
       timer.end(false);
       // 降级承接：流式失败/首包超时 -> 本地确定性演示回复
-      console.warn('[ChatPanel] 流式失败，降级到演示回复:', error);
-      const fallback = buildFallbackReply(content);
+      console.warn('[ChatPanel] 流式请求未完成', error);
+      const fallback = pinned
+        ? error instanceof AiUnavailableError ? error.message : '本次快照分析未完成，请稍后重试。'
+        : buildFallbackReply(content);
       // 降级回复由本地兜底生成，未使用远端数据，故清除来源标注避免误导
       setMessages(prev =>
         prev.map(m =>
           m.id === aiMessageId
-            ? { ...m, content: fallback, isStreaming: false, isFallback: true, sources: undefined }
+            ? { ...m, content: fallback, isStreaming: false, isFallback: true, snapshotError:pinned, sources: undefined }
             : m,
         ),
       );
@@ -351,7 +360,7 @@ ${pageContext?.page === 'stock-detail' ? '- 🔍 深度诊断当前股票\n- �
       setIsLoading(false);
       inputRef.current?.focus();
     }
-  }, [isLoading, messages, systemHint, pageContext?.symbol, contextSources]);
+  }, [isLoading, messages, systemHint, pageContext?.symbol, pageContext?.evidenceId, contextSources]);
 
   // 输入框发送
   const handleSend = useCallback(() => {
@@ -459,8 +468,9 @@ ${pageContext?.page === 'stock-detail' ? '- 🔍 深度诊断当前股票\n- �
               )}
               {/* 降级·演示 徽标（流式失败/超时后由本地兜底回复承接） */}
               {message.isFallback && (
-                <Tag color="gold" style={{ marginTop: 6 }}>降级·演示</Tag>
+                <Tag color="gold" style={{ marginTop: 6 }}>{message.snapshotError?'未完成核对':'降级·演示'}</Tag>
               )}
+              {message.snapshot && <div className="message-sources" title={message.snapshot}>核对快照 · {message.snapshot.slice(0,12)}</div>}
               {/* RAG 一期：已参考 N 条笔记 */}
               {message.ragNoteCount ? (
                 <Tag color="blue" style={{ marginTop: 6 }}>已参考 {message.ragNoteCount} 条笔记</Tag>
@@ -480,8 +490,10 @@ ${pageContext?.page === 'stock-detail' ? '- 🔍 深度诊断当前股票\n- �
                   {savingMsgId === message.id ? (
                     <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
                       {CATEGORIES.slice(0, 4).map(cat => (
-                        <span key={cat.key} onClick={() => {
-                          saveEntry({ question: messages.find(m => m.role === 'user' && messages.indexOf(m) < messages.indexOf(message))?.content || '', answer: message.content, category: cat.key, tags: [], page: pageContext?.page || '', symbol: pageContext?.symbol });
+                        <span key={cat.key} onClick={async () => {
+                          try {
+                            await withLocalWrite(owner, () => saveEntry({ question: messages.find(m => m.role === 'user' && messages.indexOf(m) < messages.indexOf(message))?.content || '', answer: message.content, category: cat.key, tags: [], page: pageContext?.page || '', symbol: pageContext?.symbol }, owner));
+                          } catch { feedback.warning('笔记未保存，请检查账号和本机存储'); return; }
                           setSavedMsgIds(prev => new Set(prev).add(message.id));
                           setSavingMsgId(null);
                         }} style={{ padding: '2px 8px', borderRadius: 4, cursor: 'pointer', background: '#334155', color: '#cbd5e1', fontSize: 11 }}>{cat.icon} {cat.label}</span>

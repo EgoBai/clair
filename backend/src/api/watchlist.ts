@@ -12,15 +12,15 @@
  *     绝不把「表不可用」伪装成「你只有一个默认分组」；
  *   - 写操作失败一律如实返回失败（不再出现「（本地缓存）」式的假成功）；
  *   - POST /watchlist/sync 是「完整快照替换」：请求里的 groups 即该用户在云端的全部自选。
- *     事务可用时原子替换（失败整体回滚）；不支持事务的环境走 diff 式写入（先写后删，
- *     不提前清空旧数据），中途失败如实报告「可能不完整」并给出已写入/失败计数。
+ *     整份写入必须带预览版本并支持事务，任一标的无法解析则不修改原快照。
  */
 
 import { Request, Response, Router } from 'express';
-import { randomBytes } from 'crypto';
+import { createHash, randomBytes } from 'crypto';
+import { symbolCandidates } from '../utils/symbolUtils';
 import { db } from '../db/dbFactory';
 import { validateQuery, validateBody, validateParams, schemas } from '../middleware/validation';
-import { queryCache } from '../utils/queryCache';
+import type { Knex } from 'knex';
 import { authMiddleware, AuthenticatedRequest } from '../middleware/auth';
 
 const router = Router();
@@ -69,19 +69,6 @@ function sendUnauthorized(res: Response): Response {
   });
 }
 
-/**
- * 写操作成功后清理该用户的自选股 GET 缓存（GET /watchlist 走 10s queryCache）。
- * 缓存清理失败不影响已落库数据（最迟 10 秒后 GET 也会读到新数据），仅告警。
- */
-function invalidateUserWatchlistCache(userId: string): void {
-  try {
-    const cache = queryCache as unknown as { invalidate?: (pattern?: string) => void };
-    cache.invalidate?.(`watchlist:${userId}:`);
-  } catch (e) {
-    console.warn('[Watchlist] 清理自选股查询缓存失败（不影响已落库数据，GET 最迟 10 秒后可见新数据）:', e);
-  }
-}
-
 /** DB 缺表/缺函数类错误（用于诚实标 unavailable / 503，而不是吞掉或伪造成功） */
 function isStorageUnavailableError(error: unknown): boolean {
   const msg = (error as Error)?.message || '';
@@ -93,9 +80,9 @@ function isStorageUnavailableError(error: unknown): boolean {
  * 其它分组必须真实存在且属于当前用户。
  * 注意：不 catch——数据库异常向上抛由调用方按 500/503 如实返回，绝不当作「分组不存在」。
  */
-async function groupExistsForUser(userId: string, groupId: string): Promise<boolean> {
+async function groupExistsForUser(trx: Knex.Transaction, userId: string, groupId: string): Promise<boolean> {
   if (groupId === 'default') return true;
-  const row = await db.connection('watchlist_groups')
+  const row = await trx('watchlist_groups')
     .where('user_id', userId)
     .where('id', groupId)
     .first();
@@ -109,6 +96,19 @@ function maxSortIndexOf(rows: unknown): number {
     const v = Number(r?.sort_index ?? r?.sortIndex);
     return Number.isFinite(v) && v > max ? v : max;
   }, -1);
+}
+
+// 只对用户可编辑的内容做版本比较，行情波动不导致自选冲突。
+// 分组查询返回空数组时 UI 的虚拟默认组不参与版本。
+function revisionOf(owner: string, rows: any[], groups: any[]): string {
+  const stocks = rows.map(r => [
+    Number(r.stock_id ?? r.id), r.group_id ?? r.groupId ?? null,
+    r.sort_index ?? r.sortIndex ?? null, r.notes ?? null, r.added_at ?? r.addedAt ?? null,
+  ]).sort((a,b) => Number(a[0]) - Number(b[0]));
+  const labels = groups.map(g => [
+    String(g.id), g.name, g.sort_index ?? g.sortIndex ?? null,
+  ]).sort((a,b) => String(a[0]).localeCompare(String(b[0])));
+  return createHash('sha256').update(JSON.stringify([owner, stocks, labels])).digest('hex');
 }
 
 /**
@@ -126,11 +126,11 @@ router.get('/watchlist', validateQuery(schemas.watchlistQuery), async (req: Requ
     if (userId === null) return sendUnauthorized(res);
     // groupId 为可选过滤：缺省/空串时返回该用户全部自选；传了则按 watchlist.group_id 精确过滤
     const groupId = typeof req.query.groupId === 'string' && req.query.groupId ? req.query.groupId : undefined;
-    const cacheKey = `watchlist:${userId}:${groupId || 'all'}`;
-
-    const result = await queryCache.query(cacheKey, async () => {
+    res.set('Cache-Control', 'private, no-store');
+    // 私有快照禁止复用缓存。数据库和浏览器在每次比较前都读当前记录。
+    const snapshot = async (read: Knex) => {
       // 先获取自选股列表（带分组与组内排序），再逐个获取最新行情
-      const watchlistQuery = db.connection('watchlist as w')
+      const watchlistQuery = read('watchlist as w')
         .join('stocks as s', 'w.stock_id', 's.id')
         .where('w.user_id', userId);
       if (groupId) {
@@ -152,28 +152,6 @@ router.get('/watchlist', validateQuery(schemas.watchlistQuery), async (req: Requ
         .orderBy('w.sort_index', 'asc')
         .orderBy('w.id', 'asc');
 
-      // 逐个获取最新行情（并在响应层归一化 groupId/sortIndex，兼容旧行/旧 mock）
-      const enriched = await Promise.all((watchlistRows || []).map(async (raw: any) => {
-        const row = {
-          ...raw,
-          groupId: typeof raw?.groupId === 'string' && raw.groupId ? raw.groupId : 'default',
-          sortIndex: Number.isFinite(Number(raw?.sortIndex)) ? Number(raw.sortIndex) : 0,
-        };
-        const quote = await db.connection('daily_quotes')
-          .where('stock_id', row.id)
-          .orderBy('trade_date', 'desc')
-          .first()
-          .catch(() => null);
-        return {
-          ...row,
-          closePrice: quote?.close_price,
-          changePercent: quote?.change_percent,
-          volume: quote?.volume,
-          turnover: quote?.turnover,
-          marketCap: quote?.market_cap,
-        };
-      }));
-
       // 获取分组信息
       //
       // 诚实红线（P0-HONESTY2）：旧实现 `.catch(() => [])` 把「分组查询失败」
@@ -184,7 +162,7 @@ router.get('/watchlist', validateQuery(schemas.watchlistQuery), async (req: Requ
       let groups: Array<{ id: string; name: string; sortIndex: number }> | null = null;
       let groupsUnavailable = false;
       try {
-        groups = await db.connection('watchlist_groups')
+        groups = await read('watchlist_groups')
           .where('user_id', userId)
           .select('id', 'name', 'sort_index as sortIndex')
           .orderBy('sort_index', 'asc');
@@ -194,19 +172,47 @@ router.get('/watchlist', validateQuery(schemas.watchlistQuery), async (req: Requ
       }
 
       return {
-        watchlist: enriched,
+        ownerId: userId,
+        revision: !groupId && groups ? revisionOf(userId, watchlistRows, groups) : null,
+        watchlist: watchlistRows,
         // 分组不可用时给 null（不是伪造的「默认分组」）；前端据此提示而非假装有分组
         groups: groupsUnavailable
           ? null
           : (groups && groups.length > 0 ? groups : [{ id: 'default', name: '默认分组', sortIndex: 0 }]),
         groupsUnavailable,
       };
-    }, 10000); // 10秒缓存
-
+    };
+    // 分组与持股必须来自同一个快照。报价单独查询，以免报价失败使事务回滚。
+    const conn = db.connection;
+    const result = typeof conn.transaction === 'function'
+      ? await conn.transaction(snapshot, { isolationLevel: 'repeatable read', readOnly: true })
+      : await snapshot(conn);
+    // 逐个获取最新行情（并在响应层归一化 groupId/sortIndex，兼容旧行/旧 mock）
+    const enriched = await Promise.all((result.watchlist || []).map(async (raw: any) => {
+      const row = {
+        ...raw,
+        groupId: typeof raw?.groupId === 'string' && raw.groupId ? raw.groupId : 'default',
+        sortIndex: Number.isFinite(Number(raw?.sortIndex)) ? Number(raw.sortIndex) : 0,
+      };
+      const quote = await db.connection('daily_quotes')
+        .where('stock_id', row.id)
+        .orderBy('trade_date', 'desc')
+        .first()
+        .catch(() => null);
+      return {
+        ...row,
+        closePrice: quote?.close_price,
+        changePercent: quote?.change_percent,
+        volume: quote?.volume,
+        turnover: quote?.turnover,
+        marketCap: quote?.market_cap,
+      };
+    }));
     res.json({
       success: true,
       data: {
         ...result,
+        watchlist: enriched,
         // 分组查询失败时整体标 unavailable（watchlist 行本身仍可用，故一并说明）
         ...(result.groupsUnavailable
           ? { dataSource: 'unavailable', message: '自选股分组查询失败，分组信息不可用' }
@@ -243,50 +249,91 @@ router.get('/watchlist', validateQuery(schemas.watchlistQuery), async (req: Requ
  * 行为：写 group_id 与 sort_index（该用户该组现有最大 sort_index + 1，空组从 0 起）；
  *      groupId 非 default 且该用户没有该分组 → 400（不静默落到 default）。
  */
-router.post('/watchlist', validateBody(schemas.watchlistAdd), async (req: Request, res: Response) => {
-  try {
+
+async function findStock(read: Knex, symbol: string) {
+  // 使用当前事务的连接，避免持有写锁期间等待连接池。优先匹配规范代码。
+  for (const candidate of symbolCandidates(symbol)) {
+    const row = await read('stocks').where('symbol', candidate).first();
+    if (row) return row;
+  }
+  return null;
+}
+
+const result = (status: number, data: Record<string, unknown>) => ({ status, data });
+
+// 独立编辑和整份同步使用相同的互斥边界。追加会在锁内重新验证重名与归属。
+// 修改、删除及重排必须基于最近读到的完整快照。事务提交后才能向客户端报告成功。
+function mutateWatchlist(run: (req: Request, userId: string, trx: Knex.Transaction) =>
+  Promise<ReturnType<typeof result>>) {
+  return async (req: Request, res: Response) => {
+    const owner = getAuthUserId(req);
+    if (owner === null) return sendUnauthorized(res);
+    try {
+      const change = await db.connection.transaction(async (trx: Knex.Transaction) => {
+        await trx.raw("SET LOCAL lock_timeout='3s'");
+        await trx.raw('LOCK TABLE watchlist, watchlist_groups IN SHARE ROW EXCLUSIVE MODE');
+        if (req.method !== 'POST' || req.get('If-Match')) {
+          const expected = req.get('If-Match');
+          if (!expected) return result(428, { success:false, code:'REVISION_REQUIRED' });
+          const rows = await trx('watchlist').where('user_id', owner)
+            .select('stock_id', 'notes', 'added_at', 'group_id', 'sort_index');
+          const groups = await trx('watchlist_groups').where('user_id', owner)
+            .select('id', 'name', 'sort_index');
+          if (expected !== '"' + revisionOf(owner, rows, groups) + '"') {
+            return result(412, { success:false, code:'REVISION_CONFLICT', message:'自选已变化，请重新比较' });
+          }
+        }
+        return run(req, owner, trx);
+      });
+      return res.status(change.status).json(change.data);
+    } catch {
+      return res.status(503).json({ success: false, code: 'WATCHLIST_UNAVAILABLE', error: '自选未保存，请重新核对' });
+    }
+  };
+}
+
+router.post('/watchlist', validateBody(schemas.watchlistAdd), mutateWatchlist(async (req, userId, trx) => {
     const { symbol, notes } = req.body;
     const groupId = typeof req.body.groupId === 'string' && req.body.groupId.trim()
       ? req.body.groupId.trim()
       : 'default';
-    const userId = getAuthUserId(req);
-    if (userId === null) return sendUnauthorized(res);
+
 
     if (!symbol) {
-      return res.status(400).json({ success: false, error: '需要提供股票代码' });
+      return result(400, { success: false, error: '需要提供股票代码' });
     }
 
     // 分组归属校验：非 default 分组必须真实属于当前用户
     if (!GROUP_ID_PATTERN.test(groupId)) {
-      return res.status(400).json({ success: false, error: '分组 ID 非法', code: 'INVALID_GROUP_ID' });
+      return result(400, { success: false, error: '分组 ID 非法', code: 'INVALID_GROUP_ID' });
     }
-    if (!(await groupExistsForUser(userId, groupId))) {
-      return res.status(400).json({ success: false, error: '分组不存在', code: 'GROUP_NOT_FOUND' });
+    if (!(await groupExistsForUser(trx, userId, groupId))) {
+      return result(400, { success: false, error: '分组不存在', code: 'GROUP_NOT_FOUND' });
     }
 
-    const stock = await db.getStockBySymbol(symbol);
+    const stock = await findStock(trx, symbol);
     if (!stock) {
-      return res.status(404).json({ success: false, error: '股票不存在' });
+      return result(404, { success: false, error: '股票不存在' });
     }
 
     // 检查是否已添加
-    const existing = await db.connection('watchlist')
+    const existing = await trx('watchlist')
       .where('user_id', userId)
       .where('stock_id', stock.id)
       .first();
 
     if (existing) {
-      return res.status(409).json({ success: false, error: '该股票已在自选列表中' });
+      return result(409, { success: false, error: '该股票已在自选列表中' });
     }
 
     // 该用户该分组现有最大 sort_index + 1（空组从 0 起）
-    const siblings = await db.connection('watchlist')
+    const siblings = await trx('watchlist')
       .where('user_id', userId)
       .where('group_id', groupId)
       .select('sort_index');
     const sortIndex = maxSortIndexOf(siblings) + 1;
 
-    await db.connection('watchlist').insert({
+    await trx('watchlist').insert({
       user_id: userId,
       stock_id: stock.id,
       notes: notes || null,
@@ -295,108 +342,83 @@ router.post('/watchlist', validateBody(schemas.watchlistAdd), async (req: Reques
       sort_index: sortIndex,
     });
 
-    invalidateUserWatchlistCache(userId);
 
-    res.status(201).json({
+    return result(201, {
       success: true,
       data: { stockId: stock.id, symbol: stock.symbol, name: stock.name, groupId, sortIndex },
       message: '已添加到自选股',
     });
-  } catch (error) {
-    console.error('添加自选股失败:', error);
-    if (isStorageUnavailableError(error)) {
-      return res.status(503).json({ success: false, error: '自选股存储不可用，未添加', code: 'WATCHLIST_UNAVAILABLE' });
-    }
-    res.status(500).json({ success: false, error: '添加自选股失败' });
-  }
-});
+}));
 
 /**
  * 删除自选股
  * DELETE /api/watchlist/:symbol
  */
-router.delete('/watchlist/:symbol', validateParams(schemas.stockSymbol), async (req: Request, res: Response) => {
-  try {
+router.delete('/watchlist/:symbol', validateParams(schemas.stockSymbol), mutateWatchlist(async (req, userId, trx) => {
     const { symbol } = req.params;
-    const userId = getAuthUserId(req);
-    if (userId === null) return sendUnauthorized(res);
 
-    const stock = await db.getStockBySymbol(symbol);
+
+    const stock = await findStock(trx, symbol);
     if (!stock) {
-      return res.status(404).json({ success: false, error: '股票不存在' });
+      return result(404, { success: false, error: '股票不存在' });
     }
 
-    const deleted = await db.connection('watchlist')
+    const deleted = await trx('watchlist')
       .where('user_id', userId)
       .where('stock_id', stock.id)
       .delete();
 
     if (deleted === 0) {
-      return res.status(404).json({ success: false, error: '该股票不在自选列表中' });
+      return result(404, { success: false, error: '该股票不在自选列表中' });
     }
 
-    invalidateUserWatchlistCache(userId);
-    res.json({ success: true, message: '已从自选股移除' });
-  } catch (error) {
-    console.error('删除自选股失败:', error);
-    if (isStorageUnavailableError(error)) {
-      return res.status(503).json({ success: false, error: '自选股存储不可用，未删除', code: 'WATCHLIST_UNAVAILABLE' });
-    }
-    res.status(500).json({ success: false, error: '删除自选股失败' });
-  }
-});
+    return result(200, { success: true, message: '已从自选股移除' });
+}));
 
 /**
  * 更新自选股（分组/排序/备注）
  * PATCH /api/watchlist/:symbol
  * body: { notes?, groupId?, sortIndex? }
  */
-router.patch('/watchlist/:symbol', validateParams(schemas.stockSymbol), validateBody(schemas.watchlistUpdate), async (req: Request, res: Response) => {
-  try {
+router.patch('/watchlist/:symbol', validateParams(schemas.stockSymbol), validateBody(schemas.watchlistUpdate), mutateWatchlist(async (req, userId, trx) => {
     const { symbol } = req.params;
     const { notes, groupId, sortIndex } = req.body;
-    const userId = getAuthUserId(req);
-    if (userId === null) return sendUnauthorized(res);
+
 
     const updateData: Record<string, string | number | null> = {};
     if (notes !== undefined) updateData.notes = notes;
     if (groupId !== undefined) {
       const gid = typeof groupId === 'string' ? groupId.trim() : '';
       if (!gid || !GROUP_ID_PATTERN.test(gid)) {
-        return res.status(400).json({ success: false, error: '分组 ID 非法', code: 'INVALID_GROUP_ID' });
+        return result(400, { success: false, error: '分组 ID 非法', code: 'INVALID_GROUP_ID' });
       }
-      if (!(await groupExistsForUser(userId, gid))) {
-        return res.status(400).json({ success: false, error: '分组不存在', code: 'GROUP_NOT_FOUND' });
+      if (!(await groupExistsForUser(trx, userId, gid))) {
+        return result(400, { success: false, error: '分组不存在', code: 'GROUP_NOT_FOUND' });
       }
       updateData.group_id = gid;
     }
     if (sortIndex !== undefined) updateData.sort_index = sortIndex;
 
     if (Object.keys(updateData).length === 0) {
-      return res.status(400).json({ success: false, error: '没有需要更新的字段' });
+      return result(400, { success: false, error: '没有需要更新的字段' });
     }
 
-    const stock = await db.getStockBySymbol(symbol);
+    const stock = await findStock(trx, symbol);
     if (!stock) {
-      return res.status(404).json({ success: false, error: '股票不存在' });
+      return result(404, { success: false, error: '股票不存在' });
     }
 
-    const updated = await db.connection('watchlist')
+    const updated = await trx('watchlist')
       .where('user_id', userId)
       .where('stock_id', stock.id)
       .update(updateData);
 
     if (updated === 0) {
-      return res.status(404).json({ success: false, error: '该股票不在自选列表中' });
+      return result(404, { success: false, error: '该股票不在自选列表中' });
     }
 
-    invalidateUserWatchlistCache(userId);
-    res.json({ success: true, message: '已更新' });
-  } catch (error) {
-    console.error('更新自选股失败:', error);
-    res.status(500).json({ success: false, error: '更新自选股失败' });
-  }
-});
+    return result(200, { success: true, message: '已更新' });
+}));
 
 /**
  * 批量排序 / 移动分组
@@ -406,14 +428,12 @@ router.patch('/watchlist/:symbol', validateParams(schemas.stockSymbol), validate
  * 行为：真正写 sort_index；给了 groupId 则同时写 group_id（非 default 必须属于当前用户）；
  *      不再覆盖 notes（旧实现把 notes 写成 item.notes||null，拖拽一次就把备注清空）。
  */
-router.put('/watchlist/reorder', validateBody(schemas.watchlistReorder), async (req: Request, res: Response) => {
-  try {
+router.put('/watchlist/reorder', validateBody(schemas.watchlistReorder), mutateWatchlist(async (req, userId, trx) => {
     const { items } = req.body; // [{ symbol, sortIndex, groupId }]
-    const userId = getAuthUserId(req);
-    if (userId === null) return sendUnauthorized(res);
+
 
     if (!Array.isArray(items) || items.length === 0) {
-      return res.status(400).json({ success: false, error: '需要提供排序数据' });
+      return result(400, { success: false, error: '需要提供排序数据' });
     }
 
     // 先校验涉及的非默认分组均存在（避免部分更新后才发现分组非法）
@@ -422,53 +442,35 @@ router.put('/watchlist/reorder', validateBody(schemas.watchlistReorder), async (
       const gid = item.groupId;
       if (!gid || gid === 'default') continue;
       if (!GROUP_ID_PATTERN.test(gid)) {
-        return res.status(400).json({ success: false, error: '分组 ID 非法', code: 'INVALID_GROUP_ID' });
+        return result(400, { success: false, error: '分组 ID 非法', code: 'INVALID_GROUP_ID' });
       }
       if (!groupChecked.has(gid)) {
-        groupChecked.set(gid, await groupExistsForUser(userId, gid));
+        groupChecked.set(gid, await groupExistsForUser(trx, userId, gid));
       }
       if (!groupChecked.get(gid)) {
-        return res.status(400).json({ success: false, error: `分组不存在: ${gid}`, code: 'GROUP_NOT_FOUND' });
+        return result(400, { success: false, error: `分组不存在: ${gid}`, code: 'GROUP_NOT_FOUND' });
       }
     }
 
-    let updated = 0;
-    let skipped = 0;
+    const patches = new Map<number, Record<string, number | string>>();
     for (const item of items) {
-      const stock = await db.getStockBySymbol(item.symbol);
-      if (!stock) {
-        skipped++;
-        continue;
+      const stock = await findStock(trx, item.symbol);
+      if (!stock || patches.has(stock.id) || !(await trx('watchlist')
+        .where('user_id', userId).where('stock_id', stock.id).first())) {
+        return result(422, { success: false, code: 'INVALID_STOCKS', updated: 0,
+          message: '存在重复或不属于当前清单的股票，整批未修改' });
       }
       const patch: Record<string, number | string> = { sort_index: item.sortIndex };
       if (item.groupId) patch.group_id = item.groupId;
-      const n = await db.connection('watchlist')
-        .where('user_id', userId)
-        .where('stock_id', stock.id)
-        .update(patch);
-      if (typeof n === 'number' && n > 0) updated++;
-      else skipped++;
+      patches.set(stock.id, patch);
     }
-
-    if (updated > 0) invalidateUserWatchlistCache(userId);
-
-    if (updated === 0 && skipped > 0) {
-      return res.json({
-        success: false,
-        updated,
-        skipped,
-        message: `未更新任何自选股：${skipped} 只未找到或不在自选列表中`,
-      });
+    for (const [stockId, patch] of patches) {
+      const changed = await trx('watchlist')
+        .where('user_id', userId).where('stock_id', stockId).update(patch);
+      if (changed !== 1) throw Error('排序数量不匹配');
     }
-    const message = skipped > 0
-      ? `排序已更新 ${updated} 只，另有 ${skipped} 只未找到或不在自选列表中已跳过`
-      : '排序已更新';
-    res.json({ success: true, updated, skipped, message });
-  } catch (error) {
-    console.error('批量排序失败:', error);
-    res.status(500).json({ success: false, error: '批量排序失败' });
-  }
-});
+    return result(200, { success: true, updated: patches.size, skipped: 0, message: '排序已更新' });
+}));
 
 /**
  * 创建分组
@@ -478,30 +480,28 @@ router.put('/watchlist/reorder', validateBody(schemas.watchlistReorder), async (
  * 行为：同用户重名 → 409；sort_index = 该用户现有分组的 max+1
  *      （尚无任何分组行时为 1——0 让给排序最前的虚拟默认分组；不是旧实现的固定 999）。
  */
-router.post('/watchlist/groups', validateBody(schemas.watchlistGroupCreate), async (req: Request, res: Response) => {
-  try {
+router.post('/watchlist/groups', validateBody(schemas.watchlistGroupCreate), mutateWatchlist(async (req, userId, trx) => {
     const { name } = req.body;
-    const userId = getAuthUserId(req);
-    if (userId === null) return sendUnauthorized(res);
+
 
     const trimmed = typeof name === 'string' ? name.trim() : '';
     if (!trimmed) {
-      return res.status(400).json({ success: false, error: '分组名称不能为空' });
+      return result(400, { success: false, error: '分组名称不能为空' });
     }
     if (trimmed.length > GROUP_NAME_MAX) {
-      return res.status(400).json({ success: false, error: `分组名称不能超过 ${GROUP_NAME_MAX} 个字符` });
+      return result(400, { success: false, error: `分组名称不能超过 ${GROUP_NAME_MAX} 个字符` });
     }
 
     // 同用户重名校验（分组名是展示用，不跨用户冲突）
-    const dup = await db.connection('watchlist_groups')
+    const dup = await trx('watchlist_groups')
       .where('user_id', userId)
       .where('name', trimmed)
       .first();
     if (dup) {
-      return res.status(409).json({ success: false, error: '同名分组已存在', code: 'GROUP_NAME_DUPLICATE' });
+      return result(409, { success: false, error: '同名分组已存在', code: 'GROUP_NAME_DUPLICATE' });
     }
 
-    const existing = await db.connection('watchlist_groups')
+    const existing = await trx('watchlist_groups')
       .where('user_id', userId)
       .select('sort_index');
     const maxSort = maxSortIndexOf(existing);
@@ -510,7 +510,7 @@ router.post('/watchlist/groups', validateBody(schemas.watchlistGroupCreate), asy
     // 随机后缀用 crypto（不用 Math.random：供数路径禁 Math.random，见 honesty-scan 规则 A），避免同毫秒创建撞主键
     const id = `group_${Date.now()}_${randomBytes(3).toString('hex')}`;
 
-    await db.connection('watchlist_groups').insert({
+    await trx('watchlist_groups').insert({
       id,
       user_id: userId,
       name: trimmed,
@@ -518,25 +518,13 @@ router.post('/watchlist/groups', validateBody(schemas.watchlistGroupCreate), asy
       created_at: new Date(),
     });
 
-    invalidateUserWatchlistCache(userId);
 
-    res.status(201).json({
+    return result(201, {
       success: true,
       data: { id, name: trimmed, sortIndex },
       message: '分组已创建',
     });
-  } catch (error) {
-    console.error('创建分组失败:', error);
-    if (isStorageUnavailableError(error)) {
-      return res.status(503).json({
-        success: false,
-        error: '分组存储不可用（watchlist_groups 表不存在或未迁移），未创建分组',
-        code: 'GROUPS_UNAVAILABLE',
-      });
-    }
-    res.status(500).json({ success: false, error: '创建分组失败' });
-  }
-});
+}));
 
 /**
  * 删除分组
@@ -546,29 +534,27 @@ router.post('/watchlist/groups', validateBody(schemas.watchlistGroupCreate), asy
  *      default 不可删（400）；组内股票按原 sort_index 顺序追加到 default 分组末尾；
  *      修掉旧代码把表名误写成 user_watchlist（该表不存在，移动从未发生）的问题。
  */
-router.delete('/watchlist/groups/:id', validateParams(schemas.watchlistGroupDelete), async (req: Request, res: Response) => {
-  try {
+router.delete('/watchlist/groups/:id', validateParams(schemas.watchlistGroupDelete), mutateWatchlist(async (req, userId, trx) => {
     const { id } = req.params;
     if (id === 'default') {
-      return res.status(400).json({ success: false, error: '默认分组不能删除' });
+      return result(400, { success: false, error: '默认分组不能删除' });
     }
 
-    const userId = getAuthUserId(req);
-    if (userId === null) return sendUnauthorized(res);
+
 
     // F05: 归属校验 — 分组不存在或不属于当前用户，统一返回 404（不泄露资源是否存在）
     // 注意：不 catch 成 null——数据库异常如实走 500，不能伪装成「分组不存在」
-    const owned = await db.connection('watchlist_groups')
+    const owned = await trx('watchlist_groups')
       .where('id', id)
       .where('user_id', userId)
       .first();
 
     if (!owned) {
-      return res.status(404).json({ success: false, error: '分组不存在' });
+      return result(404, { success: false, error: '分组不存在' });
     }
 
     // 将该分组的股票移到默认分组（表是 watchlist，不是 user_watchlist）
-    const movingRaw = await db.connection('watchlist')
+    const movingRaw = await trx('watchlist')
       .where('user_id', userId)
       .where('group_id', id)
       .select('id', 'sort_index');
@@ -581,37 +567,32 @@ router.delete('/watchlist/groups/:id', validateParams(schemas.watchlistGroupDele
       return Number.isFinite(ia) && Number.isFinite(ib) ? ia - ib : 0;
     });
 
-    const defaultRows = await db.connection('watchlist')
+    const defaultRows = await trx('watchlist')
       .where('user_id', userId)
       .where('group_id', 'default')
       .select('sort_index');
     let nextSort = maxSortIndexOf(defaultRows) + 1;
 
     for (const row of moving) {
-      await db.connection('watchlist')
+      await trx('watchlist')
         .where('user_id', userId)
         .where('id', row.id)
         .update({ group_id: 'default', sort_index: nextSort++ });
     }
 
-    await db.connection('watchlist_groups')
+    await trx('watchlist_groups')
       .where('id', id)
       .where('user_id', userId)
       .delete();
 
-    invalidateUserWatchlistCache(userId);
 
     const moved = moving.length;
-    res.json({
+    return result(200, {
       success: true,
       moved,
       message: moved > 0 ? `分组已删除，${moved} 只股票已移至默认分组` : '分组已删除',
     });
-  } catch (error) {
-    console.error('删除分组失败:', error);
-    res.status(500).json({ success: false, error: '删除分组失败' });
-  }
-});
+}));
 
 /* ============================================================================
  * 完整快照同步（POST /api/watchlist/sync）
@@ -677,7 +658,7 @@ function normalizeSyncGroups(rawGroups: unknown[]): { groups: SyncGroup[]; inval
 }
 
 /**
- * 把完整快照应用到 DB（runner 可为 knex 事务 trx，也可为普通连接）。
+ * 把完整快照应用到 DB（runner 为当前事务）。
  *
  * 采用「diff 式写入」而非「先清空再插入」：
  *   1) 分组：已存在同 id 的更新 name/sort_index；新增的 insert（先不删旧组）
@@ -685,8 +666,6 @@ function normalizeSyncGroups(rawGroups: unknown[]): { groups: SyncGroup[]; inval
  *              新增的 insert（带 group_id/sort_index）
  *   3) 删除快照里已不存在的旧自选行
  *   4) 删除快照里已不存在的旧分组行
- * 这样即使在无事务环境（InMemory / 测试桩）中途失败，也不会在写入前先把用户旧数据清空；
- * progress.stocksWritten 记录已成功写入的自选股数，供失败时如实报告。
  */
 async function applySnapshot(
   runner: any,
@@ -695,7 +674,6 @@ async function applySnapshot(
   desiredRows: SnapshotRow[],
   existingRows: any[],
   existingGroups: any[],
-  progress: { stocksWritten: number },
 ): Promise<void> {
   const existingGroupIds = new Set(existingGroups.map((g) => String(g.id)));
   const existingByStock = new Map<number, any>();
@@ -734,7 +712,6 @@ async function applySnapshot(
         sort_index: r.sortIndex,
       });
     }
-    progress.stocksWritten++;
   }
 
   const desiredStockIds = new Set(desiredRows.map((r) => r.stockId));
@@ -763,18 +740,9 @@ async function applySnapshot(
  * 批量同步自选股（前端 localStorage → 后端 DB）—— 完整快照替换
  * POST /api/watchlist/sync
  *
- * 语义（2026-12-16 完整版升级，替换此前「只增不删的幂等 upsert」）：
- *   - 请求里的 groups 是**该用户在云端的全部自选**（本地为真源）：
- *     groups 的先后顺序 = 分组 sort_index；组内 stocks 顺序 = sort_index（0 起）；
- *     快照里没有的旧自选/旧分组会被删除；
- *   - 空数组 groups:[] 是合法快照 = 清空该用户全部自选与分组（返回 success:true, synced:0）；
- *   - 缺少/非数组 groups → 400（绝不当作「无需同步」，更不会清空云端数据）；
- *   - 未知/非法/重复 symbol 计入 failed 并跳过，其余仍落库（success = failed===0）；
- *   - 事务可用时（PG knex.transaction）原子执行，写入失败整体回滚并如实
- *     返回 success:false / synced:0 / failed:N，message 标「已回滚（云端自选未改动）」；
- *   - 事务不可用的环境（内存库/测试桩）退化为顺序 diff 写入，中途失败按实际写入数
- *     返回 synced/failed，message 明示「当前环境不支持事务，云端快照可能不完整」。
- *   - 旧行同 stock 的 notes/added_at 在同步中保留（按 stock_id 继承）。
+ * 只允许替换 GET 所见过的本人完整版本，缺少 If-Match 返回 428，过期返回 412。
+ * 事务内加锁后重新读取并校验。任何一只无法解析，整个请求拒绝。
+ * 保留同一股票原有 notes 与 added_at。空数组仍是显式清空自选。
  */
 router.post('/watchlist/sync', async (req: Request, res: Response) => {
   try {
@@ -808,49 +776,39 @@ router.post('/watchlist/sync', async (req: Request, res: Response) => {
       });
     }
 
+    if (rawGroups.some(g => !Array.isArray(g?.stocks))) {
+      return res.status(400).json({ success: false, error: '分组缺少股票列表', code: 'INVALID_SNAPSHOT' });
+    }
+    const match = /^"([0-9a-f]{64})"$/.exec(req.get('If-Match') ?? '');
+    if (!match) {
+      return res.status(428).json({ success: false, code: 'PREVIEW_REQUIRED', message: '请先读取账号自选版本' });
+    }
+    const conn = db.connection;
+    if (typeof conn?.transaction !== 'function') {
+      return res.status(503).json({ success: false, synced: 0, code: 'TRANSACTION_REQUIRED', message: '当前环境不支持事务，自选未改动' });
+    }
     const { groups: desiredGroups, invalidStocks } = normalizeSyncGroups(rawGroups);
     let failed = invalidStocks;
-
-    // 读取旧状态（在写入前读：用于保留 notes/added_at 以及 diff 删除旧行/旧组）
-    const existingRowsRaw = await db.connection('watchlist')
-      .where('user_id', userId)
-      .select('stock_id', 'notes', 'added_at', 'group_id', 'sort_index');
-    const existingRows: any[] = Array.isArray(existingRowsRaw) ? existingRowsRaw : [];
-    const existingGroupsRaw = await db.connection('watchlist_groups')
-      .where('user_id', userId)
-      .select('id', 'name', 'sort_index');
-    const existingGroups: any[] = Array.isArray(existingGroupsRaw) ? existingGroupsRaw : [];
-
-    const existingByStock = new Map<number, any>();
-    for (const r of existingRows) existingByStock.set(Number(r.stock_id), r);
-
-    // 解析所有 symbol → stocks.id（未知 symbol 计入 failed 并跳过，不中断其它股票）
-    const seenSymbols = new Set<string>();
+    // 在锁外先解析证券，任一项不存在、格式不合或查询失败，均不得触发差量删除。
+    const seenIds = new Set<number>();
     const desiredRows: SnapshotRow[] = [];
     const now = new Date();
     for (const g of desiredGroups) {
       let idx = 0;
       for (const symbol of g.symbols) {
-        if (seenSymbols.has(symbol)) {
-          failed++;
-          console.warn('[Watchlist] 同步跳过快照内重复股票代码:', symbol);
-          continue;
-        }
-        seenSymbols.add(symbol);
         try {
-          const row = await db.connection('stocks').where('symbol', symbol).first();
-          if (!row || typeof row.id !== 'number') {
+          const row = await findStock(conn, symbol);
+          if (!row || typeof row.id !== 'number' || seenIds.has(row.id)) {
             failed++;
-            console.warn('[Watchlist] 同步跳过：股票代码在库中不存在:', symbol);
             continue;
           }
-          const prev = existingByStock.get(row.id);
+          seenIds.add(row.id);
           desiredRows.push({
             stockId: row.id,
             groupId: g.id,
             sortIndex: idx++,
-            notes: prev?.notes ?? null,
-            addedAt: prev?.added_at ?? now,
+            notes: null,
+            addedAt: now,
           });
         } catch (e) {
           failed++;
@@ -859,55 +817,42 @@ router.post('/watchlist/sync', async (req: Request, res: Response) => {
       }
     }
 
-    const conn = db.connection as any;
-    const useTransaction = typeof conn?.transaction === 'function';
-    const baseFailed = failed;
-    const progress = { stocksWritten: 0 };
-    let synced = 0;
-    let writeError: unknown = null;
-
-    if (useTransaction) {
-      try {
-        await conn.transaction(async (trx: any) => {
-          await applySnapshot(trx, userId, desiredGroups, desiredRows, existingRows, existingGroups, progress);
-        });
-        synced = desiredRows.length;
-      } catch (e) {
-        // 事务回滚：云端旧数据保持原样，一条都没落库；如实报全部未同步
-        writeError = e;
-        synced = 0;
-        failed = baseFailed + desiredRows.length;
-      }
-    } else {
-      try {
-        await applySnapshot(conn, userId, desiredGroups, desiredRows, existingRows, existingGroups, progress);
-        synced = desiredRows.length;
-      } catch (e) {
-        // 无事务：diff 写入已写部分保留，未写部分如实计失败
-        writeError = e;
-        synced = progress.stocksWritten;
-        failed = baseFailed + (desiredRows.length - progress.stocksWritten);
-      }
+    if (failed > 0) {
+      return res.status(422).json({
+        success: false, synced: 0, failed, code: 'INVALID_STOCKS',
+        message: `有 ${failed} 条证券未通过核对，整份自选未改动`,
+      });
     }
-
-    if (writeError) {
-      console.error('[Watchlist] 同步写入失败:', writeError);
-      const message = useTransaction
-        ? `同步失败并已回滚（云端自选未改动）：${synced} 只成功、${failed} 只失败`
-        : `同步中断：${synced} 只成功、${failed} 只失败；当前环境不支持事务，云端快照可能不完整（已写入部分保留，重试同步可补齐）`;
-      return res.json({ success: false, synced, failed, message });
+    try {
+      const committed = await conn.transaction(async (trx: any) => {
+        // 本地单机库。串行化整份替换和其他分组/单股路由，空用户也能正确互斥。
+        await trx.raw("SET LOCAL lock_timeout='3s'");
+        await trx.raw('LOCK TABLE watchlist, watchlist_groups IN SHARE ROW EXCLUSIVE MODE');
+        const existingRows = await trx('watchlist').where('user_id', userId)
+          .select('stock_id', 'notes', 'added_at', 'group_id', 'sort_index');
+        const existingGroups = await trx('watchlist_groups').where('user_id', userId)
+          .select('id', 'name', 'sort_index');
+        if (revisionOf(userId, existingRows, existingGroups) !== match[1]) return false;
+        await applySnapshot(trx, userId, desiredGroups, desiredRows, existingRows, existingGroups);
+        return true;
+      });
+      if (!committed) {
+        return res.status(412).json({ success: false, synced: 0, code: 'REVISION_CONFLICT', message: '自选已更新，请重新比较' });
+      }
+    } catch (error) {
+      console.error('[Watchlist] 同步写入失败:', error);
+      return res.json({
+        success: false, synced: 0, failed: desiredRows.length,
+        message: `同步失败并已回滚（云端自选未改动），${desiredRows.length} 只失败`,
+      });
     }
-
-    invalidateUserWatchlistCache(userId);
-
-    const message = failed > 0
-      ? `同步未完成：${synced} 只成功、${failed} 只失败`
-      : desiredGroups.length === 0
-        ? '云端自选已按空快照清空（0 只成功、0 只失败）'
-        : `已同步 ${synced} 只自选股、${desiredGroups.length} 个分组`;
+    const synced = desiredRows.length;
+    const message = desiredGroups.length === 0
+      ? '已清空该账号自选'
+      : `已同步 ${synced} 只自选股、${desiredGroups.length} 个分组`;
 
     res.json({
-      success: failed === 0,
+      success: true,
       synced,
       failed,
       message,

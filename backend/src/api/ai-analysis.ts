@@ -31,6 +31,7 @@ import {
   detectAbnormalEvents,
   analyzeSectorRotation,
   StockData,
+  type AnnualEvidence,
 } from '../utils/aiAnalysis';
 import {
   getFinancialIndicators,
@@ -192,8 +193,8 @@ async function loadTurnoverUniverse(size: number): Promise<{ members: UniverseMe
       'stocks.symbol as symbol',
       'stocks.name as name',
       'stocks.industry as industry',
-      'stocks.pe_ratio as pe_ratio',
-      'stocks.pb_ratio as pb_ratio',
+      'daily_quotes.pe_ratio as pe_ratio',
+      'daily_quotes.pb_ratio as pb_ratio',
       'daily_quotes.turnover as turnover',
     )
     .orderBy('daily_quotes.turnover', 'desc')
@@ -257,22 +258,27 @@ async function loadPriceHistory(
 
 // ==================== 单只股票的真实数据装配 ====================
 
-/** 真实个股财务指标（最新年报）：复用 financialsDataService
- * 提供 ROE / 营收增长 / 利润增长。
- */
-async function fetchStockFundamentals(symbol: string): Promise<{
-  roe: number;
-  revenueGrowth: number;
-  profitGrowth: number;
-}> {
-  const indicators = await getFinancialIndicators(symbol, 1, 'annual');
-  const ind = indicators[0];
-  if (!ind) throw new Error(`个股 ${symbol} 财务指标缺失`);
-  return {
-    roe: ind.roe,
-    revenueGrowth: ind.revenueGrowth,
-    profitGrowth: ind.profitGrowth,
+// 评分阈值针对全年数据。不得将本期累计 ROE 当成年化 ROE，也不能用报价日之后的披露。
+function quoteDay(stamp:string|null):string|null {
+  const m=/^(\d{4})(\d{2})(\d{2})(?:[01]\d|2[0-3])[0-5]\d[0-5]\d$/.exec(stamp || '');
+  if (!m) return null;
+  const d=m[1]+'-'+m[2]+'-'+m[3];
+  const today=new Date(Date.now()+28800000).toISOString().slice(0,10);
+  return d<=today && Number.isFinite(Date.parse(d)) && new Date(d).toISOString().startsWith(d) ? d : null;
+}
+async function fetchStockFundamentals(symbol: string, quoteDate:string, peSource:string, pbSource:string) {
+  const [ind] = await getFinancialIndicators(symbol, 1, 'annual');
+  if (!ind || ind.roe==null || ind.profitGrowth==null || ind.revenueGrowth==null ||
+      !ind.reportDate.endsWith('-12-31') || !ind.disclosedOn || ind.disclosedOn<ind.reportDate ||
+      ind.disclosedOn>quoteDate || (ind.revisedOn && ind.revisedOn>quoteDate)) {
+    throw new Error(`个股 ${symbol} 缺少报价日可核实的年报指标`);
+  }
+  const annualEvidence:AnnualEvidence={
+    period:ind.reportDate,notice:ind.disclosedOn,revision:ind.revisedOn ?? null,quoteDate,
+    source:'RPT_LICO_FN_CPD',weightedRoePct:ind.roe,revenueYoYPct:ind.revenueGrowth,
+    parentProfitYoYPct:ind.profitGrowth,peSource,pbSource,
   };
+  return {roe:ind.roe,revenueGrowth:ind.revenueGrowth,profitGrowth:ind.profitGrowth,annualEvidence};
 }
 
 /** 真实个股日线（不复权）：库内优先，缺失时兜底 klineDataService（东财 fqt=0 / 腾讯 bfq） */
@@ -293,9 +299,11 @@ async function fetchRealStock(symbol: string, name: string, industry: string): P
   const q = quotes.get(code);
   if (!q || q.price === null || q.price <= 0) throw new Error(`个股 ${symbol} 行情数据缺失`);
 
+  const day=quoteDay(q.asOf);
+  if (!day) throw new Error('报价时间不可用');
   const [kline, fund] = await Promise.all([
     fetchStockKline(symbol, KLINE_BARS),
-    fetchStockFundamentals(symbol),
+    fetchStockFundamentals(symbol,day,'腾讯 qt[39]','腾讯 qt[46]'),
   ]);
   // 估值缺失一律 null → 抛错让调用方诚实降级，绝不写死 0（0 会命中「PE<15 估值偏低」加分）
   if (q.pe === null || q.pb === null) throw new Error(`个股 ${symbol} 估值字段（PE/PB）缺失`);
@@ -307,9 +315,7 @@ async function fetchRealStock(symbol: string, name: string, industry: string): P
     volumes: kline.volumes,
     pe: q.pe,
     pb: q.pb,
-    roe: fund.roe,
-    revenueGrowth: fund.revenueGrowth,
-    profitGrowth: fund.profitGrowth,
+    ...fund,
     // 市值 / 涨跌幅是行情里的可空列：源没给就保持 null 一路透传，不用 0 顶替空态
     marketCap: q.marketCap,
     changePercent: q.changePercent,
@@ -344,12 +350,13 @@ async function assembleFromUniverse(universe: Universe, historyFromDb: boolean):
     : new Map<string, { prices: number[]; volumes: number[] }>();
 
   const dropped = { noQuote: 0, noHistory: 0, noFinancials: 0, noValuation: 0 };
-  const candidates: Array<{ member: UniverseMember; prices: number[]; volumes: number[]; pe: number; pb: number; marketCap: number | null; changePercent: number | null; name: string }> = [];
+  const candidates: Array<{ day:string; peSource:string; pbSource:string; member: UniverseMember; prices: number[]; volumes: number[]; pe: number; pb: number; marketCap: number | null; changePercent: number | null; name: string }> = [];
 
   for (const m of members) {
     const code = codeOf.get(m.symbol);
     const q = code ? quotes.get(code) : undefined;
-    if (!q || q.price === null || q.price <= 0) {
+    const day=quoteDay(q?.asOf ?? null);
+    if (!q || !day || (universe.meta.asOf && day!==universe.meta.asOf) || q.price === null || q.price <= 0) {
       dropped.noQuote++;
       continue;
     }
@@ -374,7 +381,9 @@ async function assembleFromUniverse(universe: Universe, historyFromDb: boolean):
       continue;
     }
     candidates.push({
-      member: m,
+      member: m, day,
+      peSource:q.pe==null?'daily_quotes.pe_ratio':'腾讯 qt[39]',
+      pbSource:q.pb==null?'daily_quotes.pb_ratio':'腾讯 qt[46]',
       prices: series.prices,
       volumes: series.volumes,
       pe,
@@ -388,7 +397,7 @@ async function assembleFromUniverse(universe: Universe, historyFromDb: boolean):
 
   // 财务指标：并发受限，失败即剔除（ROE 缺失若补 0 会命中「ROE<10 盈利偏弱」扣分，属伪造结论）
   const fundResults = await settleInChunks(candidates, FINANCIAL_CONCURRENCY, (c) =>
-    fetchStockFundamentals(c.member.symbol),
+    fetchStockFundamentals(c.member.symbol,c.day,c.peSource,c.pbSource),
   );
 
   const stocks: StockData[] = [];
@@ -406,9 +415,7 @@ async function assembleFromUniverse(universe: Universe, historyFromDb: boolean):
       volumes: c.volumes,
       pe: c.pe,
       pb: c.pb,
-      roe: r.value.roe,
-      revenueGrowth: r.value.revenueGrowth,
-      profitGrowth: r.value.profitGrowth,
+      ...r.value,
       marketCap: c.marketCap,
       changePercent: c.changePercent,
     });

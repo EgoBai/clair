@@ -148,8 +148,13 @@ async function requestAiText(path: string, init: RequestInit, field: string): Pr
 
 export async function* chatStream(
   message: string,
-  context?: ChatMessage[]
+  context?: ChatMessage[],
+  stock?: {symbol:string; evidenceId?:string},
 ): AsyncGenerator<StreamChunk> {
+  const pinned=stock?.evidenceId;
+  if (pinned!==undefined && !/^[a-f0-9]{64}$/.test(pinned)) {
+    throw new AiUnavailableError('快照版本格式无效，请回到筛选结果重新核对。');
+  }
   const response = await fetch(`${API_BASE}/api/ai/chat`, {
     method: 'POST',
     headers: {
@@ -158,10 +163,16 @@ export async function* chatStream(
     body: JSON.stringify({
       message,
       context,
+      symbol:stock?.symbol,
+      evidenceId:pinned,
       stream: true,
     }),
   });
 
+  if (pinned && (response.status===409 || (response.ok && response.headers.get('X-Clair-Evidence')!==pinned))) {
+    await response.body?.cancel().catch(()=>undefined);
+    throw new AiUnavailableError('快照已变化或版本无法核对。请重查最新证据，原观点保留。');
+  }
   if (!response.ok) {
     // 与 chat() 同口径：端点不存在 vs 服务不可用，两类原因都要说人话
     throw new AiUnavailableError(

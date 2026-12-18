@@ -153,7 +153,7 @@ const BAR_COLORS = ['#3B82F6', '#EF4444', '#22C55E', '#F59E0B', '#8B5CF6', '#06B
 
 function dataSourceLabel(ds: string): string {
   switch (ds) {
-    case 'real': return '数据来源：真实（默认组合 + 本地行情库 daily_quotes）';
+    case 'real': return '数据来源：真实（当前账号首个持久化组合 + 本地行情库 daily_quotes）';
     case 'partial': return '数据来源：部分真实（持仓存在，但本地行情库历史收益不足）';
     case 'unavailable': return '数据来源：暂不可用';
     default: return '数据来源：未知';
@@ -300,7 +300,7 @@ function RiskCenterPage() {
         <Card>
           <Empty description="暂无持仓数据，无法计算风险指标">
             <Text type="secondary">
-              组合风控中心依赖真实持仓与历史行情（后端 /api/risk-center/portfolio，数据源：默认组合 + 本地行情库 daily_quotes）。当前无可用数据，相关指标暂缓展示。
+              组合风控中心依赖真实持仓与历史行情（后端 /api/risk-center/portfolio，数据源：当前账号首个持久化组合 + 本地行情库 daily_quotes）。当前无可用数据，相关指标暂缓展示。
             </Text>
           </Empty>
           <div style={{ marginTop: 12 }}>

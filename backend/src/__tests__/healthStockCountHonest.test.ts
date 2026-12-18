@@ -15,7 +15,7 @@
  * 本文件同时锁定缺陷B 的口径文案（composeCoverageNote 纯函数）。
  */
 import { describe, it, expect, beforeAll } from 'vitest';
-import request from 'supertest';
+import request from './helpers/localRequest';
 
 describe('缺陷B：summary 口径说明文案（纯函数）', () => {
   it('两个数字都真实时，文案同时包含两个数字并点明口径不同', () => {

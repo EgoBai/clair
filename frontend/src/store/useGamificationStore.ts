@@ -1,3 +1,4 @@
+import { bindAccountStore } from '../utils/accountStore';
 /**
  * 游戏化状态机基础切片 — useGamificationStore
  *
@@ -105,7 +106,7 @@ interface GamificationState {
 
 // ==================== Store ====================
 
-export const useGamificationStore = create<GamificationState>()(
+const makeGamificationStore = (key: string) => create<GamificationState>()(
   persist(
     (set, get) => ({
       // === progression ===
@@ -205,7 +206,7 @@ export const useGamificationStore = create<GamificationState>()(
       },
     }),
     {
-      name: 'clair-gamification',
+      name: key,
       storage: createJSONStorage(() => localStorage),
       // 只持久化数据字段；companion.mood 为派生值，不持久化
       partialize: (state) => ({
@@ -218,6 +219,9 @@ export const useGamificationStore = create<GamificationState>()(
     }
   )
 );
+export let useGamificationStore = bindAccountStore('clair-gamification', makeGamificationStore,
+  store => { useGamificationStore = store; });
+
 
 // ==================== 细粒度选择器 hooks ====================
 

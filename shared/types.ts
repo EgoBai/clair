@@ -802,6 +802,11 @@ export interface AlertSuggestion {
  * 将API返回的snake_case数据转为camelCase
  * 兼容两种格式：{ close_price: "77.50" } 和 { closePrice: 77.50 }
  */
+function optionalQuote(value:unknown) {
+  if ((typeof value!=='string' && typeof value!=='number') || String(value).trim()==='') return null;
+  return Number.isFinite(Number(value)) ? Number(value) : null;
+}
+
 export function parseStockData(raw: any): ScreenerStock {
   // 兼容两种格式: 本地后端(flat snake_case) 和 Cloudflare Worker(latestQuote camelCase)
   const q = raw.latestQuote || raw.latest_quote || {};
@@ -817,10 +822,10 @@ export function parseStockData(raw: any): ScreenerStock {
     turnover: Number(raw.turnover ?? q.turnover ?? 0),
     turnoverRate: Number(raw.turnover_rate ?? raw.turnoverRate ?? q.turnoverRate ?? q.turnover_rate ?? 0),
     amplitude: Number(raw.amplitude ?? q.amplitude ?? 0),
-    peRatio: Number(raw.pe_ratio ?? raw.pe ?? raw.peRatio ?? q.peRatio ?? q.pe_ratio ?? 0) || null,
-    pbRatio: Number(raw.pb_ratio ?? raw.pb ?? raw.pbRatio ?? q.pbRatio ?? q.pb_ratio ?? 0) || null,
-    marketCap: Number(raw.market_cap ?? raw.marketCap ?? q.marketCap ?? q.market_cap ?? 0) || null,
-    circulatingMarketCap: Number(raw.circulating_market_cap ?? raw.circulatingMarketCap ?? q.circulatingMarketCap ?? q.circulating_market_cap ?? 0) || null,
+    peRatio: optionalQuote(raw.pe_ratio ?? raw.pe ?? raw.peRatio ?? q.peRatio ?? q.pe_ratio),
+    pbRatio: optionalQuote(raw.pb_ratio ?? raw.pb ?? raw.pbRatio ?? q.pbRatio ?? q.pb_ratio),
+    marketCap: optionalQuote(raw.market_cap ?? raw.marketCap ?? q.marketCap ?? q.market_cap),
+    circulatingMarketCap: optionalQuote(raw.circulating_market_cap ?? raw.circulatingMarketCap ?? q.circulatingMarketCap ?? q.circulating_market_cap),
   };
 }
 

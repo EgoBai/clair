@@ -1,3 +1,4 @@
+import { useWatchlistStore } from '../hooks/useWatchlistStore';
 /**
  * 股票列表页 v2 — 现代专业设计
  * 白底卡片 + 高对比度 + 清晰排版 + 实时搜索
@@ -9,7 +10,7 @@ import { Card, Table, Input, Button, Tag, Space, Row, Col, Tooltip, Alert } from
 import { SearchOutlined, ReloadOutlined, StarOutlined, StarFilled, RiseOutlined, FallOutlined, StockOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import {
-  useStocks, useStockStats, useStockActions, useWatchlist, useStocksStatus, useStocksMeta, useError,
+  useStocks, useStockStats, useStockActions, useStocksStatus, useStocksMeta, useError,
   Stock,
 } from '../store/useStockStore';
 
@@ -32,11 +33,11 @@ const Dash: React.FC<{ title?: string }> = ({ title }) => {
 const StockListPage: React.FC = () => {
   const stocks = useStocks();
   const stats = useStockStats();
-  const watchlist = useWatchlist();
+  const watchlist = useWatchlistStore();
   const stocksStatus = useStocksStatus();
   const stocksMeta = useStocksMeta();
   const errorMessage = useError();
-  const { toggleWatchlist, fetchAllStocks } = useStockActions();
+  const { fetchAllStocks } = useStockActions();
   const navigate = useNavigate();
 
   const [searchTerm, setSearchTerm] = useState('');
@@ -138,10 +139,10 @@ const StockListPage: React.FC = () => {
     {
       title: '自选', key: 'action', width: 60, align: 'center',
       render: (_: unknown, record: Stock) => (
-        <Tooltip title={watchlist.includes(record.symbol) ? '取消自选' : '加入自选'}>
+        <Tooltip title={watchlist.has(record.symbol) ? '取消自选' : '加入自选'}>
           <Button type="text" size="small"
-            icon={watchlist.includes(record.symbol) ? <StarFilled style={{ color: 'var(--color-warning)' }} /> : <StarOutlined style={{ color: 'var(--text-tertiary)' }} />}
-            onClick={(e) => { e.stopPropagation(); toggleWatchlist(record.symbol); }} />
+            icon={watchlist.has(record.symbol) ? <StarFilled style={{ color: 'var(--color-warning)' }} /> : <StarOutlined style={{ color: 'var(--text-tertiary)' }} />}
+            onClick={(e) => { e.stopPropagation(); watchlist.toggle({symbol:record.symbol,name:record.name}); }} />
         </Tooltip>
       ),
     },

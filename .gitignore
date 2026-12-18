@@ -107,3 +107,8 @@ scripts/data/.*.json
 
 # Cloudflare Pages 约定入口，由 deploy-worker.yml 在部署期从 worker.js 生成
 clair-worker/_worker.js
+
+# npm run guard 产生的中间缓存与结果
+/frontend/scripts/ui-guard/.ast-findings.json
+/frontend/ui-guard-report.json
+/frontend/ui-guard-report.md

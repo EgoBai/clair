@@ -7,7 +7,11 @@
 import { Request, Response, Router } from 'express';
 import { db, isMemoryMode } from '../db/dbFactory';
 import { FabricatedDataRefusedError } from '../db/FabricatedDataRefusedError';
-import { queryCache } from '../utils/queryCache';
+import { asEvidence, readEvidence, coverageFor, evidenceColumns, fundamentalJoin, withSnapshot } from '../utils/fundamentalEvidence';
+import { fundamentalKeys, fundamentals } from '@shared/fundamentals';
+import { filterBy, marketCapYuan, screeningEvidence } from '../utils/screenerValues';
+import { catalogAuth, templateStore } from '../db/screenerTemplates';
+import { authMiddleware } from '../middleware/auth';
 import { validateBody, schemas } from '../middleware/validation';
 
 import { sendHonest, type HonestDataSource } from '../utils/apiResponse';
@@ -82,7 +86,7 @@ const PRESET_TEMPLATES: ScreenerTemplate[] = [
     id: 'high_dividend',
     name: '高股息',
     nameEn: 'High Dividend Yield',
-    description: '分红率高、适合收息的蓝筹股',
+    description: '按近一年已实施的税前现金分红与同日收盘价筛选，缺记录或涉及送转时不入选',
     icon: '💰',
     category: 'income',
     conditions: [
@@ -291,7 +295,7 @@ const PRESET_TEMPLATES: ScreenerTemplate[] = [
 ];
 
 // 用户保存的自定义模板
-const customTemplates: Map<string, ScreenerTemplate> = new Map();
+const customTemplates = templateStore<ScreenerTemplate>('filters');
 
 // 支持筛选的字段白名单
 const ALLOWED_FIELDS = new Set([
@@ -336,23 +340,9 @@ const FIELD_MAP: Record<string, string> = {
   eps: 'f.eps',
 };
 
-/** stock_fundamentals 表的 11 个基本面列（表存在时 DDL 一次性建齐；用于探测表是否可用） */
-const FUNDAMENTAL_COLUMNS = [
-  'ps_ratio', 'roe', 'roa', 'circulating_market_cap', 'dividend_yield',
-  'debt_to_equity', 'revenue_growth', 'profit_growth', 'float_shares', 'total_shares', 'eps',
-] as const;
 
-// 字段元信息 (用于前端展示)
-//
-// 2026-12-15：重新上架 11 个基本面字段（23 个）。
-//   此前这 11 个字段（roe / roa / ps_ratio / eps / dividend_yield / circulating_market_cap /
-//   debt_to_equity / revenue_growth / profit_growth / float_shares / total_shares）在
-//   daily_quotes 无列而被下架；现新建 stock_fundamentals 表（migrations/005_stock_fundamentals.sql）
-//   并由 scripts/data/backfill-fundamentals.cjs 从东财/腾讯真实源回填，选股查询 LEFT JOIN 该表，
-//   字段真实可筛、可排、可返回，故恢复公布 23 个字段。
-//   单位口径：roe/roa/dividend_yield/debt_to_equity/revenue_growth/profit_growth 为 %；
-//   ps_ratio 为倍；eps 为元；market_cap/circulating_market_cap 为元；float_shares/total_shares 为股。
-//   high_dividend / small_cap_growth 两个内置模板仍保持下架（用户明确要求），不随字段恢复。
+
+// 字段目录中的来源和定义与 AI 和表单共用。
 const FIELD_META: Array<{ field: string; name: string; nameEn: string; category: string; unit: string; type: string }> = [
   // 行情数据
   { field: 'price', name: '最新价', nameEn: 'Price', category: '行情', unit: '元', type: 'number' },
@@ -367,21 +357,11 @@ const FIELD_META: Array<{ field: string; name: string; nameEn: string; category:
   // 估值指标
   { field: 'pe_ratio', name: '市盈率', nameEn: 'P/E', category: '估值', unit: '倍', type: 'number' },
   { field: 'pb_ratio', name: '市净率', nameEn: 'P/B', category: '估值', unit: '倍', type: 'number' },
-  { field: 'ps_ratio', name: '市销率', nameEn: 'P/S', category: '估值', unit: '倍', type: 'number' },
-  // 市值
-  { field: 'market_cap', name: '总市值', nameEn: 'Market Cap', category: '市值', unit: '元', type: 'number' },
-  { field: 'circulating_market_cap', name: '流通市值', nameEn: 'Circulating Market Cap', category: '市值', unit: '元', type: 'number' },
-  // 财务指标（stock_fundamentals）
-  { field: 'roe', name: '净资产收益率', nameEn: 'ROE', category: '财务', unit: '%', type: 'number' },
-  { field: 'roa', name: '总资产收益率', nameEn: 'ROA', category: '财务', unit: '%', type: 'number' },
-  { field: 'eps', name: '每股收益', nameEn: 'EPS', category: '财务', unit: '元', type: 'number' },
-  { field: 'dividend_yield', name: '股息率', nameEn: 'Dividend Yield', category: '财务', unit: '%', type: 'number' },
-  { field: 'debt_to_equity', name: '负债率', nameEn: 'Debt Ratio', category: '财务', unit: '%', type: 'number' },
-  { field: 'revenue_growth', name: '营收增长率', nameEn: 'Revenue Growth', category: '财务', unit: '%', type: 'number' },
-  { field: 'profit_growth', name: '净利润增长率', nameEn: 'Profit Growth', category: '财务', unit: '%', type: 'number' },
-  // 股本（stock_fundamentals）
-  { field: 'float_shares', name: '流通股本', nameEn: 'Float Shares', category: '股本', unit: '股', type: 'number' },
-  { field: 'total_shares', name: '总股本', nameEn: 'Total Shares', category: '股本', unit: '股', type: 'number' },
+  { field:'market_cap', name:'总市值', nameEn:'Market cap', category:'市值', unit:'元', type:'number' },
+  ...fundamentalKeys.map(field=>{
+    const [name,unit,nameEn,category,source,definition]=fundamentals[field];
+    return {field,name,nameEn,category,unit,source,definition,type:'number',history:false};
+  }),
 ];
 
 const OPERATORS = [
@@ -443,9 +423,9 @@ function columnNameOf(dbField: string): string {
   return dot === -1 ? col : col.slice(dot + 1);
 }
 
-/** stock_fundamentals 表是否可用：DDL 一次性建齐 11 列，缺任一列即视为不可用（不拼半张表） */
+/** stock_fundamentals 表是否可用：证据列是硬依赖，数值列逐项核对 */
 function hasFundamentalsTable(schema: ScreenerSchema): boolean {
-  return FUNDAMENTAL_COLUMNS.every((c) => schema.f.has(c));
+  return evidenceColumns.every((c) => schema.f.has(c));
 }
 
 /** 该字段映射的列在真实库中是否存在 */
@@ -535,48 +515,19 @@ function applyConditionToQuery(query: any, cond: ScreenerCondition, schema: Scre
   // decideScreenerHonesty() 把这类字段计入 unsupportedFields 并降级 dataSource。
   if (!columnExists(dbField, schema)) return query.whereRaw('1 = 0');
 
-  switch (cond.operator) {
-    case 'gt': return query.where(dbField, '>', cond.value);
-    case 'gte': return query.where(dbField, '>=', cond.value);
-    case 'lt': return query.where(dbField, '<', cond.value);
-    case 'lte': return query.where(dbField, '<=', cond.value);
-    case 'eq': return query.where(dbField, '=', cond.value);
-    case 'neq': return query.where(dbField, '!=', cond.value);
-    case 'between':
-      if (Array.isArray(cond.value) && cond.value.length === 2) {
-        return query.whereBetween(dbField, cond.value as [number, number]);
-      }
-      return query;
-    case 'in':
-      if (Array.isArray(cond.value)) {
-        return query.whereIn(dbField, cond.value as string[]);
-      }
-      return query;
-    case 'not_in':
-      if (Array.isArray(cond.value)) {
-        return query.whereNotIn(dbField, cond.value as string[]);
-      }
-      return query;
-    default: return query;
-  }
+  return filterBy(query, dbField, cond);
 }
 
-function buildBaseQuery(logic: 'and' | 'or' = 'and', schema?: ScreenerSchema) {
-  let query = db.connection
+function buildBaseQuery(schema: ScreenerSchema, connection: typeof db.connection) {
+  let query = connection
     .from('stocks as s')
     .joinRaw(`
-      JOIN daily_quotes dq ON dq.id = (
-        SELECT id FROM daily_quotes
-        WHERE stock_id = s.id
-        ORDER BY trade_date DESC
-        LIMIT 1
-      )
+      JOIN daily_quotes dq ON dq.stock_id = s.id
+       AND dq.trade_date = (SELECT MAX(trade_date) FROM daily_quotes)
     `);
   // 基本面表存在才 JOIN；缺失时 f.* 条件都走「缺列诚实标注」，不会生成悬空列引用
   if (schema && hasFundamentalsTable(schema)) {
-    query = query.joinRaw(`
-      LEFT JOIN stock_fundamentals f ON f.stock_id = s.id
-    `);
+    query = query.joinRaw(fundamentalJoin);
   }
   return query.where('s.is_active', true);
 }
@@ -599,31 +550,7 @@ function applyConditions(query: any, conditions: ScreenerCondition[], logic: 'an
       for (let i = 0; i < applicable.length; i++) {
         const cond = applicable[i];
         const dbField = FIELD_MAP[cond.field];
-        const method = i === 0 ? 'where' : 'orWhere';
-        switch (cond.operator) {
-          case 'gt': this[method](dbField, '>', cond.value); break;
-          case 'gte': this[method](dbField, '>=', cond.value); break;
-          case 'lt': this[method](dbField, '<', cond.value); break;
-          case 'lte': this[method](dbField, '<=', cond.value); break;
-          case 'eq': this[method](dbField, '=', cond.value); break;
-          case 'neq': this[method](dbField, '!=', cond.value); break;
-          case 'between':
-            if (Array.isArray(cond.value) && cond.value.length === 2) {
-              this[method](dbField, '>=', cond.value[0]);
-              this[method](dbField, '<=', cond.value[1]);
-            }
-            break;
-          case 'in':
-            if (Array.isArray(cond.value)) {
-              this[method + 'In'](dbField, cond.value);
-            }
-            break;
-          case 'not_in':
-            if (Array.isArray(cond.value)) {
-              this[method === 'where' ? 'whereNotIn' : 'orWhereNotIn'](dbField, cond.value);
-            }
-            break;
-        }
+        filterBy(this, dbField, cond, i > 0);
       }
     });
   }
@@ -643,7 +570,7 @@ function applySorting(query: any, sortBy: string, sortOrder: string, secondarySo
     '?? ' + (String(o).toLowerCase() === 'asc' ? 'ASC' : 'DESC') + ' NULLS LAST';
   // 排序列在真实库中不存在时跳过该排序键，避免 "column does not exist"
   if (!schema || columnExists(sortField, schema)) {
-    if (sortField.startsWith('f.')) {
+    if (sortField.startsWith('f.') || sortField === 'dq.market_cap') {
       query = query.orderByRaw(nullsLastSql(sortOrder), [sortField]);
     } else {
       query = query.orderBy(sortField, sortOrder as 'asc' | 'desc');
@@ -652,7 +579,7 @@ function applySorting(query: any, sortBy: string, sortOrder: string, secondarySo
 
   if (secondarySort && FIELD_MAP[secondarySort.field] && (!schema || columnExists(FIELD_MAP[secondarySort.field], schema))) {
     const secField = FIELD_MAP[secondarySort.field];
-    if (secField.startsWith('f.')) {
+    if (secField.startsWith('f.') || secField === 'dq.market_cap') {
       query = query.orderByRaw(nullsLastSql(secondarySort.order), [secField]);
     } else {
       query = query.orderBy(secField, secondarySort.order as 'asc' | 'desc');
@@ -666,7 +593,8 @@ function applySorting(query: any, sortBy: string, sortOrder: string, secondarySo
 
 const STOCK_COLUMNS = [
   's.id', 's.symbol', 's.name', 's.market', 's.industry',
-  'dq.close_price as price', 'dq.change_percent', 'dq.volume',
+  'dq.trade_date', 'dq.close_price as price', 'dq.change_percent', 'dq.volume',
+  'f.report_date', 'f.balance_date', 'f.source', 'f.updated_at', 'f.evidence_id', 'f.evidence',
   'dq.turnover', 'dq.turnover_rate', 'dq.amplitude',
   'dq.pe_ratio', 'dq.pb_ratio',
   'dq.market_cap',
@@ -717,20 +645,45 @@ function mapStockRow(s: Record<string, string | null>) {
     peRatio: pn(s.pe_ratio),
     pbRatio: pn(s.pb_ratio),
     psRatio: pn(s.ps_ratio),
-    marketCap: pn(s.market_cap),
+    ...screeningEvidence(s),
+    marketCap: marketCapYuan(s.market_cap),
     circulatingMarketCap: pn(s.circulating_market_cap),
     dividendYield: pn(s.dividend_yield),
     roe: pn(s.roe),
     roa: pn(s.roa),
     eps: pn(s.eps),
     // 以下为 stock_fundamentals 补充返回的字段：NULL 保持 null（不用 0 冒充「未知」）
-    debtToEquity: pn(s.debt_to_equity),
+    debtToAssetRatio:pn(s.debt_to_equity),
+    debtToEquity: pn(s.debt_to_equity), // 旧客户端兼容键
     revenueGrowth: pn(s.revenue_growth),
     profitGrowth: pn(s.profit_growth),
     floatShares: pn(s.float_shares),
     totalShares: pn(s.total_shares),
   };
 }
+
+// 引用可以按版本取回。指定旧版时永远不回退到最新版。
+router.get('/screener/evidence/:symbol',async(req,res)=>{
+  const symbol=req.params.symbol;
+  const version=req.query.version;
+  if (!/^\d{6}(?:\.(SH|SZ|BJ))?$/i.test(symbol) ||
+      (version!==undefined && (typeof version!=='string' || !/^[a-f0-9]{64}$/.test(version))))
+    return res.status(400).json({success:false,error:'证券或版本无效'});
+  try {
+    const stock=await db.getStockBySymbol(symbol);
+    if (!stock) return sendHonest(res,'unavailable',{evidence:null},'无匹配证券');
+    let evidence;
+    if (version) {
+      const record=await db.connection('stock_fundamental_history')
+        .where({stock_id:stock.id,evidence_id:version}).first('snapshot');
+      const raw=record?.snapshot;
+      evidence=raw && raw.evidence?.symbol===stock.symbol ? asEvidence(raw,raw.report_date,raw.balance_date) : null;
+    } else evidence=await readEvidence(db.connection,stock.id);
+    if (!evidence) return sendHonest(res,'unavailable',{evidence:null},'无对应快照或与行情日不符');
+    const missing=Object.keys(evidence.missing).length;
+    sendHonest(res,missing?'partial':'real',{symbol:stock.symbol,evidence},missing?'部分字段缺失，详见各字段说明':undefined);
+  } catch { sendHonest(res,'unavailable',{evidence:null},'证据读取失败'); }
+});
 
 // ==================== 路由 ====================
 
@@ -753,15 +706,13 @@ router.post('/screener/filter', validateBody(schemas.screenerFilter), async (req
     const safePageSize = Math.min(Math.max(pageSize, 1), 200);
     const safePage = Math.max(page, 1);
 
-    // 构建缓存key
-    const cacheKey = `screener:v2:${JSON.stringify({ conditions, logic, sortBy, sortOrder, secondarySort, page: safePage, pageSize: safePageSize })}`;
-
-    const result = await queryCache.query(
-      cacheKey,
-      async () => {
-        const schema = await getScreenerSchema();
+    const result = await withSnapshot(db.connection, async (connection) => {
+        const original = await getScreenerSchema();
+        let query = buildBaseQuery(original,connection);
+        const {available:schema,coverage,empty}=await coverageFor(query,original,FIELD_MAP,conditions || []);
         const honesty = decideScreenerHonesty(conditions || [], logic, schema);
-        let query = buildBaseQuery(logic, schema);
+        if (empty.length) honesty.unavailableReason=`当日无可核验值的条件为 ${empty.join('、')}。`+
+          (honesty.dataSource==='partial'?'结果仅反映可用条件。':'条件无法评估，空结果不代表无人命中。');
         query = applyConditions(query, conditions || [], logic, schema);
 
         // 获取总数 (使用 COUNT(*) 窗口函数优化)
@@ -783,6 +734,7 @@ router.post('/screener/filter', validateBody(schemas.screenerFilter), async (req
           .offset(offset);
 
         return {
+          coverage,
           stocks: stocks.map(mapStockRow),
           pagination: {
             page: safePage,
@@ -795,9 +747,7 @@ router.post('/screener/filter', validateBody(schemas.screenerFilter), async (req
           sortConfig: { sortBy, sortOrder, secondarySort },
           honesty,
         };
-      },
-      30000 // 30秒缓存
-    );
+    });
 
     // 诚实契约：请求含「库内不存在 / 无映射」的字段时，结果不得以 'real' 背书。
     // AND → 'unavailable'（整体不可评估）；OR 且仍有可支持条件 → 'partial'。
@@ -844,7 +794,9 @@ router.post('/screener/filter', validateBody(schemas.screenerFilter), async (req
  * 获取预设模板列表
  * GET /api/screener/templates
  */
-router.get('/screener/templates', async (req: Request, res: Response) => {
+router.get('/screener/templates', catalogAuth, async (req: Request, res: Response) => {
+  const customs = await customTemplates.list(req, res);
+  if (!customs) return;
   const category = req.query.category as string | undefined;
   let presets = PRESET_TEMPLATES;
 
@@ -854,7 +806,7 @@ router.get('/screener/templates', async (req: Request, res: Response) => {
 
   const allTemplates = [
     ...presets,
-    ...Array.from(customTemplates.values()),
+    ...customs,
   ];
 
   // 诚实契约：这是**静态策略模板目录**，是代码内置的配置定义，
@@ -863,7 +815,7 @@ router.get('/screener/templates', async (req: Request, res: Response) => {
   // 此前该端点顶层与 data 内均无 dataSource（qa 蜂群 P2-⑨）。
   sendHonest(res, 'unavailable', {
     presets,
-    customs: Array.from(customTemplates.values()),
+    customs,
     categories: ['value', 'growth', 'momentum', 'technical', 'income'],
     total: allTemplates.length,
     message: '静态策略模板目录：代码内置的筛选条件定义，不含任何行情数据或选股结果',
@@ -874,10 +826,13 @@ router.get('/screener/templates', async (req: Request, res: Response) => {
  * 使用预设模板筛选
  * POST /api/screener/templates/:id/run
  */
-router.post('/screener/templates/:id/run', validateBody(schemas.screenerTemplateRun), async (req: Request, res: Response) => {
+router.post('/screener/templates/:id/run', catalogAuth, validateBody(schemas.screenerTemplateRun), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const template = PRESET_TEMPLATES.find((t) => t.id === id) || customTemplates.get(id);
+    const preset = PRESET_TEMPLATES.find(t => t.id === id);
+    const customs = preset ? [] : await customTemplates.list(req, res);
+    if (!customs) return;
+    const template = preset || customs.find(t => t.id === id);
 
     if (!template) {
       return res.status(404).json({
@@ -889,13 +844,13 @@ router.post('/screener/templates/:id/run', validateBody(schemas.screenerTemplate
     const page = parseInt(req.body.page as string) || 1;
     const pageSize = Math.min(parseInt(req.body.pageSize as string) || 50, 200);
 
-    const cacheKey = `screener:tpl:v2:${id}:${page}:${pageSize}`;
-    const result = await queryCache.query(
-      cacheKey,
-      async () => {
-        const schema = await getScreenerSchema();
+    const result = await withSnapshot(db.connection, async (connection) => {
+        const original = await getScreenerSchema();
+        let query = buildBaseQuery(original,connection);
+        const {available:schema,coverage,empty}=await coverageFor(query,original,FIELD_MAP,template.conditions);
         const honesty = decideScreenerHonesty(template.conditions, 'and', schema);
-        let query = buildBaseQuery('and', schema);
+        if (empty.length) honesty.unavailableReason=`当日无可核验值的条件为 ${empty.join('、')}。`+
+          (honesty.dataSource==='partial'?'结果仅反映可用条件。':'条件无法评估，空结果不代表无人命中。');
         query = applyConditions(query, template.conditions, 'and', schema);
 
         const countResult = await query.clone()
@@ -914,6 +869,7 @@ router.post('/screener/templates/:id/run', validateBody(schemas.screenerTemplate
           .offset(offset);
 
         return {
+          coverage,
           stocks: stocks.map(mapStockRow),
           pagination: {
             page,
@@ -923,9 +879,7 @@ router.post('/screener/templates/:id/run', validateBody(schemas.screenerTemplate
           },
           honesty,
         };
-      },
-      30000
-    );
+    });
 
     // 模板条件里含「库内不存在 / 无映射」的字段时同样不得标 'real'（与 /screener/filter 同口径）
     const { honesty, ...rest } = result;
@@ -935,6 +889,7 @@ router.post('/screener/templates/:id/run', validateBody(schemas.screenerTemplate
       {
         template: {
           id: template.id,
+          conditions: template.conditions,
           name: template.name,
           nameEn: template.nameEn,
           description: template.description,
@@ -959,7 +914,7 @@ router.post('/screener/templates/:id/run', validateBody(schemas.screenerTemplate
  * 保存自定义筛选条件
  * POST /api/screener/templates
  */
-router.post('/screener/templates', validateBody(schemas.screenerTemplateSave), async (req: Request, res: Response) => {
+router.post('/screener/templates', authMiddleware, validateBody(schemas.screenerTemplateSave), async (req: Request, res: Response) => {
   try {
     const { name, description, conditions, sortBy, sortOrder, secondarySort } = req.body;
 
@@ -972,8 +927,7 @@ router.post('/screener/templates', validateBody(schemas.screenerTemplateSave), a
       }
     }
 
-    const template: ScreenerTemplate = {
-      id: `custom_${Date.now()}`,
+    const template: Omit<ScreenerTemplate, 'id'> = {
       name,
       nameEn: '',
       description: description || '',
@@ -985,12 +939,7 @@ router.post('/screener/templates', validateBody(schemas.screenerTemplateSave), a
       secondarySort,
     };
 
-    customTemplates.set(template.id, template);
-
-    res.status(201).json({
-      success: true,
-      data: template,
-    });
+    await customTemplates.create(req, res, template);
   } catch (error) {
     console.error('保存模板失败:', error);
     res.status(500).json({
@@ -1004,23 +953,7 @@ router.post('/screener/templates', validateBody(schemas.screenerTemplateSave), a
  * 删除自定义模板
  * DELETE /api/screener/templates/:id
  */
-router.delete('/screener/templates/:id', async (req: Request, res: Response) => {
-  const { id } = req.params;
-
-  if (!customTemplates.has(id)) {
-    return res.status(404).json({
-      success: false,
-      error: '模板不存在或为系统预设模板',
-    });
-  }
-
-  customTemplates.delete(id);
-
-  res.json({
-    success: true,
-    data: { deleted: true, id },
-  });
-});
+router.delete('/screener/templates/:id', authMiddleware, customTemplates.remove);
 
 /**
  * 获取可筛选字段列表 (含元信息)
@@ -1086,13 +1019,13 @@ router.post('/screener/quick', async (req: Request, res: Response) => {
     const safePageSize = Math.min(Math.max(pageSize, 1), 200);
     const safePage = Math.max(page, 1);
 
-    const cacheKey = `screener:quick:${preset}:${safePage}:${safePageSize}`;
-    const result = await queryCache.query(
-      cacheKey,
-      async () => {
-        const schema = await getScreenerSchema();
+    const result = await withSnapshot(db.connection, async (connection) => {
+        const original = await getScreenerSchema();
+        let query = buildBaseQuery(original,connection);
+        const {available:schema,coverage,empty}=await coverageFor(query,original,FIELD_MAP,filter.conditions);
         const honesty = decideScreenerHonesty(filter.conditions, 'and', schema);
-        let query = buildBaseQuery('and', schema);
+        if (empty.length) honesty.unavailableReason=`当日无可核验值的条件为 ${empty.join('、')}。`+
+          (honesty.dataSource==='partial'?'结果仅反映可用条件。':'条件无法评估，空结果不代表无人命中。');
         query = applyConditions(query, filter.conditions, 'and', schema);
 
         const countResult = await query.clone()
@@ -1111,6 +1044,7 @@ router.post('/screener/quick', async (req: Request, res: Response) => {
           .offset(offset);
 
         return {
+          coverage,
           stocks: stocks.map(mapStockRow),
           pagination: {
             page: safePage,
@@ -1120,9 +1054,7 @@ router.post('/screener/quick', async (req: Request, res: Response) => {
           },
           honesty,
         };
-      },
-      15000
-    );
+    });
 
     // 与 /screener/filter 同口径：含无法评估字段时不得标 'real'
     const { honesty, ...rest } = result;

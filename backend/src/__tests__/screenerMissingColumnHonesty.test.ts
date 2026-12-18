@@ -23,7 +23,7 @@
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import express from 'express';
-import request from 'supertest';
+import request from './helpers/localRequest';
 
 const h = vi.hoisted(() => {
   /** 真实 daily_quotes 的列集（实测：没有 roe/roa/ps_ratio/eps/dividend_yield 等） */

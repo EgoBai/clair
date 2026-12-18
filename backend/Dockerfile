@@ -59,14 +59,8 @@ COPY backend/tsconfig.json ./backend/tsconfig.json
 #    只拷 package.json（不拷 lock）：构建阶段不装依赖，lock 无用；依赖来自 deps 阶段。
 COPY backend/package.json ./backend/package.json
 COPY shared/ ./shared/
-# 清掉 backend/src/ 里的历史残留（不进镜像）：
-#   - node_modules/：183MB 的**宿主机**依赖副本（且含 darwin 平台二进制），
-#     留着既撑大镜像层，又可能与 deps 阶段装的 linux 版冲突；
-#   - package.json / package-lock.json：backend/src/ 下的**另一份**陈旧清单
-#     （与 backend/package.json 无关），留着只会让人误以为是有效配置；
-#   - __tests__/：测试代码不进生产镜像。
-RUN rm -rf backend/src/node_modules backend/src/package.json backend/src/package-lock.json \
-    backend/src/__tests__ && \
+# 排除宿主运行依赖及测试。
+RUN rm -rf backend/src/node_modules backend/src/__tests__ && \
     cd backend && npm run build:prod
 
 FROM node:22-alpine AS run

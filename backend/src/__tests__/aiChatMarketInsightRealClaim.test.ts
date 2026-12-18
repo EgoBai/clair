@@ -22,7 +22,7 @@
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import express from 'express';
-import request from 'supertest';
+import request from './helpers/localRequest';
 
 // ---- mock 上游：LLM / 真实行情源本测试不涉及，但 ai-chat 模块会 import ----
 vi.mock('../services/aiService', () => ({

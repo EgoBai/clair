@@ -50,7 +50,11 @@ describe('extractSymbolFromMessage · 自然语言股票代码识别', () => {
       expect(extractSymbolFromMessage('PE 是 196.79 倍')).toBeNull();
     });
 
-    it('不以 0/3/6 开头的六位数字', () => {
+    it('支持北交所，但不把无后缀的任意 8 开头数字当代码', () => {
+      expect(extractSymbolFromMessage('920001 的市销率')).toBe('920001');
+      expect(extractSymbolFromMessage('看一下 830001.bj')).toBe('830001.BJ');
+      expect(extractSymbolFromMessage('订单 600707')).toBeNull();
+      expect(extractSymbolFromMessage('花了 300000 元，查 600707')).toBe('600707');
       expect(extractSymbolFromMessage('编号 123456')).toBeNull();
       expect(extractSymbolFromMessage('订单 888888')).toBeNull();
     });

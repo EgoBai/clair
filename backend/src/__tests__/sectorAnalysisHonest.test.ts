@@ -15,7 +15,7 @@
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import express from 'express';
-import request from 'supertest';
+import request from './helpers/localRequest';
 
 // 行业资金流走东财 push2 真实源（测试环境不可达）：stub 成直接失败，
 // 让它走「源不可达 → fundFlow null」的诚实降级，而不是真发网络请求挂 8s。

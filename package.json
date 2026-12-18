@@ -19,7 +19,8 @@
     "lint:frontend": "cd frontend && npm run lint",
     "lint:backend": "cd backend && npm run lint",
     "data:collect": "cd backend && npm run data:collect --",
-    "data:validate": "cd backend && npm run data:validate",
+    "data:close": "cd backend && node --import tsx src/cli/close.ts",
+    "data:validate": "cd backend && node --import tsx ../scripts/guard/data-freshness.ts --window 12 --max-lag 0 --require-coverage",
     "guard:honesty": "node scripts/guard/honesty-scan.mjs"
   },
   "keywords": [
@@ -33,6 +34,9 @@
   ],
   "author": "A股分析助手",
   "license": "MIT",
+  "dependencies": {
+    "decimal.js": "10.6.0"
+  },
   "devDependencies": {
     "@types/node": "^25.6.0",
     "@vitejs/plugin-react": "^6.0.1",

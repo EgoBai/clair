@@ -10,7 +10,7 @@
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import express from 'express';
-import request from 'supertest';
+import request from './helpers/localRequest';
 
 const mocks = vi.hoisted(() => ({
   getStocksWithLatestQuotes: vi.fn(),

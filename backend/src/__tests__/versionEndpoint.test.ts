@@ -21,7 +21,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import request from 'supertest';
+import request from './helpers/localRequest';
 import { app } from '../app';
 
 const COMMIT_ENV_KEYS = [

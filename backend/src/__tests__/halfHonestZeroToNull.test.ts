@@ -17,7 +17,7 @@
  */
 
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
-import request from 'supertest';
+import request from './helpers/localRequest';
 import express from 'express';
 import blockTradesRouter from '../api/block-trades';
 import aiAnalysisRouter from '../api/ai-analysis';
@@ -257,7 +257,7 @@ describe('P0-HONESTY2 · alerts：均量取不到时不得用 0冒充（否则�
   function seedVolumeSurgeRule(stockId: number): void {
     getAlertRules().set(1, {
       id: 1,
-      userId: 1,
+      userId: '1',
       symbol: '600519',
       stockId,
       alertType: 'volume_surge',

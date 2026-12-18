@@ -360,6 +360,26 @@ export class NotificationService {
 
   // === 内部方法 ===
 
+  // 只序列化当前账号；不持久化处理器、凭据或其它用户的索引。
+  snapshot(owner: string) {
+    const messages = Array.from(this.userNotifications.get(owner) ?? [])
+      .map(id => this.notifications.get(id))
+      .filter((n): n is NotificationPayload => n?.userId === owner);
+    return { messages, preferences:this.getUserPreferences(owner), counter:this.rateLimitCounters.get(owner) };
+  }
+
+  restore(owner: string, data: unknown) {
+    const value = data as ReturnType<NotificationService['snapshot']>;
+    if (value?.preferences?.userId !== owner || !Array.isArray(value.messages)
+      || value.messages.some(n => n.userId !== owner || !n.id)) throw Error('通知归属异常');
+    for (const n of value.messages) {
+      this.notifications.set(n.id, n);
+      this.addUserNotification(owner, n.id);
+    }
+    this.preferences.set(owner, value.preferences);
+    if (value.counter) this.rateLimitCounters.set(owner, value.counter);
+  }
+
   private generateId(): string {
     return `notif_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
   }

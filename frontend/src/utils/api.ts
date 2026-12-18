@@ -7,6 +7,7 @@
  */
 import {
   getAuthToken,
+  accountId,
   getRefreshToken,
   setAuthTokens,
   handleUnauthorized,
@@ -139,9 +140,9 @@ export function installGlobalFetchAuth(options: InstallFetchAuthOptions = {}): (
   const originalFetch: typeof fetch = baseFetch.bind(options.fetchImpl ?? window);
 
   /** 刷新在途 Promise（并发 401 共享同一次刷新，避免 refreshToken 被重复消费） */
-  let refreshInFlight: Promise<string | null> | null = null;
+  let refreshInFlight: { owner: string; task: Promise<string | null> } | null = null;
   /** 已触发过 401 登出处理：之后的 401 不再重复跳转（页面即将重载） */
-  let unauthorizedHandled = false;
+  let unauthorizedHandled: string | null | undefined;
 
   const rewriteUrl = (rawUrl: string): string =>
     rewriteApiBase && apiBase && rawUrl.startsWith('/api/') ? apiBase + rawUrl : rawUrl;
@@ -150,8 +151,10 @@ export function installGlobalFetchAuth(options: InstallFetchAuthOptions = {}): (
   async function tryRefreshToken(): Promise<string | null> {
     const refreshToken = getRefreshToken();
     if (!refreshToken) return null;
-    if (!refreshInFlight) {
-      refreshInFlight = (async () => {
+    const originalToken = getAuthToken();
+    const owner = accountId();
+    if (!refreshInFlight || refreshInFlight.owner !== refreshToken) {
+      const task = (async () => {
         try {
           const resp = await originalFetch(rewriteUrl('/api/auth/refresh'), {
             method: 'POST',
@@ -167,16 +170,22 @@ export function installGlobalFetchAuth(options: InstallFetchAuthOptions = {}): (
           const accessToken = data && typeof data.accessToken === 'string' ? data.accessToken : null;
           if (!accessToken) return null;
           const nextRefresh = data && typeof data.refreshToken === 'string' ? data.refreshToken : undefined;
+          if (getAuthToken() !== originalToken || getRefreshToken() !== refreshToken || accountId() !== owner) return null;
           setAuthTokens(accessToken, nextRefresh);
+          if (getAuthToken() !== accessToken || accountId() !== owner ||
+              getRefreshToken() !== (nextRefresh ?? refreshToken)) {
+            if (getAuthToken() === accessToken) handleUnauthorized();
+            return null;
+          }
           return accessToken;
         } catch {
           return null;
-        } finally {
-          refreshInFlight = null;
         }
       })();
+      refreshInFlight = { owner: refreshToken, task };
+      void task.finally(() => { if (refreshInFlight?.task === task) refreshInFlight = null; });
     }
-    return refreshInFlight;
+    return refreshInFlight.task;
   }
 
   const wrappedFetch = async function (
@@ -190,7 +199,12 @@ export function installGlobalFetchAuth(options: InstallFetchAuthOptions = {}): (
         ? (input as Request).url
         : input.toString();
     const pathname = toPathname(rawUrl);
-    const apiRequest = isApiPath(pathname);
+    const origin = new URL(rawUrl, window.location.href).origin;
+    const allowedOrigin = origin === window.location.origin ||
+      (apiBase && origin === new URL(apiBase, window.location.href).origin);
+    const apiRequest = Boolean(allowedOrigin) && isApiPath(pathname);
+    const owner = accountId();
+    let sentToken = getAuthToken();
     const url = rewriteUrl(rawUrl);
 
     // 非 /api 且无需重写、非 Request 对象：原样透传，不改变任何行为
@@ -238,26 +252,31 @@ export function installGlobalFetchAuth(options: InstallFetchAuthOptions = {}): (
     let response = await send(isRequest ? (input as Request) : url);
 
     if (!apiRequest || showcase || !pathname) return response;
-    if (response.status !== 401 || isAuthExemptPath(pathname)) return response;
+    if (isAuthExemptPath(pathname)) return response;
+    if (accountId() !== owner) throw new DOMException('账号已切换', 'AbortError');
+    if (response.status !== 401 || getAuthToken() !== sentToken) return response;
     // 已经在登录页：不跳转（避免循环），交由登录表单自己展示错误
     if (typeof window !== 'undefined' && isLoginPathname(window.location?.pathname || '')) {
       return response;
     }
-    if (unauthorizedHandled) return response;
+    if (unauthorizedHandled === sentToken) return response;
 
     // 1) 有 refreshToken 时先尝试续期并重放一次（accessToken 15 分钟过期的主要恢复路径）
     const canReplay = isRequest ? replayableRequest !== null : bodyReplayable;
     if (canReplay && getRefreshToken()) {
       const newToken = await tryRefreshToken();
+      if (accountId() !== owner || getAuthToken() !== (newToken ?? sentToken)) return response;
       if (newToken) {
+        sentToken = newToken;
         const source = isRequest ? (replayableRequest as Request) : url;
         response = await send(source, newToken);
-        if (response.status !== 401) return response;
+        if (accountId() !== owner) throw new DOMException('账号已切换', 'AbortError');
+        if (response.status !== 401 || getAuthToken() !== sentToken) return response;
       }
     }
 
     // 2) 续期不可用/仍 401：清除失效令牌并通知外部（运行时=跳登录页）
-    unauthorizedHandled = true;
+    unauthorizedHandled = sentToken;
     handleUnauthorized();
     return response;
   };

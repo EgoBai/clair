@@ -28,7 +28,7 @@ function jsonResponse(body: unknown, init?: { ok?: boolean; status?: number }) {
 /** 指标源样例：两个年报期（倒序），外加一条季报（应被 annual 过滤） */
 const INDICATOR_ROWS = [
   {
-    REPORTDATE: '2025-12-31 00:00:00',
+    REPORTDATE: '2025-12-31 00:00:00', NOTICE_DATE: '2026-04-20',
     DATEMMDD: '年报',
     DATAYEAR: '2025',
     BASIC_EPS: 65.66,
@@ -38,7 +38,7 @@ const INDICATOR_ROWS = [
     SJLTZ: -4.53,
   },
   {
-    REPORTDATE: '2024-12-31 00:00:00',
+    REPORTDATE: '2024-12-31 00:00:00', NOTICE_DATE: '2025-04-20',
     DATEMMDD: '年报',
     DATAYEAR: '2024',
     BASIC_EPS: 68.64,
@@ -57,10 +57,10 @@ const INDICATOR_ROWS = [
 
 /** K 线样例：覆盖 2024 / 2025 年报期末的收盘价 */
 const KLINE_KLINES = [
-  '2024-12-30,1590.00,1600.00,1605.00,1590.00,10000,160000000',
-  '2024-12-31,1600.00,1605.00,1610.00,1595.00,12000,192600000',
-  '2025-12-30,1680.00,1680.00,1685.00,1675.00,8000,134400000',
-  '2025-12-31,1685.00,1700.00,1705.00,1680.00,10000,170000000',
+  '2025-04-20,1590.00,1600.00,1605.00,1590.00,10000,160000000',
+  '2025-04-21,1600.00,1605.00,1610.00,1595.00,12000,192600000',
+  '2026-04-20,1680.00,1680.00,1685.00,1675.00,8000,134400000',
+  '2026-04-21,1685.00,1700.00,1705.00,1680.00,10000,170000000',
 ];
 
 interface StubOpts {
@@ -113,16 +113,17 @@ describe('factorSeriesService (honest-data)', () => {
       expect(res.symbol).toBe('600519');
       expect(res.periods).toHaveLength(2);
       // 升序：2024 → 2025
-      expect(res.periods[0].date).toBe('2024-12-31');
-      expect(res.periods[1].date).toBe('2025-12-31');
+      expect(res.periods[0].date).toBe('2025-04-21');
+      expect(res.periods[1].date).toBe('2026-04-21');
 
       const p2024 = res.periods[0];
       const p2025 = res.periods[1];
 
-      // EP = EPS / 报告期收盘价
+      // EP = EPS / 披露后收盘价
+      expect(p2025.reportDate).toBe('2025-12-31');
       expect(p2025.ep).toBeCloseTo(65.66 / 1700, 6);
       expect(p2024.ep).toBeCloseTo(68.64 / 1605, 6);
-      // BP = BPS / 报告期收盘价
+      // BP = BPS / 披露后收盘价
       expect(p2025.bp).toBeCloseTo(195.36 / 1700, 6);
       expect(p2024.bp).toBeCloseTo(180.0 / 1605, 6);
       // ROE / 成长率直接来自指标源（净利润/净资产、同比）
@@ -144,20 +145,20 @@ describe('factorSeriesService (honest-data)', () => {
     it('仅年报被采纳（季报被过滤）', async () => {
       stubFetch();
       const res = await getFactorSeries('600519', 8);
-      expect(res.periods.map((p) => p.date)).toEqual(['2024-12-31', '2025-12-31']);
+      expect(res.periods.map((p) => p.date)).toEqual(['2025-04-21', '2026-04-21']);
     });
 
     it('报告期早于 K 线覆盖范围时诚实跳过该期', async () => {
-      // 仅保留 2025 年报期末收盘价，2024 期无对应收盘价 → 跳过
+      // 仅保留 2025 年报披露后收盘价，2024 期无对应收盘价 → 跳过
       stubFetch({
         klineRows: [
-          '2025-12-30,1680.00,1680.00,1685.00,1675.00,8000,134400000',
-          '2025-12-31,1685.00,1700.00,1705.00,1680.00,10000,170000000',
+          '2026-04-20,1680.00,1680.00,1685.00,1675.00,8000,134400000',
+          '2026-04-21,1685.00,1700.00,1705.00,1680.00,10000,170000000',
         ],
       });
       const res = await getFactorSeries('600519', 8);
       expect(res.periods).toHaveLength(1);
-      expect(res.periods[0].date).toBe('2025-12-31');
+      expect(res.periods[0].date).toBe('2026-04-21');
       expect(res.periods[0].ep).toBeCloseTo(65.66 / 1700, 6);
     });
   });

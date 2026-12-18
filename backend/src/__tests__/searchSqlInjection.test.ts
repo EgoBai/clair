@@ -16,7 +16,7 @@
  * mock 只替换上游 DB（getDb / isMemoryMode），路由与中间件全部 import 真身。
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import request from 'supertest';
+import request from './helpers/localRequest';
 
 const h = vi.hoisted(() => ({
   /** 生产路由实际生成的 SQL，按 await 顺序记录 */

@@ -3,7 +3,10 @@
  * 统一使用 astock_watchlist_v2 存储格式
  */
 
-import { useState, useCallback, useEffect } from 'react';
+import { message } from 'antd';
+import { toStockSymbol } from '../utils/symbolCode';
+import { useCallback } from 'react';
+import { useWatchlistGroups } from './useWatchlistGroups';
 
 export interface WatchlistItem {
   symbol: string;
@@ -23,8 +26,9 @@ export interface WatchlistGroup {
   sortIndex: number;
 }
 
-// 统一使用 astock_watchlist_v2
-const STORAGE_KEY = 'astock_watchlist_v2';
+function defaults():StoredGroup[] {
+  return [{ id: 'default', name: '默认分组', stocks: [], isDefault: true }];
+}
 
 interface StoredStock {
   symbol: string;
@@ -39,21 +43,6 @@ interface StoredGroup {
   name: string;
   stocks: StoredStock[];
   isDefault?: boolean;
-}
-
-function loadFromStorage<T>(key: string, fallback: T): T {
-  try {
-    const data = localStorage.getItem(key);
-    return data ? JSON.parse(data) : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-function saveToStorage<T>(key: string, data: T): void {
-  try {
-    localStorage.setItem(key, JSON.stringify(data));
-  } catch { /* quota exceeded */ }
 }
 
 // 从 astock_watchlist_v2 格式转换为 WatchlistItem[]
@@ -74,23 +63,18 @@ function convertToItems(groups: StoredGroup[]): WatchlistItem[] {
 }
 
 export function useWatchlistStore() {
-  const [groups, setGroups] = useState<StoredGroup[]>(() =>
-    loadFromStorage<StoredGroup[]>(STORAGE_KEY, [{ id: 'default', name: '默认分组', stocks: [], isDefault: true }])
-  );
-
-  // 从 groups 派生 items
+  const [groups, setGroups] = useWatchlistGroups(defaults);
   const items = convertToItems(groups);
-
-  // 持久化
-  useEffect(() => {
-    saveToStorage(STORAGE_KEY, groups);
-  }, [groups]);
 
   // 添加股票
   const add = useCallback((item: Omit<WatchlistItem, 'addedAt' | 'groupId'>, groupId = 'default') => {
     setGroups(prev => {
+      if (!prev.some(g => g.id === groupId)) {
+        if (groupId !== 'default') throw Error('目标分组不存在，请刷新核对');
+        prev = [...prev, ...defaults()];
+      }
       // 检查是否已存在
-      const exists = prev.some(g => g.stocks.some(s => s.symbol === item.symbol));
+      const exists = prev.some(g => g.stocks.some(s => toStockSymbol(s.symbol) === toStockSymbol(item.symbol)));
       if (exists) return prev;
 
       return prev.map(g => {
@@ -107,41 +91,46 @@ export function useWatchlistStore() {
         };
       });
     });
-  }, []);
+  }, [setGroups]);
 
   // 移除股票
   const remove = useCallback((symbol: string) => {
     setGroups(prev => prev.map(g => ({
       ...g,
-      stocks: g.stocks.filter(s => s.symbol !== symbol),
+      stocks: g.stocks.filter(s => toStockSymbol(s.symbol) !== toStockSymbol(symbol)),
     })));
-  }, []);
+  }, [setGroups]);
 
   // 判断是否在自选中
   const has = useCallback((symbol: string) => {
-    return groups.some(g => g.stocks.some(s => s.symbol === symbol));
+    return groups.some(g => g.stocks.some(s => toStockSymbol(s.symbol) === toStockSymbol(symbol)));
   }, [groups]);
 
   // 切换自选
   const toggle = useCallback((item: Omit<WatchlistItem, 'addedAt' | 'groupId'>) => {
-    if (has(item.symbol)) {
-      remove(item.symbol);
-      return false;
-    } else {
+    try {
+      if (has(item.symbol)) {
+        remove(item.symbol);
+        return false;
+      }
       add(item);
       return true;
+    } catch {
+      message.warning('自选未保存，请核对账号、清单和浏览器可用空间');
+      return has(item.symbol);
     }
   }, [has, remove, add]);
 
   // 移动到分组
   const moveToGroup = useCallback((symbol: string, groupId: string) => {
     setGroups(prev => {
+      if (!prev.some(g => g.id === groupId)) throw Error('目标分组不存在，未移动');
       let stockToMove: StoredStock | null = null;
       // 先从原分组移除
       const newGroups = prev.map(g => ({
         ...g,
         stocks: g.stocks.filter(s => {
-          if (s.symbol === symbol) {
+          if (toStockSymbol(s.symbol) === toStockSymbol(symbol)) {
             stockToMove = { ...s, groupId };
             return false;
           }
@@ -157,7 +146,7 @@ export function useWatchlistStore() {
       }
       return newGroups;
     });
-  }, []);
+  }, [setGroups]);
 
   return {
     items,

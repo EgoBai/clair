@@ -3,7 +3,10 @@
  * 支持浏览、创建、编辑、删除自定义策略模板
  */
 
-import React, { useState, useEffect, useCallback } from 'react';
+import { fundamentalKeys, fundamentals } from '@shared/fundamentals';
+import { requireOwner } from '../utils/accountStore';
+import { accountId } from '../utils/authToken';
+import React, { useRef, useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { apiFetch } from '../utils/api';
 import {
@@ -43,6 +46,7 @@ const AI_STRATEGY_DEGRADE_OPTS = {
 
 // 策略模板接口
 interface StrategyTemplate {
+  revision: string;
   id: number;
   name: string;
   name_en: string;
@@ -77,9 +81,7 @@ const CATEGORIES = [
 
 // 可筛选字段
 // 2026-12-15：先下架 daily_quotes 中不存在的 9 个字段（选到必然 unavailable），随后后端
-// 新建 stock_fundamentals 表并回填真实基本面数据（roe/roa/ps_ratio/eps/dividend_yield/
-// 流通市值/负债率/营收增长/利润增长），这些字段已真实可筛可排，故重新上架。
-// 与后端 /api/screener/fields 公布的口径保持一致（这里列 18 个常用字段）。
+// 与基本面证据使用同一单位。
 const FILTER_FIELDS = [
   { value: 'price', label: '最新价' },
   { value: 'change_percent', label: '涨跌幅' },
@@ -89,16 +91,8 @@ const FILTER_FIELDS = [
   { value: 'amplitude', label: '振幅' },
   { value: 'pe_ratio', label: '市盈率' },
   { value: 'pb_ratio', label: '市净率' },
-  { value: 'ps_ratio', label: '市销率' },
-  { value: 'market_cap', label: '总市值' },
-  { value: 'circulating_market_cap', label: '流通市值' },
-  { value: 'roe', label: '净资产收益率' },
-  { value: 'roa', label: '总资产收益率' },
-  { value: 'eps', label: '每股收益' },
-  { value: 'dividend_yield', label: '股息率' },
-  { value: 'debt_to_equity', label: '负债率' },
-  { value: 'revenue_growth', label: '营收增长率' },
-  { value: 'profit_growth', label: '净利润增长率' },
+  { value:'market_cap',label:'总市值（元）' },
+  ...fundamentalKeys.map(value=>({value,label:fundamentals[value][0]+'（'+fundamentals[value][1]+'）'})),
 ];
 
 // 运算符
@@ -116,6 +110,12 @@ const StrategyTemplatesPage: React.FC = () => {
   const navigate = useNavigate();
   
   // 状态
+  const owner = accountId();
+  const readId = useRef(0);
+  const ifMatch = (template: StrategyTemplate) => {
+    if (!template.revision) throw Error('策略版本缺失，请重新读取');
+    return {'If-Match': '"' + template.revision + '"'};
+  };
   const [templates, setTemplates] = useState<StrategyTemplate[]>([]);
   const [loading, setLoading] = useState(true);
   const [activeCategory, setActiveCategory] = useState('all');
@@ -138,10 +138,12 @@ const StrategyTemplatesPage: React.FC = () => {
 
   // 获取模板列表
   const fetchTemplates = useCallback(async () => {
+    const current = ++readId.current;
     setLoading(true);
     try {
       const resp = await apiFetch('/api/strategy-templates');
       const data = await resp.json();
+      if (current !== readId.current || owner !== accountId()) return;
       if (data.success) {
         setTemplates(data.data.templates || []);
       }
@@ -149,9 +151,9 @@ const StrategyTemplatesPage: React.FC = () => {
       console.error('获取策略模板失败:', e);
       message.error('获取策略模板失败');
     } finally {
-      setLoading(false);
+      if (current === readId.current) setLoading(false);
     }
-  }, []);
+  }, [owner]);
 
   useEffect(() => { fetchTemplates(); }, [fetchTemplates]);
 
@@ -300,14 +302,15 @@ const StrategyTemplatesPage: React.FC = () => {
         ? `/api/strategy-templates/${editingTemplate.id}`
         : '/api/strategy-templates';
       
+      requireOwner(owner);
       const resp = await apiFetch(url, {
         method: editingTemplate ? 'PUT' : 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...(editingTemplate ? ifMatch(editingTemplate) : {}) },
         body: JSON.stringify(payload)
       });
 
       const data = await resp.json();
-      if (data.success) {
+      if (data.success && data.data?.template && data.dataSource !== 'unavailable') {
         message.success(editingTemplate ? '策略更新成功' : '策略创建成功');
         setModalVisible(false);
         fetchTemplates();
@@ -315,50 +318,59 @@ const StrategyTemplatesPage: React.FC = () => {
         message.error(data.error || '保存失败');
       }
     } catch (e) {
-      console.error('保存策略失败:', e);
+      if (e instanceof Error) message.warning(e.message);
     }
   };
 
   // 删除模板
-  const handleDelete = async (id: number) => {
+  const handleDelete = async (template: StrategyTemplate) => {
+    const id = template.id;
     try {
+      requireOwner(owner);
       const resp = await apiFetch(`/api/strategy-templates/${id}`, {
-        method: 'DELETE'
+        method: 'DELETE', headers: ifMatch(template)
       });
       const data = await resp.json();
-      if (data.success) {
+      if (data.success && data.dataSource !== 'unavailable') {
         message.success('策略删除成功');
         fetchTemplates();
       } else {
         message.error(data.error || '删除失败');
       }
     } catch (e) {
-      console.error('删除策略失败:', e);
+      message.warning(e instanceof Error ? e.message : '删除失败');
     }
   };
 
   // 复制模板
   const handleClone = async (id: number) => {
     try {
+      requireOwner(owner);
       const resp = await apiFetch(`/api/strategy-templates/${id}/clone`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({})
       });
       const data = await resp.json();
-      if (data.success) {
+      if (data.success && data.data?.template && data.dataSource !== 'unavailable') {
         message.success('策略复制成功');
         fetchTemplates();
-      }
+      } else { message.warning('复制未保存，请核对策略和存储状态'); }
     } catch (e) {
-      console.error('复制策略失败:', e);
+      message.warning(e instanceof Error ? e.message : '复制失败');
     }
   };
 
   // 使用策略（跳转到筛选页）
   const handleUseTemplate = async (template: StrategyTemplate) => {
     // 记录使用次数
-    await apiFetch(`/api/strategy-templates/${template.id}/use`, { method: 'POST' });
+    try {
+      requireOwner(owner);
+      const response = await apiFetch(`/api/strategy-templates/${template.id}/use`, { method: 'POST' });
+      const data = await response.json();
+      if (!data.success || !data.data?.updated || data.dataSource === 'unavailable') throw Error('策略不可用');
+      requireOwner(owner);
+    } catch { message.warning('策略已变化或不可访问，请重新核对'); return; }
     
     // 跳转到筛选页
     navigate(`/screener?template=${template.id}`);
@@ -524,7 +536,7 @@ const StrategyTemplatesPage: React.FC = () => {
                         </Tooltip>
                         <Popconfirm
                           title="确定删除此策略？"
-                          onConfirm={() => handleDelete(template.id)}
+                          onConfirm={() => handleDelete(template)}
                         >
                           <Tooltip title="删除">
                             <Button 

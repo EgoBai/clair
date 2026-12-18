@@ -12,6 +12,8 @@
  * ## 判据（E5）
  *   realLatest = 19:00 前 → 今日之前最近交易日；19:00 后 → 今日（若开市）
  *   lagTradingDays = 开区间 (maxTradeDate, realLatest] 内的交易日数
+ *   --window N 同时检查截至应到日的 N 个交易日是否逐日有记录。缺一天即 FAIL。
+ *   不传 --window 沿用单点口径。窗口检查仅验证存在性，不能证明当日覆盖完整。
  *   PASS: lag <= --max-lag（默认 1）；WARN: 当年日历 provisional；
  *   FAIL: lag > maxLag；exit 2: 参数/环境错误（psql 不可用、连不上库、空表）
  *
@@ -62,8 +64,20 @@ const flag = (n: string) => argv.includes(`--${n}`);
 const JSON_OUT = flag('json');
 const PUBLISH = opt('publish') ?? (flag('publish') ? '/tmp/e5-freshness-snapshot.json' : undefined);
 const TICKET = opt('ticket');
-const MAX_LAG = Number(opt('max-lag') ?? '1');
-const SIMULATE_LAG = Number(opt('simulate-lag') ?? '0');
+function integerOption(name: string, fallback: number, min: number): number {
+  const raw = opt(name);
+  if (raw === undefined && !flag(name)) return fallback;
+  const value = Number(raw);
+  if (!raw || !/^\d+$/.test(raw) || !Number.isSafeInteger(value) || value < min || value > 1000) {
+    failEnv('--' + name + ' 需要 ' + min + ' 至 1000 的整数');
+  }
+  return value;
+}
+const MAX_LAG = integerOption('max-lag', 1, 0);
+const SIMULATE_LAG = integerOption('simulate-lag', 0, 0);
+const WINDOW = integerOption('window', 0, 1);
+const REQUIRE_COVERAGE = flag('require-coverage');
+if (REQUIRE_COVERAGE && !WINDOW) failEnv('--require-coverage 需要 --window');
 const PSQL = process.env.PSQL_BIN ?? 'psql';
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '../..');
@@ -88,17 +102,20 @@ function failEnv(msg: string): never {
 
 function query(sql: string): string[][] {
   try {
-    return execFileSync(PSQL, ['-d', DB_URL, '-t', '-A', '-F', '|', '-c', sql], {
+    return execFileSync(PSQL, ['-X', '-w', '-v', 'ON_ERROR_STOP=1', '-d', DB_URL, '-t', '-A', '-F', '|', '-c', sql], {
       encoding: 'utf8',
+      timeout: 30000,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, PGOPTIONS: '-c default_transaction_read_only=on -c statement_timeout=20000' },
       maxBuffer: 64 * 1024 * 1024,
     })
       .split('\n')
       .filter((l) => l.trim())
       .map((l) => l.split('|'));
   } catch (e) {
-    const err = e as { stderr?: Buffer | string; message?: string };
-    const detail = (err.stderr?.toString() || err.message || '').trim().split('\n').slice(0, 3).join(' ');
-    failEnv(`psql 执行失败（DB=${DB_URL.replace(/:[^:@/]+@/, ':***@')}）：${detail}`);
+    const err = e as { code?: string; status?: number };
+    // 不回显命令行、连接串或 libpq 错误中的凭据。
+    failEnv('psql 查询失败（' + (err.code ?? err.status ?? '未知错误') + '），请核对本机连接、表结构与权限');
   }
 }
 
@@ -111,9 +128,43 @@ const hourInTz = Number(
 const today = dateInMarketTz(now);
 const expected = hourInTz >= 19 ? latestTradingDay(today) : latestTradingDay(addDays(today, -1));
 
+// 日期只由交易所日历产生，不能从库内已有的行反推出应有交易日。
+const expectedDays: string[] = [];
+for (let date = expected; expectedDays.length < WINDOW; date = prevTradingDay(date)) {
+  expectedDays.unshift(date);
+}
+const windowColumn = WINDOW
+  ? `, string_agg(DISTINCT trade_date::text, ',') FILTER
+      (WHERE trade_date BETWEEN DATE '${expectedDays[0]}' AND DATE '${expected}')`
+  : '';
+// 按本批收盘源的股票 ID 集合复核。仅凭行数会漏掉“少一只、混入一只”的错误。
+// 兼容尚未迁移 details 列的旧库，缺少收盘回执时明确报未验证。
+const coverageSQL = REQUIRE_COVERAGE ? `
+  WITH verified AS (
+    SELECT DISTINCT ON (d->>'day') d->>'day' AS day, d->>'sha256' AS fingerprint
+      FROM collection_logs l
+      CROSS JOIN LATERAL jsonb_array_elements(to_jsonb(l)->'details'->'days') AS d
+     WHERE l.source = 'tencent_close' AND l.status='success'
+     ORDER BY d->>'day', l.id DESC
+  ), actual AS (
+    SELECT trade_date::text AS day,
+      encode(sha256(convert_to(string_agg(stock_id::text, ',' ORDER BY stock_id),'UTF8')),'hex') AS fingerprint,
+      count(*)-count(DISTINCT stock_id) AS duplicate_or_null
+    FROM daily_quotes WHERE trade_date BETWEEN DATE '${expectedDays[0]}' AND DATE '${expected}'
+    GROUP BY trade_date
+  )` : '';
+const coverageColumns = REQUIRE_COVERAGE ? `,
+   (SELECT string_agg(a.day, ',' ORDER BY a.day) FROM actual a JOIN verified v USING(day)
+      WHERE a.fingerprint IS DISTINCT FROM v.fingerprint OR a.duplicate_or_null>0),
+   (SELECT string_agg(a.day, ',' ORDER BY a.day) FROM actual a LEFT JOIN verified v USING(day) WHERE v.day IS NULL)` : '';
 const rows = query(
-  `SELECT max(trade_date)::text, count(*)::text FROM daily_quotes WHERE trade_date IS NOT NULL`,
+  `${coverageSQL} SELECT max(trade_date)::text, count(*)::text${windowColumn}${coverageColumns} FROM daily_quotes WHERE trade_date IS NOT NULL`,
 );
+const coverageMismatch=REQUIRE_COVERAGE?(rows[0]?.[3]??'').split(',').filter(Boolean):[];
+const unverifiedDays=REQUIRE_COVERAGE?(rows[0]?.[4]??'').split(',').filter(Boolean):[];
+if(REQUIRE_COVERAGE && rows[0]?.length!==5)failEnv('覆盖核对结果不完整');
+const seenDays = new Set((rows[0]?.[2] ?? '').split(','));
+const missingTradingDays = expectedDays.filter(date => !seenDays.has(date));
 if (!rows[0] || !rows[0][0] || rows[0][0] === '') {
   failEnv('daily_quotes 无任何 trade_date（空表或表不存在），无法判定及时性');
 }
@@ -129,7 +180,8 @@ if (simulated) {
   observed = cursor;
 }
 
-const precision = calendarPrecisionOfYear(Number(expected.slice(0, 4)));
+const precision = expectedDays.some(day => calendarPrecisionOfYear(Number(day.slice(0, 4))) === 'provisional')
+  ? 'provisional' : calendarPrecisionOfYear(Number(expected.slice(0, 4)));
 const lagTradingDays =
   observed >= expected ? 0 : tradingDaysStrictlyBetween(observed, expected) + 1;
 const formatted = observed !== observedRaw ? `${observed}(SIMULATED from ${observedRaw})` : observed;
@@ -147,12 +199,20 @@ const base = {
   marketTz: MARKET_TZ,
   nowInMarketTz: `${today} ${String(hourInTz).padStart(2, '0')}:00`,
   rowCount,
+  ...(WINDOW ? { windowTradingDays: WINDOW, missingTradingDays } : {}),
+  ...(REQUIRE_COVERAGE ? {coverageMismatch,unverifiedDays} : {}),
   ticket: TICKET ?? null,
 } as const;
 
 let verdict: 'PASS' | 'WARN' | 'FAIL';
 let reason = '';
-if (lagTradingDays > MAX_LAG) {
+if (missingTradingDays.length > 0) {
+  verdict = 'FAIL';
+  reason = `最近 ${WINDOW} 个应到交易日缺 ${missingTradingDays.join(', ')}`;
+} else if (coverageMismatch.length || unverifiedDays.length) {
+  verdict = 'FAIL';
+  reason = `证券集合不符 ${coverageMismatch.join(',') || '无'}，缺收盘核验 ${unverifiedDays.join(',') || '无'}`;
+} else if (lagTradingDays > MAX_LAG) {
   verdict = 'FAIL';
   reason = `lagTradingDays=${lagTradingDays} 超过 maxLag=${MAX_LAG}`;
 } else if (precision === 'provisional') {

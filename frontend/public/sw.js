@@ -1,4 +1,4 @@
-// 澄观 Clair — Service Worker v3
+// 澄观 Clair — Service Worker v4
 //
 // v2 的两个缺陷（已修）：
 //   1) STATIC_ASSETS 用的是站点根绝对路径（'/'、'/screener' ...）。本 SW 部署在
@@ -9,7 +9,7 @@
 //
 // 原则：缓存只用于离线兜底，绝不返回过期 HTML。
 
-const CACHE_NAME = 'clair-v3';
+const CACHE_NAME = 'clair-v4';
 
 // 作用域相对路径：SW 位于 /clair/sw.js，registration.scope 即 /clair/。
 const scopeUrl = (p) => new URL(p, self.registration.scope).href;
@@ -30,7 +30,7 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => /^clair-v[0-9]+$/.test(k) && k !== CACHE_NAME).map((k) => caches.delete(k))))
   );
   self.clients.claim();
 });
@@ -54,21 +54,8 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 2) 同源接口：network-first，仅缓存 2xx。
-  if (url.pathname.includes('/api/')) {
-    event.respondWith(
-      fetch(req)
-        .then((res) => {
-          if (res.ok) {
-            const clone = res.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
-          }
-          return res;
-        })
-        .catch(() => caches.match(req).then((c) => c || new Response('', { status: 503 })))
-    );
-    return;
-  }
+  // 同一 URL 的响应可能属于另一账号，API 及带认证的请求永不进共享 Cache Storage。
+  if (url.pathname.includes('/api/') || req.headers.has('Authorization')) return;
 
   // 3) 其余静态资源（带 hash 的 JS/CSS/图标）：stale-while-revalidate，仅缓存 2xx。
   event.respondWith(

@@ -747,7 +747,7 @@ describe('requestLogger 中间件（生产：middleware/requestLogger.ts:99）',
 
     const context = parseLogContext(output);
     // middleware/requestLogger.ts:62-65 maskSensitiveValue：首2 + **** + 尾2
-    expect(context.query.token).toBe('se****23');
+    expect(context.query.token).toBe('****');
     expect(context.query.symbol).toBe('600519');
     // 4xx 记录脱敏后的请求头（L140-145）
     expect(context.headers['x-trace-id']).toBe('q-1');
@@ -768,8 +768,8 @@ describe('requestLogger 中间件（生产：middleware/requestLogger.ts:99）',
     res.emit('finish');
 
     const context = parseLogContext(String(logSpy.mock.calls[0][0]));
-    expect(context.query.Token).toBe('se****56');
-    expect(context.query.APIKEY).toBe('ke****45');
+    expect(context.query.Token).toBe('****');
+    expect(context.query.APIKEY).toBe('****');
     expect(context.query.Symbol).toBe('600519');
   });
 
@@ -799,7 +799,7 @@ describe('requestLogger 中间件（生产：middleware/requestLogger.ts:99）',
     res.emit('finish');
 
     const context = parseLogContext(logSpy.mock.calls[0][0]);
-    expect(context.headers.authorization).toBe('Be****23');
+    expect(context.headers.authorization).toBe('****');
     expect(context.headers['x-trace-id']).toBe('h-1');
   });
 });

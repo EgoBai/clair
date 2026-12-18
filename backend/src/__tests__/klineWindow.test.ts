@@ -15,7 +15,7 @@
  */
 
 import { describe, it, expect, vi } from 'vitest';
-import request from 'supertest';
+import request from './helpers/localRequest';
 import express from 'express';
 
 // 30 根连续日K（2026-06-01 ~ 2026-06-30，仅验证排序窗口，不依赖真实交易日历）

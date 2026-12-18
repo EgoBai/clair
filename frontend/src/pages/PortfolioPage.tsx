@@ -4,11 +4,13 @@
  * 参考雪球投资组合功能
  */
 
-import { useState, useCallback, useEffect, useMemo } from 'react';
+import { requireOwner } from '../utils/accountStore';
+import { accountId } from '../utils/authToken';
+import { useRef, useState, useCallback, useEffect, useMemo } from 'react';
 import {
   Card, Row, Col, Table, Tag, Button, Statistic, Space, Typography,
-  Modal, Form, Input, InputNumber, Select, Popconfirm, Tooltip,
-  Divider,
+  Modal, Form, Input, InputNumber, Popconfirm, Tooltip,
+  Divider, message,
 } from 'antd';
 import {
   PieChart, Pie, Cell, ResponsiveContainer, Tooltip as RTooltip,
@@ -22,7 +24,6 @@ import { formatNumber, formatChangePercent, formatTurnover } from '../utils/form
 import { LoadingStateDetail, EmptyState, ErrorState } from '../components/Common/StateComponents';
 
 const { Title, Text } = Typography;
-const { Option } = Select;
 
 // ==================== 类型 ====================
 
@@ -32,26 +33,29 @@ interface Position {
   name: string;
   quantity: number;
   costPrice: number;
-  currentPrice: number;
-  marketValue: number;
+  currentPrice: number | null;
+  marketValue: number | null;
   costTotal: number;
-  profit: number;
-  profitPercent: number;
-  weight: number;
+  profit: number | null;
+  profitPercent: number | null;
+  weight: number | null;
   buyDate: string;
   notes: string;
 }
 
 interface Portfolio {
+  revision: string;
+  quoteDate: string | null;
+  storageNote: string;
   id: number;
   name: string;
   description: string;
   totalCost: number;
-  totalMarketValue: number;
-  totalProfit: number;
-  totalProfitPercent: number;
+  totalMarketValue: number | null;
+  totalProfit: number | null;
+  totalProfitPercent: number | null;
   cashBalance: number;
-  totalValue: number;
+  totalValue: number | null;
   positions: Position[];
   allocation: { name: string; value: number; weight: number }[];
   createdAt: string;
@@ -61,21 +65,18 @@ interface Portfolio {
 
 const PIE_COLORS = ['#3B82F6', '#EF4444', '#22C55E', '#F59E0B', '#8B5CF6', '#EC4899', '#06B6D4', '#84CC16', '#F97316', '#6B7280'];
 
-// 行业归类（用于资产配置聚合）
-const INDUSTRY: Record<string, string> = {
-  '600519': '白酒',
-  '000858': '白酒',
-  '300750': '动力电池',
-  '600036': '银行',
-  '000001': '银行',
-};
-
 // ==================== 组件 ====================
 
 function PortfolioPage() {
+  const owner = accountId();
+  const loadingId = useRef(0);
+  const writeError = useCallback((error: unknown) => {
+    if (owner === accountId() && error instanceof Error) message.warning(error.message || '提交失败，请先核对组合');
+  }, [owner]);
   const [portfolio, setPortfolio] = useState<Portfolio | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [editModalOpen, setEditModalOpen] = useState(false);
   const [editingPosition, setEditingPosition] = useState<Position | null>(null);
@@ -84,79 +85,104 @@ function PortfolioPage() {
 
   // 加载投资组合
   const loadPortfolio = useCallback(async () => {
+    const current = ++loadingId.current;
     setLoading(true);
     setError(null);
     try {
       // 先获取列表
       const listRes = await apiService.getPortfolios();
+      if (current !== loadingId.current || owner !== accountId()) return;
       if (!listRes.success) {
         setPortfolio(null);
         setError('投资组合加载失败：后端返回 success=false');
         return;
       }
       const listData = listRes.data as { portfolios?: Portfolio[] };
-      const list = Array.isArray(listData?.portfolios) ? listData.portfolios : [];
+      if (!Array.isArray(listData?.portfolios)) throw Error('没有收到有效的组合清单');
+      const list = listData.portfolios;
       if (list.length === 0) {
         // 真实接口返回空组合 → 如实置空；这是「没有组合」，不是接口失败
         setPortfolio(null);
         return;
       }
       const detailRes = await apiService.getPortfolio(list[0].id);
+      if (current !== loadingId.current || owner !== accountId()) return;
       if (!detailRes.success || !detailRes.data) {
         setPortfolio(null);
         setError('投资组合加载失败：组合详情接口未返回数据');
         return;
       }
-      setPortfolio(detailRes.data as Portfolio);
+      const detail = detailRes.data as Portfolio;
+      if (detail.id !== list[0].id || !detail.revision || !Array.isArray(detail.positions))
+        throw Error('组合标识、版本或持仓缺失，请刷新核对');
+      setPortfolio(detail);
     } catch (err: unknown) {
+      if (current !== loadingId.current || owner !== accountId()) return;
       // 接口失败要区分于「空组合」：失败显示错误态与原因，不伪装成未接入/无数据
       setPortfolio(null);
       const reason = err instanceof Error && err.message ? err.message : '后端接口不可用';
       setError(`投资组合加载失败：${reason}`);
     } finally {
-      setLoading(false);
+      if (current === loadingId.current) setLoading(false);
     }
-  }, []);
+  }, [owner]);
 
   useEffect(() => {
     loadPortfolio();
-  }, [loadPortfolio]);
+  }, [loadPortfolio, owner]);
+
+  async function createFirst(values: {name:string; cashBalance:number}) {
+    if (creating) return;
+    try {
+      requireOwner(owner);
+      setCreating(true);
+      await apiService.createPortfolio(values.name.trim(), '', values.cashBalance);
+      requireOwner(owner);
+      await loadPortfolio();
+    } catch (err) { writeError(err); }
+    finally { setCreating(false); }
+  }
 
   // 添加持仓
   const handleAdd = useCallback(async () => {
     try {
       const values = await form.validateFields();
       if (!portfolio) return;
-      await apiService.addPosition(portfolio.id, values);
+      requireOwner(owner);
+      await apiService.addPosition(portfolio.id, values, portfolio.revision);
       setAddModalOpen(false);
       form.resetFields();
       await loadPortfolio();
     } catch (err) {
-      // form validation error
+      writeError(err);
     }
-  }, [portfolio, form, loadPortfolio]);
+  }, [portfolio, form, loadPortfolio, owner, writeError]);
 
   // 删除持仓
   const handleDelete = useCallback(async (symbol: string) => {
     if (!portfolio) return;
-    await apiService.deletePosition(portfolio.id, symbol);
-    await loadPortfolio();
-  }, [portfolio, loadPortfolio]);
+    try {
+      requireOwner(owner);
+      await apiService.deletePosition(portfolio.id, symbol, portfolio.revision);
+      await loadPortfolio();
+    } catch (err) { writeError(err); }
+  }, [portfolio, loadPortfolio, owner, writeError]);
 
   // 编辑持仓
   const handleEdit = useCallback(async () => {
     try {
       const values = await editForm.validateFields();
       if (!portfolio || !editingPosition) return;
-      await apiService.updatePosition(portfolio.id, editingPosition.symbol, values);
+      requireOwner(owner);
+      await apiService.updatePosition(portfolio.id, editingPosition.symbol, values, portfolio.revision);
       setEditModalOpen(false);
       setEditingPosition(null);
       editForm.resetFields();
       await loadPortfolio();
     } catch (err) {
-      // form validation error
+      writeError(err);
     }
-  }, [portfolio, editingPosition, editForm, loadPortfolio]);
+  }, [portfolio, editingPosition, editForm, loadPortfolio, owner, writeError]);
 
   // 持仓表格列
   const columns = [
@@ -164,7 +190,7 @@ function PortfolioPage() {
       title: '股票',
       key: 'stock',
       width: 140,
-      render: (_: unknown, r: Position) => (
+      render: (_: unknown, r: Position) => r.profit == null || r.profitPercent == null ? '—' : (
         <Space direction="vertical" size={0}>
           <Text strong>{r.name}</Text>
           <Text type="secondary" style={{ fontSize: 12 }}>{r.symbol}</Text>
@@ -190,20 +216,20 @@ function PortfolioPage() {
       dataIndex: 'currentPrice',
       key: 'currentPrice',
       width: 80,
-      render: (v: number) => formatNumber(v),
+      render: (v: number | null) => v == null ? '—' : formatNumber(v),
     },
     {
       title: '市值',
       dataIndex: 'marketValue',
       key: 'marketValue',
       width: 100,
-      render: (v: number) => formatTurnover(v),
+      render: (v: number | null) => v == null ? '—' : formatTurnover(v),
     },
     {
       title: '盈亏',
       key: 'profit',
       width: 120,
-      render: (_: unknown, r: Position) => (
+      render: (_: unknown, r: Position) => r.profit == null || r.profitPercent == null ? '—' : (
         <Space direction="vertical" size={0}>
           <Text style={{ color: r.profit >= 0 ? '#EF4444' : '#22C55E' }}>
             {r.profit >= 0 ? '+' : ''}{r.profit.toFixed(2)}
@@ -219,7 +245,7 @@ function PortfolioPage() {
       dataIndex: 'weight',
       key: 'weight',
       width: 80,
-      render: (v: number) => `${v}%`,
+      render: (v: number | null) => v == null ? '—' : `${v}%`,
     },
     {
       title: '买入日期',
@@ -236,6 +262,7 @@ function PortfolioPage() {
           <Tooltip title="编辑">
             <Button
               type="text"
+              aria-label={`编辑${r.name}持仓`}
               icon={<EditOutlined />}
               onClick={() => {
                 setEditingPosition(r);
@@ -281,31 +308,48 @@ function PortfolioPage() {
         <Card>
           <EmptyState
             title="暂无投资组合"
-            description="后端返回的投资组合列表为空。创建组合后可在此查看持仓与收益。"
+            description="创建组合后可在此查看持仓与收益。"
           />
+          <Form layout="vertical" onFinish={createFirst} style={{maxWidth:420,margin:'0 auto'}}>
+            <Form.Item label="组合名称" name="name" rules={[{required:true,whitespace:true}]}>
+              <Input maxLength={50} />
+            </Form.Item>
+            <Form.Item label="初始现金（元）" name="cashBalance" rules={[{required:true}]}>
+              <InputNumber min={0} max={1e12} precision={2} style={{width:'100%'}} />
+            </Form.Item>
+            <Button type="primary" htmlType="submit" loading={creating}>创建组合</Button>
+          </Form>
         </Card>
       ) : (
         <>
+          <p>{portfolio.name} · {portfolio.storageNote}
+            {portfolio.quoteDate && ` · 行情日 ${portfolio.quoteDate}`}
+          </p>
+          {portfolio.totalValue == null && <p role="status">部分持仓缺少当日价格，仅展示已知持仓，暂不汇总市值、盈亏与资产配置。</p>}
           {/* 组合概览 */}
           <Row gutter={16} style={{ marginBottom: 16 }}>
             <Col span={4}>
               <Card>
+                {portfolio.totalValue == null ? <Statistic title="总资产" value="—" /> : (
                 <Statistic
                   title="总资产"
                   value={portfolio.totalValue}
                   prefix="¥"
                   formatter={(v) => String(Number(v).toLocaleString())}
                 />
+                )}
               </Card>
             </Col>
             <Col span={4}>
               <Card>
+                {portfolio.totalMarketValue == null ? <Statistic title="持仓市值" value="—" /> : (
                 <Statistic
                   title="持仓市值"
                   value={portfolio.totalMarketValue}
                   prefix="¥"
                   formatter={(v) => String(Number(v).toLocaleString())}
                 />
+                )}
               </Card>
             </Col>
             <Col span={4}>
@@ -320,6 +364,7 @@ function PortfolioPage() {
             </Col>
             <Col span={4}>
               <Card>
+                {portfolio.totalProfit == null ? <Statistic title="总盈亏" value="—" /> : (
                 <Statistic
                   title="总盈亏"
                   value={portfolio.totalProfit}
@@ -328,10 +373,12 @@ function PortfolioPage() {
                   valueStyle={{ color: portfolio.totalProfit >= 0 ? '#EF4444' : '#22C55E' }}
                   suffix="元"
                 />
+                )}
               </Card>
             </Col>
             <Col span={4}>
               <Card>
+                {portfolio.totalProfitPercent == null ? <Statistic title="收益率" value="—" /> : (
                 <Statistic
                   title="收益率"
                   value={portfolio.totalProfitPercent}
@@ -340,6 +387,7 @@ function PortfolioPage() {
                   prefix={portfolio.totalProfitPercent >= 0 ? <RiseOutlined /> : <FallOutlined />}
                   valueStyle={{ color: portfolio.totalProfitPercent >= 0 ? '#EF4444' : '#22C55E' }}
                 />
+                )}
               </Card>
             </Col>
             <Col span={4}>
@@ -464,6 +512,7 @@ function PortfolioPage() {
       {/* 编辑持仓弹窗 */}
       <Modal
         title="编辑持仓"
+        okText="保存持仓"
         open={editModalOpen}
         onOk={handleEdit}
         onCancel={() => { setEditModalOpen(false); setEditingPosition(null); editForm.resetFields(); }}

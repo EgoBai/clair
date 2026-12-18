@@ -27,6 +27,17 @@ BACKEND_PORT=${CLAIR_BACKEND_PORT:-3001}
 FRONTEND_PORT=${CLAIR_FRONTEND_PORT:-5173}
 WAIT=${CLAIR_DEV_WAIT:-90}
 
+for port in "$BACKEND_PORT" "$FRONTEND_PORT"; do
+  if ! [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] || (( port > 65535 )); then
+    echo "端口应为 1 至 65535" >&2
+    exit 1
+  fi
+done
+if [[ "$BACKEND_PORT" == "$FRONTEND_PORT" ]]; then
+  echo "前后端需使用不同端口" >&2
+  exit 1
+fi
+
 BE_PID=/tmp/clair-dev-backend-$BACKEND_PORT.pid
 FE_PID=/tmp/clair-dev-frontend-$FRONTEND_PORT.pid
 BE_LOG=/tmp/clair-dev-backend-$BACKEND_PORT.log
@@ -75,7 +86,7 @@ else
   # 记录 42891，监听者 42903）。那样 down.sh 杀包装进程只能算"碰巧干净"，
   # 一旦包装进程先退出，子进程就成孤儿、PID 文件彻底失准。
   # --import tsx 让 node 原地装载 TS 支持，单进程，pid 即监听者。
-  ( cd "$ROOT/backend" && PORT="$BACKEND_PORT" exec nohup node --import tsx src/index.ts ) >"$BE_LOG" 2>&1 &
+  ( cd "$ROOT/backend" && CLAIR_SYNC_MODE="${CLAIR_SYNC_MODE:-full}" HOST=127.0.0.1 PORT="$BACKEND_PORT" exec nohup node --import tsx src/index.ts ) >"$BE_LOG" 2>&1 &
   echo $! >"$BE_PID"
   TRACKED_PIDS+=("$(cat "$BE_PID")")
 fi
@@ -107,7 +118,7 @@ else
   fi
   echo "START 前端 --port $FRONTEND_PORT → $FE_LOG"
   # --strictPort：5173 被占时让 vite 立刻失败，而不是静默换到 5174 让人以为起对了
-  ( cd "$ROOT/frontend" && exec nohup ./node_modules/.bin/vite --port "$FRONTEND_PORT" --strictPort --host 127.0.0.1 ) >"$FE_LOG" 2>&1 &
+  ( cd "$ROOT/frontend" && CLAIR_BACKEND_PORT="$BACKEND_PORT" exec nohup ./node_modules/.bin/vite --port "$FRONTEND_PORT" --strictPort --host 127.0.0.1 ) >"$FE_LOG" 2>&1 &
   echo $! >"$FE_PID"
   TRACKED_PIDS+=("$(cat "$FE_PID")")
 fi

@@ -1,304 +1,104 @@
-# 澄观 Clair · AI-native 投研助手
+# 澄观 Clair
 
-基于 **React 18 + TypeScript + Vite + Ant Design 5 + ECharts** 的 A 股行情分析与投研平台。接入**真实大模型**（非规则引擎）驱动全部 AI 能力，并以**游戏化体验闭环（探索 → 求证 → 决策 → 复盘 → 成长）**串联个股研究、风险管理和社区协作，提供实时行情、技术分析、量化策略、AI 智能分析等一站式投资工具。
+面向个人投资者的 A 股研究工作台。用市场与公司数据发现问题，从研报和资料中核实，写下带反证条件的观点，回到档案持续复查。AI 的回答应能回到证据，观点和最终判断归用户。部分能力仍在本地验证。
 
-## ✨ 核心功能
+[开发计划](PLAN.md) · [设计基线](DESIGN.md) · [产品方向](design/research-first-reframe.md) · [协作入口](AGENTS.md) · [历史决策](DECISION_LOG.md)
 
-### 📊 数据展示
-- **实时行情** - WebSocket 实时推送（1-5秒更新）
-- **K 线图表** - 多周期切换（5m/15m/60m/日/周/月）
-- **分时图** - 实时价格曲线 + 均价线
-- **技术指标** - MACD / KDJ / RSI / BOLL / EMA
-- **资金流向** - 主力/超大单/大单/中单/小单
-- **行业热力图** - 板块涨跌一览
-- **大宗交易** - 折溢价分析、营业部追踪
-- **股东增减持** - 增/减/新/退 四类变动
-- **限售解禁** - 日历可视化、市值排行
+## 本地运行
 
-### 🔍 选股工具
-- **智能搜索** - 8级匹配 + 拼音首字母 (`⌘K`)
-- **自选股** - 分组管理、拖拽排序
-- **选股器** - 25+ 筛选条件，预设策略模板
-- **高级筛选** - AND/OR 逻辑组合，技术指标条件
-- **AI 智能选股** - 5种策略（价值/成长/技术/动量/逆向）
-
-### 📈 量化分析
-- **策略回测** - 均线交叉 / RSI / MACD 三种策略
-- **风险指标** - 夏普比率、最大回撤、波动率
-- **交易统计** - 胜率、盈亏比、连续盈亏
-- **投资组合** - 持仓管理、资产配置、盈亏分析
-
-### 🤖 AI 智能
-- **市场解读** - 自动生成行情分析报告
-- **止盈止损** - ATR/均线/百分比三种方法
-- **板块轮动** - 四阶段判断 + 动量评分
-- **AI 个股诊断** - 5维度评分 + 四档评级
-- **智能预警建议** - AI 自动推荐预警规则
-- **复权处理** - 前复权/后复权/不复权
-
-### 💬 社交与资讯
-- **新闻资讯** - 5大分类、情感分析
-- **社交讨论** - 投资观点分享、热度排行
-- **预警系统** - 价格/涨跌幅/成交量预警
-
-## 🏗️ 技术架构
-
-```
-┌─────────────────────────────────────────────────────┐
-│                    前端 (React 18)                     │
-│  ┌──────────┐ ┌──────────┐ ┌──────────┐ ┌─────────┐ │
-│  │  Pages   │ │Components│ │  Hooks   │ │  Store  │ │
-│  │ 14 页面  │ │ Charts   │ │WebSocket │ │ Zustand │ │
-│  └──────────┘ │ Common   │ │Shortcuts │ │persist  │ │
-│               │ Layout   │ │ Gestrue  │ └─────────┘ │
-│               │ Stock    │ └──────────┘             │
-│               └──────────┘                          │
-│  ┌──────────────────────────────────────────────┐   │
-│  │  Services: API / WebSocket / Push / Offline  │   │
-│  └──────────────────────────────────────────────┘   │
-│  ┌──────────────────────────────────────────────┐   │
-│  │  Utils: Theme / Perf / A11y / i18n / Export  │   │
-│  └──────────────────────────────────────────────┘   │
-└─────────────────────────────────────────────────────┘
-                          ↕ HTTP / WS
-┌─────────────────────────────────────────────────────┐
-│                   后端 (Express/Node)                 │
-│  ┌──────────┐ ┌──────────┐ ┌──────────┐ ┌─────────┐ │
-│  │  API层   │ │ 中间件层  │ │ 工具层   │ │ 数据层  │ │
-│  │ 15+ 路由 │ │安全/限流 │ │搜索/缓存│ │DB/WS   │ │
-│  │          │ │验证/CSRF │ │回测/AI  │ │同步    │ │
-│  └──────────┘ └──────────┘ └──────────┘ └─────────┘ │
-└─────────────────────────────────────────────────────┘
-                          ↕
-┌─────────────────────────────────────────────────────┐
-│                    数据层                              │
-│  ┌──────────┐ ┌──────────┐ ┌──────────┐            │
-│  │PostgreSQL│ │  Redis   │ │ WebSocket│            │
-│  │ 主数据库  │ │ 缓存层   │ │ 实时推送  │            │
-│  └──────────┘ └──────────┘ └──────────┘            │
-│  ┌──────────────────────────────────────────┐      │
-│  │  数据源: 新浪/腾讯/东方财富              │      │
-│  └──────────────────────────────────────────┘      │
-└─────────────────────────────────────────────────────┘
-```
-
-### 前端技术栈
-| 技术 | 用途 |
-|------|------|
-| React 18 | UI 框架 |
-| TypeScript 5 | 类型安全 |
-| Ant Design 5 | UI 组件库 |
-| ECharts | 数据可视化 |
-| Recharts | 轻量图表 |
-| Zustand | 状态管理 |
-| React Router 6 | 路由 |
-| Axios | HTTP 请求 |
-| Vite 8 | 构建工具（当前 ^8.0.10） |
-
-### 后端技术栈
-| 技术 | 用途 |
-|------|------|
-| Node.js + Express | 服务器框架 |
-| PostgreSQL | 主数据库 |
-| WebSocket | 实时通信 |
-| Joi | 输入验证 |
-| JWT | 身份认证 |
-
-## 🚀 快速开始
+- `frontend/` 为 React、Vite 与 TypeScript 前端，`backend/` 为本地 Express API，持久数据用 PostgreSQL。`shared/` 存放共享契约。`clair-worker/` 有独立路由和数据源。Pages 构建为展示模式，不能验证本地后台或个人数据同步。
+- 使用与 CI 一致且符合各包 engines 的 Node.js 与 npm，准备本机 PostgreSQL、`psql` 和隔离的开发库。分别在根目录、`backend`、`frontend` 执行 `npm ci`。参考 [.env.example](.env.example) 仅把必要变量填入各自应用目录的本地环境，尤其是 `backend/.env` 的 `DATABASE_URL` 和随机 `JWT_SECRET`。不要将占位值当作有效配置。Vite 客户端变量均可被查看。
+- **启动后端可能写库并启动周期采集。** 只读检查跳过启动。完整联调须先核实目标库、身份、来源和外部调用权限。无数据库或无模型时仅验证相应的降级路径。浏览器本地记录需要另行备份。
 
 ```bash
-# 克隆项目
-git clone <repository-url>
-cd a-stock-website
-
-# 安装依赖
-npm install
-
-# 配置环境变量
-cp frontend/.env.example frontend/.env
-cp backend/src/.env.example backend/src/.env
-
-# 启动开发服务器
-npm run dev
-
-# 运行测试
-npm test
-
-# 构建生产版本
-npm run build
+bash scripts/dev/up.sh
+# 默认前端 http://127.0.0.1:5173 ，后端 http://127.0.0.1:3001/health
+bash scripts/dev/down.sh
 ```
 
-## 📁 项目结构
+自定义端口时在两个命令前都提供 `CLAIR_BACKEND_PORT=3471 CLAIR_FRONTEND_PORT=5271`，Vite 的 API、WebSocket 和健康代理会跟随后端端口。停止脚本无参数时只处理默认组，单独指定一个端口时只处理该端口。使用其他启动入口时显式设置 `HOST=127.0.0.1`，避免监听所有网卡。
 
-```
-a-stock-website/
-├── frontend/                 # 前端应用
-│   ├── src/
-│   │   ├── components/       # 组件
-│   │   │   ├── Charts/       # 图表组件 (8个)
-│   │   │   ├── Common/       # 通用组件 (8个)
-│   │   │   ├── Layout/       # 布局组件
-│   │   │   ├── Market/       # 市场组件
-│   │   │   ├── Mobile/       # 移动端组件
-│   │   │   └── Stock/        # 股票组件
-│   │   ├── pages/            # 页面组件 (24+，含 _archived 归档页)
-│   │   ├── hooks/            # 自定义 Hooks (8个)
-│   │   ├── services/         # API/WS 服务
-│   │   ├── store/            # Zustand Store
-│   │   ├── utils/            # 工具函数
-│   │   ├── i18n/             # 国际化
-│   │   └── __tests__/        # 前端测试 (13个)
-│   ├── e2e/                  # E2E 测试
-│   └── vite.config.ts
-├── backend/                  # 后端应用
-│   └── src/
-│       ├── api/              # API 路由 (15个)
-│       ├── middleware/        # 中间件 (5个)
-│       ├── utils/            # 工具类 (7个)
-│       ├── indicators/       # 技术指标
-│       ├── db/               # 数据库
-│       ├── websocket/        # WebSocket
-│       ├── docs/             # API 文档
-│       └── __tests__/        # 后端测试 (17个)
-├── shared/                   # 共享类型/工具
-├── data-collector/           # 数据采集服务
-├── knowledge-base/           # 知识库
-│   ├── design/               # 设计文档 (14篇)
-│   └── patterns/             # 设计模式 (8篇)
-├── docs/                     # 项目文档
-│   ├── COMPONENT-API.md      # 组件 API 文档
-│   ├── DEPLOYMENT.md         # 部署指南
-│   ├── CONTRIBUTING.md       # 贡献指南
-│   └── USER-MANUAL.md        # 用户手册
-├── CHANGELOG.md              # 变更日志
-└── README.md
-```
+## 本机行情采集
 
-## ⌨️ 快捷键
+`CLAIR_SYNC_MODE=off bash scripts/dev/up.sh` 可在不采集行情的情况下浏览，其他功能仍可写库。默认本机启动脚本以 `full` 模式运行，连接 PostgreSQL 后沿用原来的 10 秒首轮、5 分钟轮询。进程停止期间没有后台作业。再次启动时核对近 12 个应到日，完整则跳过日线请求，缺失才从最早未核验日查到最近收盘。正常复查至少间隔 15 分钟，失败后间隔 1 小时。直接启动后端请显式设置 `CLAIR_SYNC_MODE=full` 以启用这一行为。`realtime` 只刷新实时行情。以上都不创建系统定时任务。
 
-| 快捷键 | 功能 |
-|--------|------|
-| `⌘/Ctrl + K` | 聚焦搜索框 |
-| `/` | 聚焦搜索框 (GitHub 风格) |
-| `Esc` | 关闭弹窗 / 取消搜索 |
-| `Alt + 1` | 跳转首页 |
-| `Alt + 2` | 跳转股票列表 |
-| `Alt + 3` | 跳转行情分析 |
-| `Alt + T` | 循环切换主题 |
-
-## 📊 测试覆盖
-
-| 模块 | 测试文件 | 用例数 |
-|------|---------|--------|
-| 技术指标 | `indicators.test.ts` | 25+ |
-| 搜索引擎 | `search.test.ts` | 20+ |
-| 查询缓存 | `queryCache.test.ts` | 15+ |
-| 自选股 | `watchlist.test.ts` | 15+ |
-| 回测引擎 | `backtest.test.ts` | 20+ |
-| 投资组合 | `portfolio.test.ts` | 10+ |
-| 新闻 | `news.test.ts` | 10+ |
-| 复权引擎 | `exRights.test.ts` | 25+ |
-| AI 分析 | `aiMarketAnalysis.test.ts` | 15+ |
-| 安全加固 | `securityEnhanced.test.ts` | 20+ |
-| 数据校验 | `dataValidation.test.ts` | 15+ |
-| API 集成 | `api-integration.test.ts` | 15+ |
-| 前端格式化 | `formatters.test.ts` | 20+ |
-| 组件 | `components.test.tsx` | 15+ |
-| 快捷键 | `shortcuts.test.ts` | 10+ |
-| 无障碍 | `accessibility.test.ts` | 15+ |
-| 性能 | `performance.test.ts` | 10+ |
-| Web Vitals | `webVitals.test.ts` | 15+ |
-| 离线模式 | `offline.test.ts` | 10+ |
-| 快照 | `snapshots.test.tsx` | 15+ |
-| 图表系统 | `chartSystem.test.ts` | 25+ |
-| 空状态+错误 | `emptyStates.test.tsx` | 30+ |
-| 大宗交易+AI选股 | `blockTradesAndAI.test.ts` | 37 |
-| 渲染优化 | `renderOptimize.test.ts` | 24 |
-| 盘口 | `orderBook.test.ts` | 11 |
-| 融资融券 | `margin.test.ts` | 11 |
-| 龙虎榜 | `topTraders.test.ts` | 13 |
-| 财务报表 | `financials.test.ts` | 12 |
-| 股票对比 | `stockCompare.test.ts` | 8 |
-| 行业板块 | `sectorAnalysis.test.ts` | 10 |
-| 用户系统 | `user.test.ts` | 15 |
-| 性能监控 | `performanceMonitor.test.ts` | 10 |
-| 数据源 | `dataSource.test.ts` | 10 |
-| **合计（早期快照·已过时）** | **36 个测试文件** | **439+ 用例（实际 857 文件）** |
-
-## 📖 知识库
-
-项目内置了 37 篇设计文档，记录了架构决策和最佳实践：
-
-### 设计文档 (18篇)
-- K线图设计、搜索优化、WebSocket集成、自选股系统、回测引擎、投资组合管理、复权设计、AI分析设计、安全加固、性能优化、测试策略、分时图设计、社交功能、高级筛选器、大宗交易设计、增减持/解禁设计、AI选股设计、渲染性能设计
-
-### 设计模式 (8篇)
-- WebSocket集成模式、WebSocket容灾、前端状态管理、PWA/移动端、数据异常检测、离线模式、安全加固模式、高级筛选器模式
-
-## 📜 版本历史 / Version History
-
-完整变更日志见 [CHANGELOG.md](./CHANGELOG.md)。
-
-### 近期战略里程碑
-- **内核完成 R301–R400（百轮迭代）**：~19,215 行代码、100+ 功能模块，覆盖技术分析、风险管理、图表交互、社区/笔记/观点、智能提醒、北向资金/融资融券、个股深度/行业比较、宏观/全球联动、数据导入导出、个性化设置。
-- **市场洞察页硬伤修复**：修复 `DiscoverPage` 六级逻辑硬伤与 `++` 符号 bug；demoData 回归测试 164 项全绿，`tsc` + `build` 通过。
-- **轻量静态 UI 质量守卫 D6 / S6-1**：`npm run guard`（ts-morph AST + 基线扫描）覆盖 585 文件 = 0 ERROR，发现 6 处死 `useState` 与 9 处硬编码空兜底（INFO）。
-- **前端现代化战略 D7**：架构师《前端现代化技术战略》 + 产品经理《前端体验设计语言》，决策含 React 19 审慎升级、motion 动效、Zustand 保持、CSS 变量 token 单一真相源、antd5 + echarts 共存边界、Taro 4 小程序可移植、P0–P3 迁移。
-- **战略重构决策 D4–D8**：D4 专业数据源（Tushare Pro / AkShare / Alpha Vantage，后端代理）；D5 真实大模型 + 游戏化闭环；D6 轻量静态 UI 守卫先行；D7 前端现代化多端 + 小程序；D8 版本历史与主页面同步（本任务）。
-
-### 战略设计文档
-- [前端现代化技术战略（架构师，D7）](./design/frontend-modernization-strategy.md)
-- [前端体验设计语言（产品经理，D7）](./requirements/frontend-experience-design-language.md)
-- [UI 质量守卫设计（D6）](./design/ui-quality-guard-design.md)
-
-### 部署
-
-当前生产拓扑（2026-12-08 实测确认）：
-
-| 层 | 平台 | 触发方式 |
-|---|---|---|
-| 前端（展示窗口） | GitHub Pages（`/clair/`） | push `main` 自动部署，`VITE_SHOWCASE=1` showcase 构建 |
-| Worker（独立部署，Pages 不再连接） | Cloudflare Pages Functions（`clair-worker/worker.js`） | push 触及 `clair-worker/**` 自动部署 |
-
-**GitHub Pages 是 showcase 展示窗口（D82）**：`deploy.yml` 以 `VITE_SHOWCASE=1` 构建，
-**不注入 `VITE_API_BASE`、不依赖任何后端**。取不到数据的页面降级为**演示数据**（带「演示数据」标注），
-页面底部固定横幅提示「展示模式：当前站点没有后端，页面内容为演示数据」。本地验证：
-`cd frontend && VITE_SHOWCASE=1 npx vite build --mode github --outDir /tmp/clair-showcase-dist`
-（非 showcase 构建缺 `VITE_API_BASE` 仍会被构建期守卫拦下）。
-
-**没有 Express 后端的生产部署通道。** `backend/` 目前只在本地可用（`bash scripts/dev/up.sh`），
-`deploy-backend.yml` 仅保留手工触发的镜像构建骨架，平台选型待定。
-
-> 历史遗留的 `docker-compose*.yml` / `nginx/` / `render.yaml` / `railway.json` / `zbpack.json`
-> 已于 2026-12-08 清理中移除——它们描述的部署形态从未真正上线，且彼此矛盾
-> （PG 版本 15/16 不一致、compose 不可构建、声明的 Redis 后端零引用）。
-
-## 🔧 开发工具
+- `npm run data:collect -- --dry-run` 验证 PostgreSQL 接线，不请求行情、不写入审计。`npm run data:collect` 在本机实际请求并写入，默认同时核对收盘。实时写入和收盘核对分别审计。部分失败或审计失败需查日志，收盘核对的成功记录与行情差量同一事务。
+- `npm run data:validate -- --json` 只读验收。上海时间 19 时前截至前一交易日。检查应到日和逐日证券 ID 集合与最近成功收盘回执的摘要，核验范围为本机股票池内的沪深 A 股。该摘要不证明每个价格都正确。
+- 手工排障优先预演。根目录运行下例，核实本机目标库、应到区间、原始来源、预计条数和备份后再用原始目录及输出的 `sourceSha256` 回放。日线以腾讯不复权 `day` 为准，成交量存手，成交额存元。跨停复牌不假设前收，估值只取同日同证券同价同量的收盘快照。已有行情冲突、空档缺证、未确认日历会阻止提交。首次提交会按需增加 `collection_logs.details jsonb`。云端 KV、`daily_quotes_hist` 与本地日线独立。
 
 ```bash
-# 代码检查
+batch="$(mktemp -d)/source"
+npm run data:close -- --database clair --cache "$batch" --fetch
+# 预演后保留同一截止日期，以下两个值分别来自已核实的窗口和回执
+npm run data:close -- --database clair --cache "$batch" --to "$end_date" --apply --sha "$source_sha256"
+npm run data:validate -- --json
+```
+
+原始回执只留本机。日期参数须为已收盘的交易日，默认 12 日，`--window` 支持 1 至 60。上游不返回目标区间会阻断写入。自动核验仅长期保留批次摘要和逐日例外清单，需要保留全量原件时使用手工预演。已核验日期不被实时刷新和旧 K 线回补覆盖。遇到价格冲突时核对原始数据、停牌和除权口径，不自动覆盖。
+
+## 个人资料与自选
+
+浏览器里的自选、观点、研究关联、笔记、复盘、搜索历史和本机偏好按稳定账号 ID 分区。匿名资料留在原浏览器，登录不会自动归入账号。切换登录身份后重新加载对应资料。观点和笔记只保存在本机。浏览器存储分区不能防止有权限操作同一浏览器配置文件的人直接查看存储内容。
+
+自选页匿名状态可导出旧清单。登录后手动选择文件，核对新增与重复项，确认后仅追加到本机新分组。取消不写入，匿名原件不删除。登录后，仅首次进入且当前分区没有本地记录时自动读回。已有本地清单、明确删空或存储格式异常均不自动覆盖。点击“对比自选”可查看本机和账号清单，必要时导出两份分组及股票。确认后才用本机清单替换账号数据。清空时另有复选确认。替换会删除未列入的账号股票、分组和相应备注，导出清单不含备注。发生冲突先重新比较，两端原件均保留。
+
+完整读取 `GET /api/watchlist` 返回 `ownerId` 和 `revision`。整份替换 `POST /api/watchlist/sync` 必须带 `If-Match: "<revision>"`。缺少版本返回 428，账号或快照不匹配返回 412，无法核对的证券阻断整批，缺少事务能力拒绝写入。身份来自服务端验证过的 JWT。旧客户端直接上传的行为已停用。浏览器的旧 Service Worker 需更新到 v4，接口与带认证的请求不进入共享离线缓存。
+
+### 账号保存和冲突恢复
+
+- 正常本地服务从 `backend/src/index.ts` 启动。连接确认是本地 PostgreSQL 后，以 `CREATE TABLE IF NOT EXISTS` 初始化 `clair_account_assets`，按完整账号 ID 和集合保存组合与持仓、预警与历史、站内通知与偏好、操作历史、普通及高级筛选模板。设置、自选和策略仍使用原表。不要自动认领旧全局内存、数字属主或来源不明的数据。旧进程里的临时数据不会自动迁入。没有配置数据库的临时模式随进程结束丢失，连接故障时上述持久存储拒写。关闭行情采集不会关闭用户资料写入。
+- 编辑和删除先读原件。组合及持仓用组合 `revision`，预警、策略和自定义筛选模板用对象的 `revision`，批量删除预警用清单版本。设置从个人资料、通知从单条详情或清单、通知偏好从偏好接口取 `ETag`。把带引号的版本放进 `If-Match`。新增操作不自动重试。无版本 428，冲突 412，先保留草稿、重读并比较。未登录 401，不属于自己的私有资源可以返回 404。不要拿另一个账号的版本替代。
+- 未登录可查看公共筛选预设。组合页可设置首个组合和初始现金，风控读同账号首个持久化组合。当天无价格时保留持仓和成本，暂停相关汇总。收益使用各标的共同有报价的日期，可能跨多日。通知保存不代表外部渠道送达。浏览器不支持 Web Locks 时仅有写前复核，同账号不要同时编辑同一记录。若网页提示另一标签页已有修改，复制草稿后刷新，确认原文再提交。
+## 本机基本面快照
+
+先核对 `npm run data:validate -- --json` 与数据库身份。收盘日更新后，在下一交易日盘口滚动前手工取同日快照。此流程未加入轮询。缺少同日证据时筛选停用相应字段，AI 不得推算，原引用按版本查看。行情、基本面、年度财务报表的时间粒度不同。
+
+- 普通和高级筛选入参及结果的总市值、流通市值用元。`daily_quotes.market_cap` 和沿用行情契约的自然语言筛选总市值用万元，腾讯原始市值用亿元。股本按股直接取报值，以收盘价和市值校验。百分数 5 表示 5%，0 和负数有效，未披露留空。
+- [11 项字段](shared/fundamentals.ts)包括累积基本每股收益、加权 ROE、两项报表同比。`debt_to_equity` 仅为旧键，含义为总负债除以总资产。`roa` 是累计归母净利润除以同期期末总资产，未年化。市销率用当日总市值除以近十二个月营业总收入，非年末按本期累计加上年全年减上年同期。近一年股息率用左开右闭除权日区间的已实施每十股税前现金之和除以 10 再除以收盘价，送转或无法核实留空。来源列与计算见[采集计算](scripts/data/fundamental-values.cjs)。
+- 首次建库先有 `005` 的表。已在使用的库先备份 `stock_fundamentals` 和已存在的 `stock_fundamental_history`，在独立库试恢复。下列命令从根目录运行，按实际情况设置已确认的本地套接字、端口和库名，目录须为私有新目录。`--limit 0` 全量，默认干跑只选 20 个目标，但仍会请求公共报表批次。不要把来源文件加入版本库。
+
+```bash
+export PGHOST=/tmp PGPORT=5432 DB_NAME=clair PSQL_BIN="$(command -v psql)"
+batch="$(mktemp -d)"
+node scripts/data/backfill-fundamentals.cjs --limit 0 --save-source "$batch/source.json"
+shasum -a 256 "$batch/source.json"
+```
+
+将输出和原件摘要对比，核对起止时间、上游分页、缺失和样本。在备份时用上海时区查询 `SELECT md5(string_agg(to_jsonb(f)::text,',' ORDER BY stock_id)) FROM stock_fundamentals f`，记作 `BEFORE`。确认目标、备份与重放后再设置 `SHA256` 和 `BEFORE`。首次空表没有摘要，省去该项。`--migrate` 在同一事务安装 008，已安装可省。只读复验只需最后一行。
+
+```bash
+node scripts/data/backfill-fundamentals.cjs --source "$batch/source.json" --source-sha256 "${SHA256:?}" --expected-before "${BEFORE:?}" --migrate --apply
+psql -X -v ON_ERROR_STOP=1 -d "$DB_NAME" -f backend/eval/fundamental-audit.sql
+```
+
+版本与当前值一起提交，相同内容重放不另写。任一审计行 `mismatch`、`incoherent`、`reasons_wrong` 非零或样本为空时暂停依赖这些数据的验证。比较原件和备份，在新库验证恢复并保留新增历史。筛选结果可展开命中依据，`GET /api/screener/evidence/:symbol?version=<快照摘要>` 固定原版本。多页批次变化须重新查询。通过固定版本的个股页追问，浮动聊天只传所选证券、版本号和本页问答，服务端版本不符返回 409，客户端还会核对响应头。年度规则评分单列 `annualEvidence` 的年末报告期、公告日、修订日及报价日。年报不可用或晚于报价日时不计入，现行筛选仍采用已披露的最近一期累计指标。公开来源有修订，披露日精度为日，采集时间不代表历史可见时刻。不得用此表倒填历史回测。
+
+## 本地检查
+
+从根目录运行。各命令独立，记录每一步的退出码。做纯单测时用无真实 .env 的隔离副本。部分接口依赖网络或真实数据库，跳过的项要单独复验。
+
+```bash
+node --test scripts/data/backfill-fundamentals.test.cjs
+node scripts/guard/honesty-scan.mjs --strict
+node scripts/guard/shadow-test-census.mjs --check
+node scripts/guard/reachability.mjs
+(cd backend && node --test ../scripts/guard/data-freshness.test.mjs)
+(cd backend && ./node_modules/.bin/tsc --noEmit && npm test && npm run build:prod)
+(cd frontend && ./node_modules/.bin/tsc --noEmit && npm test && npm run guard)
 npm run lint
-
-# 测试
-npm test                    # 运行所有测试
-npm run test:frontend       # 前端测试
-npm run test:backend        # 后端测试
-
-# 构建
-npm run build
-
-# 数据采集
-npm run data:collect
+node clair-worker/test/worker-contract.test.mjs
+(cd frontend && npm run typecheck:e2e && ./node_modules/.bin/playwright test --project=chromium --retries=0)
 ```
 
-## 📝 贡献
+准备好 Playwright Chromium 后运行浏览器测试。只读核对本机行情使用 `npm run data:validate -- --json`，需 `psql` 和已确认的本机连接。交易日存在性、整日覆盖与数值正确性是三种检查。参见 [门禁说明](scripts/guard/README.md) 与 [AI 评测](backend/eval/README.md)。
 
-详见 [CONTRIBUTING.md](./docs/CONTRIBUTING.md)
+## 分开验收两种构建
 
-## 📄 许可证
+```bash
+(cd frontend && VITE_API_BASE=http://127.0.0.1:3001 ./node_modules/.bin/vite build --outDir "$(mktemp -d)")
+(cd frontend && VITE_SHOWCASE=1 ./node_modules/.bin/vite build --mode github --outDir "$(mktemp -d)")
+```
 
-MIT License
+推送 main 会触发 CI 与 Pages，Worker 的路径触发条件见 `.github/workflows/deploy-worker.yml`。既有远端板块历史任务写入的目标与本地日线库不同。未获授权时不做发布或线上写入。
 
----
-
-**版本**: 主版本 3.2.0+ · 详见 [CHANGELOG.md](./CHANGELOG.md)
+许可沿用根包元数据中的 MIT。第三方数据、研报及接口适用各自的使用条件。

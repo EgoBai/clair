@@ -49,6 +49,7 @@ export const AuthEntry: React.FC = () => {
   const handleLogout = useCallback(async () => {
     if (loggingOut) return;
     setLoggingOut(true);
+    const session = getAuthToken();
     try {
       // 通知后端注销（Authorization 由全局 fetch 包装器自动携带）；失败也继续本地登出
       await fetch('/api/user/logout', {
@@ -58,6 +59,7 @@ export const AuthEntry: React.FC = () => {
     } catch {
       /* 网络异常/后端不可达：本地令牌仍必须清除 */
     }
+    if (getAuthToken() !== session) { setLoggingOut(false); return; }
     clearAuthTokens();
     apiService.setAuthToken(null);
     setToken(null);
@@ -108,7 +110,7 @@ export const AppLayout: React.FC<{ children?: React.ReactNode }> = ({ children }
   // P0-VER：全局「当前版本」指示器。取不到 commit 时 formatBuildInfoLabel 显式渲染「未知」，
   // 不显示空白、更不显示伪造 sha。数据源：构建期 VITE_GIT_COMMIT_SHA，缺则退守运行期 /api/version。
   const [buildInfo, setBuildInfo] = useState<BuildInfo | null>(null);
-  useWatchlistSync(); // 自动同步localStorage→后端
+  useWatchlistSync(); // 仅恢复当前身份下从未加载的自选
 
   useEffect(() => {
     let cancelled = false;

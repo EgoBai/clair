@@ -120,7 +120,7 @@ export function enhancedCors(allowedOrigins: string[] = []) {
     );
     res.setHeader('Access-Control-Allow-Credentials', 'true');
     res.setHeader('Access-Control-Max-Age', '86400');
-    res.setHeader('Access-Control-Expose-Headers', 'X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset');
+    res.setHeader('Access-Control-Expose-Headers', 'X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset, X-Clair-Evidence');
 
     if (req.method === 'OPTIONS') {
       return res.status(204).end();

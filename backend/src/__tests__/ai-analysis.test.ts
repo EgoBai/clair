@@ -11,7 +11,7 @@
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import request from 'supertest';
+import request from './helpers/localRequest';
 import express from 'express';
 
 // Mock financialsDataService（提供 ROE/营收增长/利润增长）
@@ -94,7 +94,7 @@ function tencentCodeOfKlineUrl(url: string): string {
 function makeIndicators() {
   return [
     {
-      reportDate: '2023-12-31',
+      reportDate: '2023-12-31', disclosedOn:'2024-03-28', revisedOn:'2024-04-05',
       reportType: '年报',
       dataType: '2023年 年报',
       dataYear: '2023',
@@ -214,6 +214,15 @@ describe('AI Analysis API (honest-data)', () => {
   });
 
   describe('GET /ai/analyze/:symbol', () => {
+    it.each([{disclosedOn:null},{disclosedOn:'2026-11-04'},{revisedOn:'2026-11-05'}])('年报可见日不明或晚于报价时停用 %o',async override=>{
+      (getFinancialIndicators as any).mockResolvedValue([{...makeIndicators()[0],...override}]);
+      const restore=installFetchMock(defaultUpstream);
+      try {
+        const r=await request(createApp()).get('/ai/analyze/600519.SH');
+        expect(r.body.data.dataSource).toBe('unavailable');
+        expect(r.body.data.totalScore).toBeUndefined();
+      }finally{restore();}
+    });
     it('真实源可用时返回单股 AI 分析 + dataSource:real', async () => {
       (getFinancialIndicators as any).mockResolvedValue(makeIndicators());
       // PE 取 12（<15）以稳定命中「估值偏低」加分分支，断言只看结构与分值域
@@ -225,6 +234,8 @@ describe('AI Analysis API (honest-data)', () => {
         expect(res.body.success).toBe(true);
         expect(res.body.data.dataSource).toBe('real');
         expect(res.body.data.symbol).toBe('600519.SH');
+        expect(res.body.data.annualEvidence).toMatchObject({period:'2023-12-31',notice:'2024-03-28',
+          quoteDate:'2026-11-03',source:'RPT_LICO_FN_CPD',weightedRoePct:25,revenueYoYPct:18,parentProfitYoYPct:15});
         expect(res.body.data).toHaveProperty('totalScore');
         expect(res.body.data).toHaveProperty('recommendation');
         expect(res.body.data).toHaveProperty('signals');

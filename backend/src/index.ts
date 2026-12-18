@@ -8,6 +8,7 @@ import 'dotenv/config';
 import dns from 'node:dns';
 dns.setDefaultResultOrder('ipv4first');
 import { app, httpServer } from './app';
+import { configureAccountAssets } from './db/accountAssets';
 import { initDatabase, getDb } from './db/dbFactory';
 import { wsService } from './websocket/server';
 import { dataSyncService } from './data-sync/DataSyncService';
@@ -29,10 +30,15 @@ const HOST = process.env.HOST || '0.0.0.0';
 // ==================== 启动服务器 ====================
 (async () => {
   const { db, type } = await initDatabase();
+  try {
+    await configureAccountAssets(type === 'postgres' ? db.connection : undefined);
+  } catch {
+    console.error('本机账号资产存储未就绪，相关请求将返回 503');
+  }
   console.log(`📊 数据库类型: ${type}`);
 
-  // 启动定时行情同步 (每5分钟)
-  dataSyncService.startScheduledSync(300);
+  // 纯浏览和数据库降级均不启动采集，连接错误不得导致静默内存写入。
+  if (type === 'postgres' && process.env.CLAIR_SYNC_MODE !== 'off') dataSyncService.startScheduledSync(300);
 
   // 显式传 host：容器内必须监听 0.0.0.0，否则外部探针连不上
   httpServer.listen(PORT, HOST, () => {

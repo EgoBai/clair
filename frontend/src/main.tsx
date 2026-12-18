@@ -176,7 +176,7 @@ if (typeof window !== 'undefined' && !IS_SHOWCASE) {
 import React, { useRef, useCallback, useState, useEffect } from 'react';
 import { installApiStatusInterceptor } from './services/apiGateway';
 import { apiService } from './services/api';
-import { getAuthToken, setUnauthorizedHandler } from './utils/authToken';
+import { getAuthToken, setUnauthorizedHandler, accountId, AUTH_CHANGED } from './utils/authToken';
 import { installGlobalFetchAuth } from './utils/api';
 import ReactDOM from 'react-dom/client';
 import { BrowserRouter, useNavigate, useLocation } from 'react-router-dom';
@@ -281,8 +281,24 @@ function PageViewTracker() {
 // ==================== 应用根组件 ====================
 
 function App() {
+  const [scope, setScope] = useState(() => accountId());
+  useEffect(() => {
+    const update = () => {
+      const next = accountId();
+      apiService.setAuthToken(getAuthToken());
+      if (scope !== next) Modal.destroyAll();
+      setScope(next);
+    };
+    window.addEventListener(AUTH_CHANGED, update);
+    window.addEventListener('storage', update);
+    update();
+    return () => {
+      window.removeEventListener(AUTH_CHANGED, update);
+      window.removeEventListener('storage', update);
+    };
+  }, [scope]);
   return (
-    <ThemeProvider>
+    <ThemeProvider key={JSON.stringify(scope)}>
       <I18nProvider>
         <BrowserRouter basename={import.meta.env.BASE_URL} future={{
         v7_startTransition: true,

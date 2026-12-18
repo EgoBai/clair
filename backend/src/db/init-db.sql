@@ -179,6 +179,7 @@ CREATE TABLE IF NOT EXISTS collection_logs (
     records_count   INTEGER DEFAULT 0,
     error_message   TEXT,
     duration_ms     INTEGER,
+    details         JSONB,
     created_at      TIMESTAMP DEFAULT NOW()
 );
 
@@ -231,6 +232,7 @@ CREATE INDEX IF NOT EXISTS idx_stock_fundamentals_roe ON stock_fundamentals(roe)
 CREATE INDEX IF NOT EXISTS idx_stock_fundamentals_ps_ratio ON stock_fundamentals(ps_ratio);
 CREATE INDEX IF NOT EXISTS idx_stock_fundamentals_dividend_yield ON stock_fundamentals(dividend_yield);
 CREATE INDEX IF NOT EXISTS idx_stock_fundamentals_circulating_market_cap ON stock_fundamentals(circulating_market_cap);
+\ir migrations/008_fundamental_evidence.sql
 
 -- ============================================
 -- 12. 用户表（S4 用户体系 · 用户数据落库）

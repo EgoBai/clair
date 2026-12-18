@@ -18,7 +18,7 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 import express from 'express';
-import request from 'supertest';
+import request from './helpers/localRequest';
 
 vi.mock('../db/dbFactory', () => ({
   db: {},
@@ -69,15 +69,15 @@ describe('GET /api/screener/fields 字段元数据诚实契约', () => {
     const fields: any[] = res.body.data.fields;
     expect(new Set(fields.map((f) => f.field)).size).toBe(fields.length);
     const byField = Object.fromEntries(fields.map((f) => [f.field, f]));
-    expect(byField.roe).toMatchObject({ name: '净资产收益率', unit: '%' });
-    expect(byField.roa).toMatchObject({ name: '总资产收益率', unit: '%' });
-    expect(byField.eps).toMatchObject({ name: '每股收益', unit: '元' });
-    expect(byField.ps_ratio).toMatchObject({ name: '市销率', unit: '倍' });
-    expect(byField.dividend_yield).toMatchObject({ name: '股息率', unit: '%' });
+    expect(byField.roe).toMatchObject({ name: '加权净资产收益率', unit: '%' });
+    expect(byField.roa).toMatchObject({ name: '归母净利润/期末总资产（未年化）', unit: '%' });
+    expect(byField.eps).toMatchObject({ name: '基本每股收益', unit: '元/股' });
+    expect(byField.ps_ratio).toMatchObject({ name: '市销率（TTM）', unit: '倍' });
+    expect(byField.dividend_yield).toMatchObject({ name: '近一年税前股息率', unit: '%' });
     expect(byField.circulating_market_cap).toMatchObject({ name: '流通市值', unit: '元' });
-    expect(byField.debt_to_equity).toMatchObject({ name: '负债率', unit: '%' });
-    expect(byField.revenue_growth).toMatchObject({ name: '营收增长率', unit: '%' });
-    expect(byField.profit_growth).toMatchObject({ name: '净利润增长率', unit: '%' });
+    expect(byField.debt_to_equity).toMatchObject({ name: '资产负债率', unit: '%' });
+    expect(byField.revenue_growth).toMatchObject({ name: '营业总收入同比', unit: '%' });
+    expect(byField.profit_growth).toMatchObject({ name: '归母净利润同比', unit: '%' });
     expect(byField.float_shares).toMatchObject({ name: '流通股本', unit: '股' });
     expect(byField.total_shares).toMatchObject({ name: '总股本', unit: '股' });
     for (const f of fields) {

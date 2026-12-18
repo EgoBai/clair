@@ -42,7 +42,7 @@ vi.mock('../db/dbFactory', () => {
 });
 
 import express from 'express';
-import request from 'supertest';
+import request from './helpers/localRequest';
 import aiService from '../services/aiService';
 import { getDb } from '../db/dbFactory';
 import aiChatRouter from '../api/ai-chat';
@@ -133,13 +133,13 @@ describe('#33 · ai-chat 个股诊断/策略：无行情不得标 real', () => {
     expect(passed.change).toBe('1.23');
   });
 
-  it('股票行不存在 → 既有 demo 语义不变（确定性演示数据，明示 demo）', async () => {
+  it('股票行不存在 → 不允许生成伪造数据或调用模型', async () => {
     (db.getStockWithLatestQuote as any).mockResolvedValue(null);
 
     const res = await request(buildApp()).get('/api/ai/diagnose/000001');
 
     expect(res.status).toBe(200);
-    expect(res.body.dataSource).toBe('demo');
-    expect(res.body.data.dataSource).toBe('demo');
+    expect(res.body.dataSource).toBe('unavailable');
+    expect(aiService.diagnoseStock).not.toHaveBeenCalled();
   });
 });

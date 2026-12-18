@@ -15,7 +15,7 @@
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import express from 'express';
-import request from 'supertest';
+import request from './helpers/localRequest';
 import { signAccessToken } from '../middleware/auth';
 
 interface Row {
@@ -115,6 +115,7 @@ vi.mock('../db/dbFactory', () => {
         incrementSpec = { col, n };
         return q;
       },
+      forUpdate() { return q; },
       first: async () => matching()[0] ?? null,
       insert(data: Row | Row[]) {
         const arr = Array.isArray(data) ? data : [data];
@@ -199,6 +200,7 @@ vi.mock('../db/dbFactory', () => {
   }
 
   const connection: any = (table: string) => makeQuery(table);
+  connection.transaction = (run: (tx: unknown) => unknown) => run(connection);
   connection.fn = { now: () => new Date().toISOString() };
 
   return {
@@ -339,6 +341,8 @@ describe('E3 · strategy-templates 身份来源与归属校验', () => {
 
     const put = await request(app)
       .put('/api/strategy-templates/30')
+      .set('If-Match', '"' + (await request(app).get('/api/strategy-templates/30')
+        .set('Authorization', `Bearer ${tokenFor('alice')}`)).body.data.template.revision + '"')
       .set('Authorization', `Bearer ${tokenFor('alice')}`)
       .send({ name: '改好的名字' });
     expect(put.status).toBe(200);
@@ -346,6 +350,7 @@ describe('E3 · strategy-templates 身份来源与归属校验', () => {
 
     const del = await request(app)
       .delete('/api/strategy-templates/30')
+      .set('If-Match', '"' + put.body.data.template.revision + '"')
       .set('Authorization', `Bearer ${tokenFor('alice')}`);
     expect(del.status).toBe(200);
     expect(del.body.data.deleted).toBe(true);
@@ -524,4 +529,19 @@ describe('E3 · strategy-templates 身份来源与归属校验', () => {
     expect(toMap(asAlice.body.data.stats)['custom-bob']).toBeUndefined();
     expect(toMap(asBob.body.data.stats)['custom-alice']).toBeUndefined();
   });
+});
+
+it('使用计数只改可见模板，旧版本不能删除他人修改后的内容', async () => {
+  const app = makeApp();
+  seedCustom(73, 'alice');
+  const path = '/api/strategy-templates/73';
+  const auth = 'Bearer ' + tokenFor('alice');
+  const other = await request(app).post(path + '/use').set('Authorization', 'Bearer ' + tokenFor('bob'));
+  expect(other.status).toBe(404);
+  const get = await request(app).get(path).set('Authorization', auth);
+  const rev = '"' + get.body.data.template.revision + '"';
+  const put = await request(app).put(path).set('Authorization', auth).set('If-Match', rev).send({name:'新版'});
+  expect(put.status).toBe(200);
+  expect((await request(app).delete(path).set('Authorization', auth).set('If-Match', rev)).status).toBe(412);
+  expect((await request(app).get(path).set('Authorization', auth)).body.data.template.name).toBe('新版');
 });

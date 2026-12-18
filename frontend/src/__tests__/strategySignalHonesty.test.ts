@@ -68,7 +68,7 @@ describe('策略信号：无后端支撑时诚实标注，不留死链', () => {
       '../pages/IndexDetailPage.tsx',
       '../pages/WatchlistPage.tsx',
       '../hooks/useWatchlistData.ts',
-      '../utils/backtestDemo.ts',
+      '../pages/BacktestPage.tsx',
     ];
 
     it.each(targets)('%s 不含指向 /api/stocks/:symbol/strategy 的可执行调用', (rel) => {

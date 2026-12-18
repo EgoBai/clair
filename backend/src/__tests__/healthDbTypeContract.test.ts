@@ -24,7 +24,7 @@
  *    测的就不是降级路径了（降级路径正是这里要验的东西）。
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
-import request from 'supertest';
+import request from './helpers/localRequest';
 import express from 'express';
 
 /**

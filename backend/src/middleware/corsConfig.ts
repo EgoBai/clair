@@ -36,7 +36,7 @@ export interface CorsViolation {
 // ==================== 默认配置 ====================
 const DEFAULT_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'];
 const DEFAULT_HEADERS = ['Content-Type', 'Authorization', 'X-CSRF-Token', 'X-Request-ID'];
-const DEFAULT_EXPOSED = ['X-RateLimit-Limit', 'X-RateLimit-Remaining', 'X-RateLimit-Reset', 'X-Total-Count'];
+const DEFAULT_EXPOSED = ['X-RateLimit-Limit', 'X-RateLimit-Remaining', 'X-RateLimit-Reset', 'X-Total-Count', 'X-Clair-Evidence'];
 const DEFAULT_MAX_AGE = 86400; // 24小时
 
 // ==================== 开发环境白名单 ====================

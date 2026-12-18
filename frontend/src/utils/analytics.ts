@@ -29,11 +29,12 @@ export interface UserProperties {
 
 // ==================== 分析追踪器 ====================
 
-import { safeGetItem, safeSetItem } from './safeStorage';
+import { AUTH_CHANGED, accountId } from './authToken';
 
 class Analytics {
   private sessionId: string;
   private userId?: string;
+  private owner = accountId();
   private queue: AnalyticsEvent[] = [];
   private flushInterval: number = 30000; // 30秒
   private maxQueueSize: number = 50;
@@ -51,8 +52,9 @@ class Analytics {
   private init(): void {
     if (typeof window === 'undefined') return;
 
-    // 从localStorage恢复userId
-    this.userId = safeGetItem('analytics_user_id') || undefined;
+    const sync = () => this.syncOwner();
+    window.addEventListener(AUTH_CHANGED, sync);
+    window.addEventListener('storage', sync);
 
     // 定期发送队列中的事件
     setInterval(() => this.flush(), this.flushInterval);
@@ -76,11 +78,17 @@ class Analytics {
   /**
    * 设置用户ID
    */
+  private syncOwner() {
+    if (this.owner === accountId()) return;
+    this.owner = accountId();
+    this.userId = undefined;
+    this.queue = [];
+    this.sessionId = this.generateSessionId();
+  }
+
   setUserId(userId: string): void {
-    this.userId = userId;
-    if (typeof window !== 'undefined') {
-      safeSetItem('analytics_user_id', userId);
-    }
+    this.syncOwner();
+    this.userId = userId === this.owner ? userId : undefined;
   }
 
   /**
@@ -103,13 +111,12 @@ class Analytics {
    * 追踪自定义事件
    */
   trackEvent(name: string, properties: Record<string, any> = {}): void {
+    this.syncOwner();
+    if (!this.owner) return;
     const event: AnalyticsEvent = {
       name,
-      properties: {
-        ...properties,
-        url: typeof window !== 'undefined' ? window.location.href : undefined,
-        userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : undefined
-      },
+      properties: name === 'page_view' ? {path:String(properties.path || '').split(/[?#]/,1)[0]}
+        : name === 'performance' ? { metric:properties.metric, value:properties.value } : {},
       timestamp: Date.now(),
       userId: this.userId,
       sessionId: this.sessionId
@@ -208,6 +215,8 @@ class Analytics {
    * 发送队列中的事件
    */
   private async flush(): Promise<void> {
+    this.syncOwner();
+    const origin = this.sessionId;
     if (this.queue.length === 0) return;
 
     const events = [...this.queue];
@@ -229,7 +238,7 @@ class Analytics {
     } catch (error) {
       // 发送失败，将事件放回队列
       console.warn('Analytics flush failed:', error);
-      this.queue = [...events, ...this.queue];
+      if (origin === this.sessionId) this.queue = [...events, ...this.queue];
     }
   }
 

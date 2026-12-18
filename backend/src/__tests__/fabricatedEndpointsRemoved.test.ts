@@ -19,8 +19,8 @@
  *   4. 顶层 dataSource 与 data.dataSource 必须一致（不得顶层 real / 行级 unavailable）
  */
 
-import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest';
-import request from 'supertest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
+import request from './helpers/localRequest';
 import express from 'express';
 import stockCompareRouter, { buildRadarScores, RADAR_ANCHORS } from '../api/stock-compare';
 import sectorAnalysisRouter from '../api/sector-analysis';
@@ -43,12 +43,25 @@ import { getDb, initDatabase } from '../db/dbFactory';
  */
 const hasRealDb = !!process.env.DATABASE_URL;
 
+// 断网不影响已核对的本地分红快照。单独查库，旧库/缺失日仍须为空。
+async function cashSnapshot() {
+  const pg=getDb().connection;
+  if (!await pg.schema.hasTable('stock_fundamentals') || !await pg.schema.hasColumn('stock_fundamentals','evidence')) return null;
+  const row=(await pg.raw(`select evidence_id,dividend_yield from stock_fundamentals f
+    join stocks s on s.id=f.stock_id join daily_quotes q on q.stock_id=s.id
+    where s.symbol='600519.SH' and q.trade_date=(select max(trade_date) from daily_quotes)
+    and f.evidence->>'date'=q.trade_date::text and (f.evidence->>'close')::numeric=q.close_price
+    and (f.evidence->>'cap')::numeric is not distinct from q.market_cap`)).rows[0];
+  return row?.dividend_yield==null ? null : {id:row.evidence_id,value:Number(row.dividend_yield)};
+}
+
 beforeAll(async () => {
   await initDatabase();
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 function buildApp(...routers: express.Router[]): express.Express {
@@ -68,7 +81,7 @@ function buildIndustryChainApp(): express.Express {
 
 /** 全量禁止外网：确定性触发「真实源不可达」，不依赖偶发网络条件 */
 function fetchDown(): void {
-  (global as any).fetch = vi.fn().mockRejectedValue(new Error('network down'));
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('network down')));
 }
 
 /** 编造值的特征：charCodeAt seed 派生的结果必然是小数位很少的整数/一位小数 */
@@ -86,6 +99,8 @@ const COMPARE_METRIC_KEYS = [
 
 describe('P0-FABRICATE · /api/compare：charCodeAt seed 编造行情已清除', () => {
   const app = buildApp(stockCompareRouter);
+  // 使用真实数据库价格。外部财报响应不属于本组的可用性前提。
+  beforeEach(fetchDown);
 
   it.skipIf(!hasRealDb)('真实数据可得 → 返回库内真实价格，不是 charCodeAt 派生值', async () => {
     // 600519 在库内真实 close=1288；旧实现返回 112（= 10 + seed%200）
@@ -121,7 +136,6 @@ describe('P0-FABRICATE · /api/compare：charCodeAt seed 编造行情已清除',
   });
 
   it('每个指标都披露来源，取不到的标 unavailable（而非静默填值）', async () => {
-    fetchDown();
     const res = await request(app).get('/api/compare?symbols=600519');
     const stock = res.body.data.stocks[0];
 
@@ -135,7 +149,6 @@ describe('P0-FABRICATE · /api/compare：charCodeAt seed 编造行情已清除',
   });
 
   it.skipIf(!hasRealDb)('东财财报源不可达 → 财务指标为 null，绝不是 0（0 会被读成「真实为 0」）', async () => {
-    fetchDown();
     const res = await request(app).get('/api/compare?symbols=600519');
     const stock = res.body.data.stocks[0];
 
@@ -143,9 +156,14 @@ describe('P0-FABRICATE · /api/compare：charCodeAt seed 编造行情已清除',
     expect(typeof stock.metrics.pe).toBe('number');
     expect(typeof stock.metrics.pb).toBe('number');
 
+    const local=await cashSnapshot();
+    expect(stock.metrics.dividendYield).toBe(local?Number(local.value.toFixed(2)):null);
+    expect(stock.metricsDataSource.dividendYield).toBe(local?'stock_fundamentals:trailing_cash':'unavailable');
+    if (local) expect(stock.dividendEvidenceId).toBe(local.id);
+
     // 财报类指标源不可达 → 必须 null，且绝不能是 0
     for (const k of ['roe', 'grossMargin', 'netMargin', 'revenueGrowth', 'profitGrowth',
-                     'debtRatio', 'currentRatio', 'dividendYield', 'cashflowYield']) {
+                     'debtRatio', 'currentRatio', 'cashflowYield']) {
       expect(stock.metrics[k], `${k} 应为 null`).toBeNull();
       expect(stock.metrics[k], `${k} 绝不能是 0`).not.toBe(0);
     }
@@ -213,20 +231,24 @@ describe('P0-FABRICATE · /api/compare：charCodeAt seed 编造行情已清除',
 
 describe('P0-FABRICATE · /api/compare/radar：雷达分不再凭空生成', () => {
   const app = buildApp(stockCompareRouter);
+  // 使用真实数据库价格。外部财报响应不属于本组的可用性前提。
+  beforeEach(fetchDown);
 
   it.skipIf(!hasRealDb)('财报源不可达 → 依赖财报的维度为 null，绝不是 0（0 分会被读成「评分最差」）', async () => {
-    fetchDown();
     const res = await request(app).get('/api/compare/radar?symbols=600519');
     const stock = res.body.data.stocks[0];
 
     // 依赖东财财报的维度：源不可达 → 必须整维 null
-    for (const dim of ['profitability', 'growth', 'stability', 'cashflow', 'dividend']) {
+    for (const dim of ['profitability', 'growth', 'stability', 'cashflow']) {
       expect(stock.scores[dim], `${dim} 应为 null`).toBeNull();
       expect(stock.scores[dim], `${dim} 绝不能是 0`).not.toBe(0);
     }
     // valuation 只依赖本地库 pe/pb（真实可得）→ 允许有分，但必须是真实派生值
     expect(typeof stock.scores.valuation).toBe('number');
-    expect(stock.scoredDimensions).toBe(1);
+    const local=await cashSnapshot();
+    expect(stock.scores.dividend).toBe(local ? Math.round(Math.min(1,local.value/6)*1000)/10 : null);
+    if (local) expect(stock.dividendEvidenceId).toBe(local.id);
+    expect(stock.scoredDimensions).toBe(local ? 2 : 1);
     expect(stock.totalDimensions).toBe(RADAR_ANCHORS.length);
   });
 
@@ -254,7 +276,6 @@ describe('P0-FABRICATE · /api/compare/radar：雷达分不再凭空生成', () 
   });
 
   it('radarBasis 公开映射锚点与数据来源（可审计「这个分怎么来的」）', async () => {
-    fetchDown();
     const res = await request(app).get('/api/compare/radar?symbols=600519');
     expect(res.body.data.radarBasis.method).toBe('linear-anchor-from-real-metrics');
     expect(res.body.data.radarBasis.anchors).toHaveLength(RADAR_ANCHORS.length);

@@ -143,39 +143,60 @@ function normalizeSymbol(symbol: string): { emCode: string; secucode: string; di
   return { emCode: `${market}${digits}`, secucode: `${digits}.${market}`, digits };
 }
 
-function num(v: unknown): number {
-  // 空值统一为 0（真实披露中 null 表示“该项目无发生额”，置 0 是诚实映射，非伪造）
-  const n = Number(v);
-  return Number.isFinite(n) ? n : 0;
+function num(v: unknown): number | null {
+  if (typeof v !== 'number' && (typeof v !== 'string' || !/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(v.trim()))) return null;
+  return Number.isFinite(Number(v)) ? Number(v) : null;
 }
 
-function fmt(v: number, digits = 2): number {
-  return +num(v).toFixed(digits);
+type Amount = number | null;
+function fmt(v: Amount): Amount {
+  return v === null || !Number.isFinite(v) ? null : +v.toFixed(2);
+}
+function diff(a: Amount,b: Amount): Amount {
+  return a === null || b === null ? null : fmt(a-b);
+}
+function negate(a: Amount): Amount {
+  return a === null ? null : -a;
+}
+function ratio(a: Amount, b: Amount, scale=100): Amount {
+  return a === null || b === null || b<=0 ? null : fmt(a*scale/b);
+}
+function validPeriod(row: Record<string,unknown>, key:string) {
+  const date=String(row[key] || '').slice(0,10);
+  const now=new Date(Date.now()+28800000).toISOString().slice(0,10);
+  const valid=(s:string)=>/^\d{4}-\d{2}-\d{2}$/.test(s) && Number.isFinite(Date.parse(s)) && new Date(s).toISOString().startsWith(s);
+  return valid(date) && date<=now && ['NOTICE_DATE','UPDATE_DATE'].every(k=>{
+    if (row[k]===undefined) return true;
+    const d=String(row[k]).slice(0,10);
+    return valid(d) && d>=date && d<=now;
+  });
 }
 
 // ==================== 主要财务指标 ====================
 
 export interface FinancialIndicator {
+  disclosedOn?: string | null;
+  revisedOn?: string | null;
   reportDate: string; // YYYY-MM-DD
   reportType: string; // 年报 / 一季报 ...
   dataType: string; // 2024年 年报
   dataYear: string;
-  eps: number;
-  deductedEps: number;
-  revenue: number; // 营业总收入
-  parentNetProfit: number; // 归母净利润
-  roe: number; // 加权净资产收益率
-  bps: number; // 每股净资产
-  ocfPerShare: number; // 每股经营现金流
+  eps: number | null;
+  deductedEps: number | null;
+  revenue: number | null; // 营业总收入
+  parentNetProfit: number | null; // 归母净利润
+  roe: number | null; // 加权净资产收益率
+  bps: number | null; // 每股净资产
+  ocfPerShare: number | null; // 每股经营现金流
   /**
    * 销售毛利率（%）。**null = 该标的无此口径**：
    * 东财指标源 XSMLL 对银行/保险为空（这两类公司没有「营业成本/毛利」概念），
    * 不得用 0 顶替 —— 0 会被前端渲染成真实存在的「0.00%」。
    */
   grossMargin: number | null;
-  revenueGrowth: number; // 营收同比 %
-  profitGrowth: number; // 归母净利同比 %
-  dividendYield: number; // 股息率 %
+  revenueGrowth: number | null; // 营收同比 %
+  profitGrowth: number | null; // 归母净利同比 %
+  dividendYield: number | null; // 股息率 %
   /**
    * **归母净利率**（%）= 归母净利润 / 营业总收入。
    * 全站唯一净利率口径（对外可比：东财/同花顺均用归母）；
@@ -210,12 +231,15 @@ export async function getFinancialIndicators(
   if (!Array.isArray(rows) || rows.length === 0) {
     throw new FinancialsUnavailableError(`未获取到 ${symbol} 的财务指标数据`);
   }
-  let filtered = rows;
-  if (type === 'annual') filtered = rows.filter((r) => r.DATEMMDD === '年报');
+  let filtered = rows.filter(r=>validPeriod(r,'REPORTDATE') && (!r.SECUCODE || r.SECUCODE===secucode))
+    .sort((a,b)=>String(b.REPORTDATE).localeCompare(String(a.REPORTDATE)));
+  if (type === 'annual') filtered = filtered.filter((r) => r.DATEMMDD === '年报' && String(r.REPORTDATE).slice(5,10)==='12-31');
   return filtered.slice(0, periods).map((r) => {
     const revenue = num(r.TOTAL_OPERATE_INCOME);
     const parentNetProfit = num(r.PARENT_NETPROFIT);
     return {
+      disclosedOn: r.NOTICE_DATE?.slice(0,10) || null,
+      revisedOn: r.UPDATE_DATE?.slice(0,10) || null,
       reportDate: String(r.REPORTDATE || '').slice(0, 10),
       reportType: String(r.DATEMMDD || ''),
       dataType: String(r.DATATYPE || ''),
@@ -231,8 +255,8 @@ export async function getFinancialIndicators(
       grossMargin: r.XSMLL === null || r.XSMLL === undefined ? null : fmt(num(r.XSMLL)),
       revenueGrowth: num(r.YSTZ),
       profitGrowth: num(r.SJLTZ),
-      dividendYield: num(r.ZXGXL),
-      netMargin: revenue > 0 ? fmt((parentNetProfit / revenue) * 100) : null,
+      dividendYield: null, // ZXGXL 缺定价日，现价口径只读带除权记录的筛选快照
+      netMargin: ratio(parentNetProfit,revenue),
     };
   });
 }
@@ -243,58 +267,58 @@ export interface BalanceSheet {
   symbol: string;
   period: string;
   reportType: string;
-  totalAssets: number;
-  currentAssets: number;
-  nonCurrentAssets: number;
-  cash: number;
-  accountsReceivable: number;
-  inventory: number;
-  fixedAssets: number;
-  intangibleAssets: number;
-  goodwill: number;
-  totalLiabilities: number;
-  currentLiabilities: number;
-  nonCurrentLiabilities: number;
-  shortTermBorrowing: number;
-  longTermBorrowing: number;
-  accountsPayable: number;
-  totalEquity: number;
-  paidInCapital: number;
-  capitalReserve: number;
-  retainedEarnings: number;
-  currentRatio: number;
-  quickRatio: number;
-  debtToAssetRatio: number;
-  equityRatio: number;
+  totalAssets: number | null;
+  currentAssets: number | null;
+  nonCurrentAssets: number | null;
+  cash: number | null;
+  accountsReceivable: number | null;
+  inventory: number | null;
+  fixedAssets: number | null;
+  intangibleAssets: number | null;
+  goodwill: number | null;
+  totalLiabilities: number | null;
+  currentLiabilities: number | null;
+  nonCurrentLiabilities: number | null;
+  shortTermBorrowing: number | null;
+  longTermBorrowing: number | null;
+  accountsPayable: number | null;
+  totalEquity: number | null;
+  paidInCapital: number | null;
+  capitalReserve: number | null;
+  retainedEarnings: number | null;
+  currentRatio: number | null;
+  quickRatio: number | null;
+  debtToAssetRatio: number | null;
+  equityRatio: number | null;
 }
 
 export interface IncomeStatement {
   symbol: string;
   period: string;
   reportType: string;
-  totalRevenue: number;
-  operatingRevenue: number;
-  otherRevenue: number;
-  operatingCost: number;
+  totalRevenue: number | null;
+  operatingRevenue: number | null;
+  otherRevenue: number | null;
+  operatingCost: number | null;
   /** 单位：元。null = 该标的报表无「营业成本」口径（银行/保险），毛利润无从计算 */
   grossProfit: number | null;
-  sellingExpenses: number;
-  adminExpenses: number;
-  financeExpenses: number;
-  rdExpenses: number;
-  operatingProfit: number;
-  nonOperatingIncome: number;
-  nonOperatingExpense: number;
-  totalProfit: number;
-  incomeTax: number;
-  netProfit: number;
-  parentNetProfit: number;
-  minorityInterest: number;
-  eps: number;
+  sellingExpenses: number | null;
+  adminExpenses: number | null;
+  financeExpenses: number | null;
+  rdExpenses: number | null;
+  operatingProfit: number | null;
+  nonOperatingIncome: number | null;
+  nonOperatingExpense: number | null;
+  totalProfit: number | null;
+  incomeTax: number | null;
+  netProfit: number | null;
+  parentNetProfit: number | null;
+  minorityInterest: number | null;
+  eps: number | null;
   /** 毛利率（%）。null = 无营业成本口径，不得现算 */
   grossMargin: number | null;
-  operatingMargin: number;
-  netMargin: number;
+  operatingMargin: number | null;
+  netMargin: number | null;
   /**
    * ROE/ROA（%）。**恒为 null**：利润表单期数据无法独立算出 ROE/ROA
    * （需要资产负债表期初期末净资产/总资产）。历史实现硬编码 0，会被前端渲染成
@@ -309,24 +333,24 @@ export interface CashFlow {
   symbol: string;
   period: string;
   reportType: string;
-  cashFromSales: number;
-  cashToEmployees: number;
-  cashToSuppliers: number;
-  taxPaid: number;
-  netOperatingCashFlow: number;
-  purchaseFixedAssets: number;
-  purchaseInvestments: number;
-  disposalProceeds: number;
-  netInvestingCashFlow: number;
-  borrowings: number;
-  repaymentBorrowings: number;
-  dividendsPaid: number;
-  netFinancingCashFlow: number;
-  netCashFlow: number;
-  beginningCash: number;
-  endingCash: number;
-  operatingCashToNetProfit: number;
-  freeCashFlow: number;
+  cashFromSales: number | null;
+  cashToEmployees: number | null;
+  cashToSuppliers: number | null;
+  taxPaid: number | null;
+  netOperatingCashFlow: number | null;
+  purchaseFixedAssets: number | null;
+  purchaseInvestments: number | null;
+  disposalProceeds: number | null;
+  netInvestingCashFlow: number | null;
+  borrowings: number | null;
+  repaymentBorrowings: number | null;
+  dividendsPaid: number | null;
+  netFinancingCashFlow: number | null;
+  netCashFlow: number | null;
+  beginningCash: number | null;
+  endingCash: number | null;
+  operatingCashToNetProfit: number | null;
+  freeCashFlow: number | null;
 }
 
 /** 取最近 N 个年报报告期（YYYY-12-31），基于指标源的真实报告期列表 */
@@ -364,30 +388,26 @@ function mapBalanceSheet(symbol: string, r: any): BalanceSheet {
     totalEquity,
     paidInCapital: num(r.SHARE_CAPITAL),
     capitalReserve: num(r.CAPITAL_RESERVE),
-    retainedEarnings: num(r.UNASSIGN_RPOFIT) + num(r.SURPLUS_RESERVE),
-    currentRatio: currentLiabilities > 0 ? fmt(currentAssets / currentLiabilities) : 0,
-    quickRatio: currentLiabilities > 0 ? fmt((currentAssets - inventory) / currentLiabilities) : 0,
-    debtToAssetRatio: totalAssets > 0 ? fmt((totalLiabilities / totalAssets) * 100) : 0,
-    equityRatio: totalLiabilities > 0 ? fmt((totalEquity / totalLiabilities) * 100) : 0,
+    retainedEarnings: diff(num(r.UNASSIGN_RPOFIT),negate(num(r.SURPLUS_RESERVE))),
+    currentRatio: ratio(currentAssets,currentLiabilities,1),
+    quickRatio: ratio(diff(currentAssets,inventory),currentLiabilities,1),
+    debtToAssetRatio: ratio(totalLiabilities,totalAssets),
+    equityRatio: ratio(totalEquity,totalAssets),
   };
 }
 
 function mapIncomeStatement(symbol: string, r: any): IncomeStatement {
   // 银行/保险模板不披露 TOTAL_OPERATE_INCOME，营业收入只落在 OPERATE_INCOME；
   // 缺 TOTAL_OPERATE_INCOME 时用它兜底（两者都是真实披露字段，非估算）。
-  const totalRevenue = num(r.TOTAL_OPERATE_INCOME) || num(r.OPERATE_INCOME);
+  const totalRevenue = num(r.TOTAL_OPERATE_INCOME) ?? num(r.OPERATE_INCOME);
   const operatingRevenue = num(r.OPERATE_INCOME);
   const operatingCost = num(r.OPERATE_COST);
-  // 营业成本缺失（银行/保险无此科目）时 num() 会得到 0，若继续现算毛利率会得到
-  // 虚高的假毛利率（实测银行股 98.82%）。此种情形毛利率/毛利润一律 null。
-  const hasOperatingCost =
-    r.OPERATE_COST !== null && r.OPERATE_COST !== undefined && Number(r.OPERATE_COST) > 0;
   // 毛利口径：营业收入 − 营业成本。
   // **不减「税金及附加」**：东财指标源 XSMLL（销售毛利率）实测就是 (营业收入−营业成本)/营业收入
   // （茅台 2025 年报：15394.58亿/16883.81亿 = 91.1795%，与 XSMLL 完全一致）。
   // 历史实现多减了 OPERATE_TAX_ADD，白酒/烟草等消费税重的行业会凭空低十几个点
   // （茅台 74.98% vs 91.18%），同页出现两个互相矛盾的毛利率。
-  const grossProfit = operatingRevenue - operatingCost;
+  const grossProfit = diff(operatingRevenue,operatingCost);
   const netProfit = num(r.NETPROFIT);
   const parentNetProfit = num(r.PARENT_NETPROFIT);
   return {
@@ -396,26 +416,25 @@ function mapIncomeStatement(symbol: string, r: any): IncomeStatement {
     reportType: String(r.REPORT_TYPE || '年报'),
     totalRevenue,
     operatingRevenue,
-    otherRevenue: fmt(totalRevenue - operatingRevenue),
+    otherRevenue: diff(totalRevenue,operatingRevenue),
     operatingCost,
-    grossProfit: hasOperatingCost ? fmt(grossProfit) : null,
+    grossProfit: grossProfit,
     sellingExpenses: num(r.SALE_EXPENSE),
     adminExpenses: num(r.MANAGE_EXPENSE),
     financeExpenses: num(r.FINANCE_EXPENSE),
     rdExpenses: num(r.RESEARCH_EXPENSE),
     operatingProfit: num(r.OPERATE_PROFIT),
-    nonOperatingIncome: fmt(Math.max(0, num(r.TOTAL_PROFIT) - num(r.OPERATE_PROFIT))),
-    nonOperatingExpense: fmt(Math.max(0, num(r.OPERATE_PROFIT) - num(r.TOTAL_PROFIT))),
+    nonOperatingIncome: num(r.NONBUSINESS_INCOME),
+    nonOperatingExpense: num(r.NONBUSINESS_EXPENSE),
     totalProfit: num(r.TOTAL_PROFIT),
     incomeTax: num(r.INCOME_TAX),
     netProfit,
     parentNetProfit,
-    minorityInterest: fmt(netProfit - parentNetProfit),
+    minorityInterest: num(r.MINORITY_INTEREST),
     eps: num(r.BASIC_EPS),
-    grossMargin:
-      hasOperatingCost && operatingRevenue > 0 ? fmt((grossProfit / operatingRevenue) * 100) : null,
-    operatingMargin: totalRevenue > 0 ? fmt((num(r.OPERATE_PROFIT) / totalRevenue) * 100) : 0,
-    netMargin: totalRevenue > 0 ? fmt((netProfit / totalRevenue) * 100) : 0,
+    grossMargin: ratio(grossProfit,operatingRevenue),
+    operatingMargin: ratio(num(r.OPERATE_PROFIT),totalRevenue),
+    netMargin: ratio(parentNetProfit,totalRevenue),
     // ROE/ROA 需资产负债表（期初/期末净资产、总资产），利润表端无法独立计算。
     // 诚实置 null（而非 0）：0 会被渲染成「0.00%」冒充真实值，且与 summary 的
     // indicators.roe 并存时同页出现两个互相矛盾的 ROE。
@@ -434,23 +453,23 @@ function mapCashFlow(symbol: string, r: any): CashFlow {
     period: String(r.REPORT_DATE || '').slice(0, 10),
     reportType: String(r.REPORT_TYPE || '年报'),
     cashFromSales: num(r.SALES_SERVICES),
-    cashToEmployees: -num(r.PAY_STAFF_CASH),
-    cashToSuppliers: -num(r.BUY_SERVICES),
-    taxPaid: -num(r.PAY_ALL_TAX),
+    cashToEmployees: negate(num(r.PAY_STAFF_CASH)),
+    cashToSuppliers: negate(num(r.BUY_SERVICES)),
+    taxPaid: negate(num(r.PAY_ALL_TAX)),
     netOperatingCashFlow,
-    purchaseFixedAssets: -num(r.CONSTRUCT_LONG_ASSET),
-    purchaseInvestments: -num(r.INVEST_PAY_CASH),
-    disposalProceeds: num(r.WITHDRAW_INVEST) + num(r.RECEIVE_INVEST_INCOME),
+    purchaseFixedAssets: negate(num(r.CONSTRUCT_LONG_ASSET)),
+    purchaseInvestments: negate(num(r.INVEST_PAY_CASH)),
+    disposalProceeds: num(r.DISPOSAL_LONG_ASSET),
     netInvestingCashFlow,
-    borrowings: num(r.TOTAL_FINANCE_INFLOW),
-    repaymentBorrowings: -num(r.PAY_DEBT_CASH),
-    dividendsPaid: -num(r.ASSIGN_DIVIDEND_PORFIT),
+    borrowings: num(r.RECEIVE_LOAN_CASH),
+    repaymentBorrowings: negate(num(r.PAY_DEBT_CASH)),
+    dividendsPaid: negate(num(r.ASSIGN_DIVIDEND_PORFIT)),
     netFinancingCashFlow,
-    netCashFlow: fmt(netOperatingCashFlow + netInvestingCashFlow + netFinancingCashFlow),
+    netCashFlow: num(r.CCE_ADD),
     beginningCash: num(r.BEGIN_CCE),
     endingCash: num(r.END_CCE),
-    operatingCashToNetProfit: netProfit > 0 ? fmt((netOperatingCashFlow / netProfit) * 100) : 0,
-    freeCashFlow: fmt(netOperatingCashFlow + netInvestingCashFlow),
+    operatingCashToNetProfit: ratio(netOperatingCashFlow,netProfit),
+    freeCashFlow: diff(netOperatingCashFlow,num(r.CONSTRUCT_LONG_ASSET)),
   };
 }
 
@@ -472,7 +491,8 @@ async function fetchStatementRows(
     throw new FinancialsUnavailableError(e instanceof Error ? e.message : '财报源请求失败');
   }
   const rows = json?.data;
-  return Array.isArray(rows) ? rows : [];
+  return Array.isArray(rows) ? rows.filter(row=>validPeriod(row,'REPORT_DATE')
+    && String(row.REPORT_DATE).slice(0,10)===date && (!row.SECURITY_CODE || row.SECURITY_CODE===emCode.slice(2))) : [];
 }
 
 async function fetchStatement<T>(
@@ -561,19 +581,19 @@ export interface FinancialSummary {
     grossMargin: number | null;
     /** **归母净利率**（%）。null = 营收缺失，不可算 */
     netMargin: number | null;
-    roe: number;
-    roa: number;
-    currentRatio: number;
-    quickRatio: number;
-    debtToAssetRatio: number;
-    totalAssetTurnover: number;
-    inventoryTurnover: number;
-    operatingCashToNetProfit: number;
-    freeCashFlow: number;
-    revenueGrowth: number;
-    profitGrowth: number;
-    eps: number;
-    bps: number;
+    roe: number | null;
+    roa: number | null;
+    currentRatio: number | null;
+    quickRatio: number | null;
+    debtToAssetRatio: number | null;
+    totalAssetTurnover: number | null;
+    inventoryTurnover: number | null;
+    operatingCashToNetProfit: number | null;
+    freeCashFlow: number | null;
+    revenueGrowth: number | null;
+    profitGrowth: number | null;
+    eps: number | null;
+    bps: number | null;
   } | null;
 }
 
@@ -588,11 +608,11 @@ export async function getFinancialSummary(symbol: string): Promise<FinancialSumm
     getCashFlow(symbol, 1),
     getFinancialIndicators(symbol, 1, 'annual'),
   ]);
-  const balanceSheet = balanceArr[0] ?? null;
-  const incomeStatement = incomeArr[0] ?? null;
-  const cashFlow = cashArr[0] ?? null;
   const ind = indicatorArr[0] ?? null;
-  const period = balanceSheet?.period || incomeStatement?.period || cashFlow?.period || ind?.reportDate || '';
+  const period = ind?.reportDate || '';
+  const balanceSheet = balanceArr.find(r=>r.period===period) ?? null;
+  const incomeStatement = incomeArr.find(r=>r.period===period) ?? null;
+  const cashFlow = cashArr.find(r=>r.period===period) ?? null;
 
   let indicators: FinancialSummary['indicators'] = null;
   if (balanceSheet && incomeStatement && cashFlow && ind) {
@@ -611,12 +631,12 @@ export async function getFinancialSummary(symbol: string): Promise<FinancialSumm
       // 裁决：归母口径对外可比；取不到就 null（渲染「—」），**不回退**到利润表口径。
       netMargin: ind.netMargin,
       roe: ind.roe,
-      roa: totalAssets > 0 ? fmt((incomeStatement.parentNetProfit / totalAssets) * 100) : 0,
+      roa: ratio(ind.parentNetProfit,totalAssets),
       currentRatio: balanceSheet.currentRatio,
       quickRatio: balanceSheet.quickRatio,
       debtToAssetRatio: balanceSheet.debtToAssetRatio,
-      totalAssetTurnover: totalAssets > 0 ? fmt(revenue / totalAssets) : 0,
-      inventoryTurnover: inventory > 0 ? fmt(operatingCost / inventory) : 0,
+      totalAssetTurnover: ratio(revenue,totalAssets,1),
+      inventoryTurnover: ratio(operatingCost,inventory,1),
       operatingCashToNetProfit: cashFlow.operatingCashToNetProfit,
       freeCashFlow: cashFlow.freeCashFlow,
       revenueGrowth: ind.revenueGrowth,

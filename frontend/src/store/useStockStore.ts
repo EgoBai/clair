@@ -1,3 +1,4 @@
+import { bindAccountStore } from '../utils/accountStore';
 import { useMemo } from 'react';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
@@ -271,7 +272,7 @@ const ALL_STOCKS_PAGE_SIZE = 6000;
 const ALL_STOCKS_TIMEOUT_MS = 30000;
 
 // 创建store
-export const useStockStore = create<StockStore>()(
+const makeStockStore = (key: string) => create<StockStore>()(
   persist(
     (set, get) => ({
       // 初始状态
@@ -508,7 +509,7 @@ export const useStockStore = create<StockStore>()(
       }),
     }),
     {
-      name: 'stock-store', // localStorage中的key
+      name: key, // localStorage中的key
       partialize: (state) => ({
         watchlist: state.watchlist,
         userPreferences: state.userPreferences,
@@ -516,6 +517,9 @@ export const useStockStore = create<StockStore>()(
     }
   )
 );
+export let useStockStore = bindAccountStore('stock-store', makeStockStore,
+  store => { useStockStore = store; });
+
 
 // 选择器钩子 - 用于优化性能
 export const useStocks = () => useStockStore((state) => state.stocks);

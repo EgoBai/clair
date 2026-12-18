@@ -198,9 +198,9 @@ router.get('/financials/trends', validateQuery(schemas.financialsTrendsQuery), a
     const data: { period: string; value: number }[] = [];
     for (let i = 0; i < indicators.length; i++) {
       const ind = indicators[i];
-      const bal = balanceArr[i];
+      const bal = balanceArr.find(r=>r.period===ind.reportDate);
       // null = 该期无此口径（如银行/保险的毛利率），跳过而非用 0 冒充
-      let value: number | null = 0;
+      let value: number | null = null;
       switch (metric) {
         case 'roe': value = ind.roe; break;
         case 'netMargin': value = ind.netMargin; break;
@@ -209,15 +209,15 @@ router.get('/financials/trends', validateQuery(schemas.financialsTrendsQuery), a
         case 'revenueGrowth': value = ind.revenueGrowth; break;
         case 'profitGrowth': value = ind.profitGrowth; break;
         case 'roa':
-          value = bal && bal.totalAssets > 0 ? +((ind.parentNetProfit / bal.totalAssets) * 100).toFixed(2) : 0;
+          value = bal && bal.totalAssets!==null && bal.totalAssets > 0 && ind.parentNetProfit!==null ? +((ind.parentNetProfit / bal.totalAssets) * 100).toFixed(2) : null;
           break;
         case 'currentRatio':
-          value = bal ? bal.currentRatio : 0;
+          value = bal?.currentRatio ?? null;
           break;
         case 'debtToAssetRatio':
-          value = bal ? bal.debtToAssetRatio : 0;
+          value = bal?.debtToAssetRatio ?? null;
           break;
-        default: value = 0;
+        default: value = null;
       }
       if (value === null || !Number.isFinite(Number(value))) continue;
       data.push({ period: String(ind.dataYear || ind.reportDate.slice(0, 4)), value: +Number(value).toFixed(2) });

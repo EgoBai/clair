@@ -4,7 +4,7 @@
  * 参考 Wind / Bloomberg 数据展示风格
  */
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import logger from '../utils/logger';
 import { apiService } from '../services/api';
 import { useParams } from 'react-router-dom';
@@ -127,11 +127,14 @@ export default function FinancialsPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [failedTables, setFailedTables] = useState<string[]>([]);
 
+  const sequence=useRef(0);
   useEffect(() => {
     loadData();
+    return ()=>{sequence.current++;};
   }, [targetSymbol]);
 
   const loadData = async () => {
+    const request=++sequence.current;
     setLoading(true);
     setLoadError(null);
     setFailedTables([]);
@@ -175,13 +178,15 @@ export default function FinancialsPage() {
       failed.push('财务数据');
     } finally {
       // 诚实数据红线：缺失的表如实置空，绝不回填演示数据或补 0
-      setSummary(summaryData);
-      setBalanceHistory(bs);
-      setIncomeHistory(is);
-      setCashFlowHistory(cf);
-      setFailedTables(failed);
-      setLoadError(failed.length ? `以下数据加载失败：${failed.join('、')}` : null);
-      setLoading(false);
+      if (sequence.current===request) {
+        setSummary(summaryData);
+        setBalanceHistory(bs);
+        setIncomeHistory(is);
+        setCashFlowHistory(cf);
+        setFailedTables(failed);
+        setLoadError(failed.length ? `以下数据加载失败：${failed.join('、')}` : null);
+        setLoading(false);
+      }
     }
   };
 
@@ -210,33 +215,32 @@ export default function FinancialsPage() {
     );
   }
 
-  const insight: FinancialInsight = computeFinancialInsight(
-    summary,
-    incomeHistory,
-    balanceHistory,
-    cashFlowHistory,
-    false,
-  );
-
   const { balanceSheet, incomeStatement, cashFlow, indicators } = summary;
-
-  // 资产构成饼图数据
-  const assetComposition = [
-    { name: '现金', value: balanceSheet.cash },
-    { name: '应收账款', value: balanceSheet.accountsReceivable },
-    { name: '存货', value: balanceSheet.inventory },
-    { name: '固定资产', value: balanceSheet.fixedAssets },
-    { name: '其他', value: balanceSheet.totalAssets - balanceSheet.cash - balanceSheet.accountsReceivable - balanceSheet.inventory - balanceSheet.fixedAssets },
+  const periods = incomeHistory.map(i=>i.period).sort();
+  const aligned = periods.length>=2 && periods[periods.length-1]===balanceSheet.period &&
+    periods.every((p,i)=>i===0 || Number(p.slice(0,4))===Number(periods[i-1].slice(0,4))+1)
+    && [balanceHistory,cashFlowHistory].every(rows=>rows.map(r=>r.period).sort().join()===periods.join());
+  // 只在同年、字段齐全时生成趋势。接口按新到旧返回，趋势计算需要从旧到新。
+  const safe=aligned && [indicators.roe,indicators.profitGrowth,indicators.revenueGrowth,
+    indicators.netMargin,incomeStatement.netProfit,incomeStatement.totalRevenue,
+    balanceSheet.totalEquity,balanceSheet.currentRatio,balanceSheet.currentAssets,balanceSheet.currentLiabilities,
+    cashFlow.netOperatingCashFlow,cashFlow.operatingCashToNetProfit,
+    ...incomeHistory.flatMap(i=>[i.totalRevenue,i.netProfit,i.parentNetProfit]),
+    ...balanceHistory.flatMap(b=>[b.debtToAssetRatio,b.currentRatio]),
+    ...cashFlowHistory.map(c=>c.operatingCashToNetProfit)].every(Number.isFinite)
+    && incomeHistory.every(i=>i.totalRevenue>0);
+  const ordered=<T extends {period:string}>(items:T[])=>[...items].sort((a,b)=>a.period.localeCompare(b.period));
+  const insight=safe ? computeFinancialInsight(summary,ordered(incomeHistory),ordered(balanceHistory),ordered(cashFlowHistory),false) : null;
+  const parts = [
+    { name:'现金',value:balanceSheet.cash },
+    { name:'应收账款',value:balanceSheet.accountsReceivable },
+    { name:'存货',value:balanceSheet.inventory },
+    { name:'固定资产',value:balanceSheet.fixedAssets },
   ];
-
-  // 收入成本结构（当前未渲染，保留结构；毛利润为 null 时不得当作 0 使用）
-  const revenueStructure = [
-    { name: '营业成本', value: incomeStatement.operatingCost },
-    { name: '毛利润', value: incomeStatement.grossProfit },
-  ];
-
-  // 现金流结构
-  const cashFlowData = cashFlowHistory.map(cf => ({
+  const complete=parts.every(p=>Number.isFinite(p.value) && p.value>=0) && balanceSheet.totalAssets>0;
+  const rest=complete ? balanceSheet.totalAssets-parts.reduce((sum,p)=>sum+p.value,0) : null;
+  const assetComposition=rest!=null && rest>=0 ? [...parts,{name:'其他',value:rest}]:[];
+  const cashFlowData = ordered(cashFlowHistory).map(cf => ({
     period: cf.period,
     经营现金流: cf.netOperatingCashFlow,
     投资现金流: cf.netInvestingCashFlow,
@@ -247,7 +251,7 @@ export default function FinancialsPage() {
   // 全站唯一净利率口径；营收缺失的期次为 null（图表断点，不补 0）。
   const incomeHistoryWithMargin = incomeHistory.map((is) => ({
     ...is,
-    parentNetMargin: is.totalRevenue > 0 ? +((is.parentNetProfit / is.totalRevenue) * 100).toFixed(2) : null,
+    parentNetMargin: is.totalRevenue > 0 && Number.isFinite(is.parentNetProfit) ? +((is.parentNetProfit / is.totalRevenue) * 100).toFixed(2) : null,
   }));
 
   // 盈利能力雷达图（null = 该标的本期无此口径，直接剔除该维度，不画成 0）
@@ -256,8 +260,8 @@ export default function FinancialsPage() {
     { metric: '毛利率', value: indicators.grossMargin, fullMark: 60 },
     { metric: '归母净利率', value: indicators.netMargin, fullMark: 40 },
     { metric: 'ROA', value: indicators.roa, fullMark: 15 },
-    { metric: '收入增长', value: Math.max(0, indicators.revenueGrowth), fullMark: 30 },
-    { metric: '利润增长', value: Math.max(0, indicators.profitGrowth), fullMark: 40 },
+    { metric: '收入增长', value: indicators.revenueGrowth, fullMark: 30 },
+    { metric: '利润增长', value: indicators.profitGrowth, fullMark: 40 },
   ].filter((d): d is { metric: string; value: number; fullMark: number } => d.value !== null);
 
   // 资产负债表表格
@@ -311,39 +315,39 @@ export default function FinancialsPage() {
       label: '财务摘要',
       children: (
         <>
-          {/* 核心指标卡片 */}
+          <p>年报期末 {balanceSheet.period} · 东方财富 F10 与主要财务指标 · 缺项以横线表示</p>
           <Row gutter={[16, 16]} style={{ marginBottom: 24 }}>
             <Col xs={12} sm={8} md={6}>
               <Card size="small">
                 {/* ROE 唯一口径：summary.indicators.roe（东财加权净资产收益率）。利润表端 roe 恒为 null */}
-                <Statistic title="ROE" value={pctOrDash(indicators.roe)} precision={2} suffix="%" valueStyle={{ color: indicators.roe > 10 ? '#52c41a' : '#ff4d4f' }} />
+                <Statistic title="ROE" value={pctOrDash(indicators.roe)} precision={2} suffix={indicators.roe==null?"":"%"} valueStyle={{ color: indicators.roe==null?undefined:indicators.roe > 10 ? '#52c41a' : '#ff4d4f' }} />
               </Card>
             </Col>
             <Col xs={12} sm={8} md={6}>
               <Card size="small">
                 {/* 毛利率口径：东财指标源 XSMLL；银行/保险无营业成本 → null → 显示「—」 */}
-                <Statistic title="毛利率" value={pctOrDash(indicators.grossMargin)} precision={2} suffix="%" valueStyle={{ color: (indicators.grossMargin ?? 0) > 30 ? '#52c41a' : '#faad14' }} />
+                <Statistic title="毛利率" value={pctOrDash(indicators.grossMargin)} precision={2} suffix={indicators.grossMargin==null?"":"%"} valueStyle={{ color: (indicators.grossMargin ?? 0) > 30 ? '#52c41a' : '#faad14' }} />
               </Card>
             </Col>
             <Col xs={12} sm={8} md={6}>
               <Card size="small">
                 {/* 归母口径（东财/同花顺同源），营收缺失时为 null → 显示「—」 */}
-                <Statistic title="归母净利率" value={pctOrDash(indicators.netMargin)} precision={2} suffix="%" />
+                <Statistic title="归母净利率" value={pctOrDash(indicators.netMargin)} precision={2} suffix={indicators.netMargin==null?"":"%"} />
               </Card>
             </Col>
             <Col xs={12} sm={8} md={6}>
               <Card size="small">
-                <Statistic title="资产负债率" value={indicators.debtToAssetRatio} precision={2} suffix="%" valueStyle={{ color: indicators.debtToAssetRatio > 60 ? '#ff4d4f' : '#52c41a' }} />
+                <Statistic title="资产负债率" value={pctOrDash(indicators.debtToAssetRatio)} precision={2} suffix={indicators.debtToAssetRatio==null?"":"%"} valueStyle={{ color: indicators.debtToAssetRatio==null?undefined:indicators.debtToAssetRatio > 60 ? '#ff4d4f' : '#52c41a' }} />
               </Card>
             </Col>
             <Col xs={12} sm={8} md={6}>
               <Card size="small">
-                <Statistic title="营收增长" value={indicators.revenueGrowth} precision={2} suffix="%" prefix={indicators.revenueGrowth > 0 ? <ArrowUpOutlined /> : <ArrowDownOutlined />} valueStyle={{ color: indicators.revenueGrowth > 0 ? '#52c41a' : '#ff4d4f' }} />
+                <Statistic title="营业总收入同比" value={pctOrDash(indicators.revenueGrowth)} precision={2} suffix={indicators.revenueGrowth==null?"":"%"} prefix={!indicators.revenueGrowth ? null : indicators.revenueGrowth > 0 ? <ArrowUpOutlined /> : <ArrowDownOutlined />} valueStyle={{ color: indicators.revenueGrowth==null?undefined:indicators.revenueGrowth > 0 ? '#52c41a' : '#ff4d4f' }} />
               </Card>
             </Col>
             <Col xs={12} sm={8} md={6}>
               <Card size="small">
-                <Statistic title="利润增长" value={indicators.profitGrowth} precision={2} suffix="%" prefix={indicators.profitGrowth > 0 ? <ArrowUpOutlined /> : <ArrowDownOutlined />} valueStyle={{ color: indicators.profitGrowth > 0 ? '#52c41a' : '#ff4d4f' }} />
+                <Statistic title="归母净利润同比" value={pctOrDash(indicators.profitGrowth)} precision={2} suffix={indicators.profitGrowth==null?"":"%"} prefix={!indicators.profitGrowth ? null : indicators.profitGrowth > 0 ? <ArrowUpOutlined /> : <ArrowDownOutlined />} valueStyle={{ color: indicators.profitGrowth==null?undefined:indicators.profitGrowth > 0 ? '#52c41a' : '#ff4d4f' }} />
               </Card>
             </Col>
             <Col xs={12} sm={8} md={6}>
@@ -351,15 +355,15 @@ export default function FinancialsPage() {
                 {/* 银行/保险报表不区分流动/非流动，缺失科目被记 0 → 现算必得「0.00 倍」假数，故置「—」 */}
                 <Statistic
                   title="流动比率"
-                  value={pctOrDash(balanceSheet.currentLiabilities > 0 && balanceSheet.currentAssets > 0 ? indicators.currentRatio : null)}
+                  value={pctOrDash(balanceSheet.currentLiabilities > 0 && Number.isFinite(balanceSheet.currentAssets) ? indicators.currentRatio : null)}
                   precision={2}
-                  suffix={balanceSheet.currentLiabilities > 0 && balanceSheet.currentAssets > 0 ? '倍' : ''}
+                  suffix={balanceSheet.currentLiabilities > 0 && Number.isFinite(balanceSheet.currentAssets) ? '倍' : ''}
                 />
               </Card>
             </Col>
             <Col xs={12} sm={8} md={6}>
               <Card size="small">
-                <Statistic title="ROA" value={indicators.roa} precision={2} suffix="%" />
+                <Statistic title="归母净利润/期末资产（未年化）" value={pctOrDash(indicators.roa)} precision={2} suffix={indicators.roa==null?"":"%"} />
               </Card>
             </Col>
           </Row>
@@ -380,6 +384,7 @@ export default function FinancialsPage() {
             </Col>
             <Col xs={24} md={12}>
               <Card title="资产构成" size="small">
+                {!assetComposition.length && <span>本期资产分项不全或合计不符</span>}
                 <ResponsiveContainer width="100%" height={280}>
                   <PieChart>
                     <Pie data={assetComposition} cx="50%" cy="50%" outerRadius={80} label={({ name, percent }: { name?: string; percent?: number }) => `${name} ${((percent ?? 0) * 100).toFixed(0)}%`} labelLine={false}>
@@ -474,17 +479,17 @@ export default function FinancialsPage() {
           <Row gutter={[16, 16]} style={{ marginBottom: 24 }}>
             <Col xs={8}>
               <Card size="small">
-                <Statistic title="经营现金流" value={pctOrDash(toYi(cashFlow.netOperatingCashFlow))} precision={2} suffix="亿" valueStyle={{ color: cashFlow.netOperatingCashFlow > 0 ? '#52c41a' : '#ff4d4f' }} />
+                <Statistic title="经营现金流" value={pctOrDash(toYi(cashFlow.netOperatingCashFlow))} precision={2} suffix={cashFlow.netOperatingCashFlow==null?"":"亿"} valueStyle={{ color: cashFlow.netOperatingCashFlow > 0 ? '#52c41a' : '#ff4d4f' }} />
               </Card>
             </Col>
             <Col xs={8}>
               <Card size="small">
-                <Statistic title="投资现金流" value={pctOrDash(toYi(cashFlow.netInvestingCashFlow))} precision={2} suffix="亿" />
+                <Statistic title="投资现金流" value={pctOrDash(toYi(cashFlow.netInvestingCashFlow))} precision={2} suffix={cashFlow.netInvestingCashFlow==null?"":"亿"} />
               </Card>
             </Col>
             <Col xs={8}>
               <Card size="small">
-                <Statistic title="筹资现金流" value={pctOrDash(toYi(cashFlow.netFinancingCashFlow))} precision={2} suffix="亿" />
+                <Statistic title="筹资现金流" value={pctOrDash(toYi(cashFlow.netFinancingCashFlow))} precision={2} suffix={cashFlow.netFinancingCashFlow==null?"":"亿"} />
               </Card>
             </Col>
           </Row>
@@ -534,7 +539,8 @@ export default function FinancialsPage() {
           action={<Button size="small" onClick={loadData}>重试</Button>}
         />
       )}
-      <AiInsightPanel insight={insight} />
+      {insight ? <AiInsightPanel insight={insight} /> :
+        <Alert type="info" message="可比年度或关键字段不足，暂停趋势评分。缺项以横线表示。" />}
       <Tabs activeKey={activeTab} onChange={setActiveTab} items={tabItems} />
     </div>
   );

@@ -1,3 +1,4 @@
+import { watchlistKey } from '../hooks/useWatchlistGroups';
 /**
  * 股票筛选器 v5 — 8大策略模板 + 多维度核心指标 + 筛选说明
  * 
@@ -9,6 +10,8 @@
 
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
+import { ScreenEvidence, ScreenCoverage, type ScreenInfo } from '../components/Stock/ScreenEvidence';
+import type { FundamentalEvidence } from '@shared/fundamentals';
 import { apiFetch } from '../utils/api';
 import { ApiStatusNotice } from '../components/Common/ApiStatusNotice';
 import { classifyAiResponse } from '../utils/aiResponse';
@@ -41,6 +44,8 @@ const COLOR_DOWN = THEME.down;
 const ACCENT = THEME.accent;
 
 interface StockData {
+  raw:Record<string,unknown>;
+  proof?:FundamentalEvidence|null;
   symbol: string;
   name: string;
   price: number;
@@ -49,6 +54,7 @@ interface StockData {
   volume: string;
   marketCap: string;
   marketCapNum: number;
+  tradeDate?: string;
   industry?: string;
   pe?: number;
   pb?: number;
@@ -362,7 +368,7 @@ const STRATEGY_TEMPLATES: StrategyTemplate[] = STRATEGY_DEFS.map((t) => ({
 
 const ScreenerPage: React.FC = () => {
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
+  const [searchParams,setSearchParams] = useSearchParams();
 
   const [stocks, setStocks] = useState<StockData[]>([]);
   const [loading, setLoading] = useState(true);
@@ -392,6 +398,9 @@ const ScreenerPage: React.FC = () => {
   const [templateError, setTemplateError] = useState<string | null>(null);
   const [honesty, setHonesty] = useState<ScreenerHonesty>(REAL_HONESTY);
   /** 同一 template 只跑一次，避免 searchParams 引用变化导致请求回环 */
+  const templateSequence=useRef(0);
+  const [screenInfo,setScreenInfo]=useState<ScreenInfo|null>(null);
+  const [selected,setSelected]=useState<StockData|null>(null);
   const templateRanRef = useRef<string | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -426,20 +435,23 @@ const ScreenerPage: React.FC = () => {
   const watchlistStore = useWatchlistStore();
 
   // 将任意来源(全量列表/涨跌榜/板块)的原始股票数组统一转为 StockData[]
-  const toStockData = useCallback((rawList: any[]): StockData[] => {
+  const toStockData = useCallback((rawList: any[], capUnit: '万元' | '元' = '万元'): StockData[] => {
     const seen = new Set<string>();
     const deduped: any[] = [];
     for (const s of rawList) {
       if (s && s.symbol && !seen.has(s.symbol)) { seen.add(s.symbol); deduped.push(s); }
     }
     const parsed = parseStockList(deduped);
-    return parsed.map(s => ({
+    return parsed.map((s,i) => ({
+      raw:deduped[i],proof:deduped[i].fundamentalEvidence,
+      tradeDate: deduped[i]?.tradeDate ?? deduped[i]?.trade_date,
       symbol: s.symbol, name: s.name,
       price: s.price, changePercent: s.changePercent,
       change: s.price * s.changePercent / 100,
-      volume: String(s.volume || '—'),
-      marketCap: String(s.marketCap || '—'),
-      marketCapNum: Number(s.marketCap || 0),
+      volume: String(s.volume),
+      // 股票列表提供万元，模板筛选接口提供元。当前表格和本机条件均使用万元。
+      marketCap: s.marketCap == null ? '—' : String(Number(s.marketCap) / (capUnit === '元' ? 10_000 : 1)),
+      marketCapNum: Number(s.marketCap ?? 0) / (capUnit === '元' ? 10_000 : 1),
       industry: s.industry || '—',
       pe: s.peRatio ?? undefined, pb: s.pbRatio ?? undefined,
       turnoverRate: s.turnoverRate,
@@ -449,13 +461,21 @@ const ScreenerPage: React.FC = () => {
 
   /** 退出服务端模板态：回到前端本地筛选，诚实标注一并复位 */
   const exitTemplateMode = useCallback(() => {
+    if (searchParams.has('template')) {
+      const params=new URLSearchParams(searchParams);
+      params.delete('template');
+      setSearchParams(params,{replace:true});
+    }
+    templateSequence.current++;
+    setScreenInfo(null);
+    setSelected(null);
     templateRanRef.current = null;
     setTemplateId(null);
     setTemplateStocks(null);
     setTemplateError(null);
     setTemplateLoading(false);
     setHonesty(REAL_HONESTY);
-  }, []);
+  }, [searchParams,setSearchParams]);
 
   /**
    * 跑后端预设/自定义模板：POST /api/screener/templates/:id/run
@@ -464,19 +484,30 @@ const ScreenerPage: React.FC = () => {
    * dataSource（顶层与 data 内同值）/ data.unsupportedFields / unavailableReason。
    */
   const runTemplate = useCallback(async (id: string) => {
+    const request=++templateSequence.current;
+    setPage(1);
+    setSearchText('');
+    setSelected(null);
+    setScreenInfo(null);
+    setAiFilterStocks([]);
+    setAiFilterSymbols([]);
     templateRanRef.current = id;
     setTemplateId(id);
     setTemplateLoading(true);
     setTemplateError(null);
     setTemplateStocks(null);
     try {
-      const resp = await apiFetch(`/api/screener/templates/${encodeURIComponent(id)}/run`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ page: 1, pageSize: 100 }),
-      });
-      const body = await resp.json();
-      const data = body?.data ?? {};
+      const fetchPage=async (n:number)=>{
+        const resp=await apiFetch(`/api/screener/templates/${encodeURIComponent(id)}/run`,{
+          method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({page:n,pageSize:100}),
+        });
+        const body=await resp.json();
+        if (resp.ok===false || body?.success===false || !body?.data) throw Error('模板读取失败');
+        return body;
+      };
+      const body=await fetchPage(1);
+      if (templateSequence.current!==request) return;
+      const data=body.data;
       const rawDs = body?.dataSource ?? data?.dataSource;
       const unsupportedFields: string[] = Array.isArray(data?.unsupportedFields)
         ? data.unsupportedFields.filter((f: unknown): f is string => typeof f === 'string')
@@ -495,15 +526,39 @@ const ScreenerPage: React.FC = () => {
         return;
       }
 
+      const all=Array.isArray(data.stocks)?[...data.stocks]:[];
+      if (rawDs!=='unavailable') {
+        const total=data.pagination?.totalCount;
+        const pages=data.pagination?.totalPages;
+        if (pages>100) throw Error('模板页数无效');
+        for (let n=2;n<=pages;n++) {
+          const next=(await fetchPage(n)).data;
+          if (templateSequence.current!==request) return;
+          if (!data.coverage?.batch || next.coverage?.batch!==data.coverage.batch ||
+            next.pagination?.totalCount!==total || next.pagination?.page!==n ||
+            JSON.stringify(data.template?.conditions)!==JSON.stringify(next.template?.conditions))
+            throw Error('快照已变化');
+          all.push(...next.stocks);
+        }
+        if (typeof total==='number' && (total!==all.length || new Set(all.map(x=>x.symbol)).size!==total))
+          throw Error('快照已变化');
+      }
+      setScreenInfo({coverage:data.coverage,conditions:data.template?.conditions || []});
       setHonesty({ dataSource: rawDs, unsupportedFields, unavailableReason: reasonText });
-      setTemplateStocks(toStockData(Array.isArray(data?.stocks) ? data.stocks : []));
-    } catch {
+      setTemplateStocks(toStockData(all,'元'));
+    } catch (error) {
+      if (templateSequence.current!==request) return;
+      if (error instanceof Error && error.message==='快照已变化') {
+        setTemplateError('快照已变化或结果不完整，请重新筛选');
+        setTemplateStocks([]);
+        return;
+      }
       // 请求没完成 ≠ 没有符合条件的股票：单独给「请求失败」态，不走空态文案。
       setTemplateError('模板筛选请求失败，未能取得结果；这不代表「没有符合条件的股票」');
       setTemplateStocks(null);
       setHonesty(REAL_HONESTY);
     } finally {
-      setTemplateLoading(false);
+      if (templateSequence.current===request) setTemplateLoading(false);
     }
   }, [toStockData]);
 
@@ -567,7 +622,21 @@ const ScreenerPage: React.FC = () => {
     } finally { setLoading(false); }
   }, [toStockData]);
 
-  useEffect(() => { fetchData(); }, [fetchData]);
+  useEffect(() => {
+    if (searchParams.has('template')) { setLoading(false); return; }
+    if (templateRanRef.current) {
+      templateSequence.current++;
+      templateRanRef.current=null;
+      setTemplateId(null);
+      setTemplateStocks(null);
+      setTemplateError(null);
+      setTemplateLoading(false);
+      setScreenInfo(null);
+      setSelected(null);
+      setHonesty(REAL_HONESTY);
+    }
+    fetchData();
+  }, [fetchData,searchParams]);
 
   // 为当前页股票加载技术指标
   //
@@ -680,7 +749,7 @@ const ScreenerPage: React.FC = () => {
       let watchlistSymbols: string[] | undefined;
       if (isWatchlistQuery) {
         try {
-          const saved = localStorage.getItem('astock_watchlist_v2');
+          const saved = localStorage.getItem(watchlistKey());
           if (saved) {
             const groups = JSON.parse(saved);
             watchlistSymbols = groups.flatMap((g: any) => g.stocks || []).map((s: any) => s.symbol);
@@ -710,13 +779,13 @@ const ScreenerPage: React.FC = () => {
       }
       const results = (data?.data?.results || []) as any[];
       const stocks: StockData[] = results.map((s: any) => ({
-        symbol: s.symbol || '', name: s.name || '',
+        raw:s,proof:s.fundamentalEvidence,tradeDate:s.tradeDate, symbol: s.symbol || '', name: s.name || '',
         price: Number(s.price || s.close_price || 0),
         change: Number(s.change_amount || 0),
         changePercent: Number(s.changePercent || s.change_percent || 0),
         volume: s.volume || '—', marketCap: s.marketCap || s.market_cap || '—',
         marketCapNum: Number(s.marketCap || s.market_cap || 0),
-        industry: s.industry || '—', pe: s.pe_ratio || s.pe,
+        industry: s.industry || '—', pe: s.pe_ratio ?? s.pe ?? s.peRatio, pb:s.pb_ratio ?? s.pbRatio,
         turnoverRate: s.turnoverRate || s.turnover_rate || 0,
       }));
       if (stocks.length > 0) {
@@ -787,6 +856,9 @@ const ScreenerPage: React.FC = () => {
     { title: '名称', dataIndex: 'name', width: 80, ellipsis: true,
       render: (v: string) => <span style={{ color: TEXT }}>{v}</span>
     },
+    ...(screenInfo ? [{title:'核对',key:'proof',width:90,render:(_:unknown,r:StockData)=>
+      <Button size="small" type="link" aria-expanded={selected?.symbol===r.symbol}
+        onClick={()=>setSelected(selected?.symbol===r.symbol?null:r)}>命中依据</Button>}] : []),
     { title: '行业', dataIndex: 'industry', width: 80,
       render: (v: string) => <Tag style={{ fontSize: 11, margin: 0 }}>{v}</Tag>
     },
@@ -872,7 +944,7 @@ const ScreenerPage: React.FC = () => {
         </Space>
       ),
     },
-  ], [techData, watchlistStore, navigate, toggleWatchlist]);
+  ], [techData, watchlistStore, navigate, toggleWatchlist, screenInfo,selected]);
 
   return (
     <div className="screener-page" style={{ background: BG, minHeight: '100vh', padding: '24px' }}>
@@ -1016,7 +1088,7 @@ const ScreenerPage: React.FC = () => {
             style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border-default)', borderRadius: 8, padding: '8px 12px', paddingRight: 50, color: 'var(--text-primary)', fontSize: 13, width: 150, maxWidth: '100%', outline: 'none' }}
           />
           <kbd style={{ position: 'absolute', right: 88, top: '50%', transform: 'translateY(-50%)', fontSize: 11, color: 'var(--text-tertiary)', background: 'var(--bg-secondary)', border: '1px solid var(--border-default)', borderRadius: 4, padding: '1px 5px', pointerEvents: 'none' }}>⌘K</kbd>
-          <Button icon={<ReloadOutlined />} onClick={fetchData} loading={loading} style={{ borderRadius: 8 }}>刷新</Button>
+          <Button icon={<ReloadOutlined />} onClick={()=>templateId?runTemplate(templateId):fetchData()} loading={loading || templateLoading} style={{ borderRadius: 8 }}>刷新</Button>
         </div>
 
         {/* AI筛选结果 */}
@@ -1092,6 +1164,14 @@ const ScreenerPage: React.FC = () => {
           </div>
         </Card>
 
+        {screenInfo && <ScreenCoverage info={screenInfo}/>}
+        {selected && screenInfo && paged.includes(selected) && <ScreenEvidence symbol={selected.symbol} name={selected.name}
+          proof={selected.proof} raw={selected.raw} conditions={screenInfo.conditions}/>}
+        {templateStocks?.[0]?.tradeDate && !templateError && (
+          <div style={{ color: TEXT_SEC, marginBottom: 8 }}>
+            行情日 {templateStocks[0].tradeDate}，只比较当日有报价的股票。财务指标为库内快照。
+          </div>
+        )}
         {/* 策略原理卡 —— 选中策略后在结果区说明「为什么是这些股票」+ 排雷 */}
         {activeStrategyObj && (
           <StrategyPrincipleCard
@@ -1175,14 +1255,13 @@ const ScreenerPage: React.FC = () => {
                 当前无法评估的筛选条件：{honesty.unsupportedFields.length > 0 ? honesty.unsupportedFields.join('、') : '（后端未列出）'}
               </div>
               <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginTop: 8 }}>
-                这些条件在数据库中没有对应字段，本页因此不给出任何股票结果；请改用数据库已有的指标后重试。
+                缺列或缺少同日有效证据时无法比较。可核查数据来源，或调整筛选条件。
               </div>
             </div>
           ) : (
             <Table scroll={{ x: "max-content" }}
               dataSource={paged} columns={columns} loading={loading}
               rowKey="symbol" size="small"
-              virtual
               pagination={{
                 current: page, pageSize, total: filtered.length,
                 onChange: setPage, showSizeChanger: false,
@@ -1195,7 +1274,7 @@ const ScreenerPage: React.FC = () => {
                     <div style={{ textAlign: 'center' }}>
                       <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text-primary)', marginBottom: 6 }}>在可评估的条件下没有匹配的股票</div>
                       <div style={{ fontSize: 13, color: 'var(--text-tertiary)' }}>
-                        另有 {honesty.unsupportedFields.length > 0 ? honesty.unsupportedFields.join('、') : '部分'} 条件因字段在数据库中不存在而无法评估，结果不代表完整筛选
+                        另有 {honesty.unsupportedFields.length > 0 ? honesty.unsupportedFields.join('、') : '部分'} 条件缺少可核验值，结果不代表完整筛选
                       </div>
                     </div>
                   ) : (

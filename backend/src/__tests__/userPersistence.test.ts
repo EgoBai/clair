@@ -17,7 +17,7 @@
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import express from 'express';
-import request from 'supertest';
+import request from './helpers/localRequest';
 import bcrypt from 'bcryptjs';
 import { signAccessToken } from '../middleware/auth';
 
@@ -356,6 +356,8 @@ describe('用户数据落库 · PUT /api/user/settings', () => {
     seedUser({ id: 'user_set', email: 'setter@example.com' });
     const res = await request(makeApp())
       .put('/api/user/settings')
+      .set('If-Match', (await request(makeApp()).get('/api/user/profile')
+        .set('Authorization', `Bearer ${tokenFor('user_set', 'setter@example.com')}`)).headers.etag)
       .set('Authorization', `Bearer ${tokenFor('user_set', 'setter@example.com')}`)
       .send({ theme: 'dark', notifications: { priceAlert: false } });
 

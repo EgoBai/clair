@@ -1,7 +1,9 @@
+import { accountId } from '../../utils/authToken';
+import { withLocalWrite } from '../../utils/accountStore';
 import React, { useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
-  Button, Card, Empty, Input, Modal, Segmented, Space, Tag, Typography,
+  message, Button, Card, Empty, Input, Modal, Segmented, Space, Tag, Typography,
 } from 'antd';
 import {
   BulbOutlined, DeleteOutlined, EditOutlined, HistoryOutlined, SearchOutlined,
@@ -56,13 +58,22 @@ const ThesisListView: React.FC = () => {
   }, [cards, query, stance]);
 
   const confirmDelete = (card: ThesisCard) => {
+    const owner = accountId();
     Modal.confirm({
       title: '删除观点卡',
       content: `删除「${card.name}」的观点卡与全部复盘记录？此操作不可恢复。`,
       okText: '删除',
       cancelText: '取消',
       okButtonProps: { danger: true },
-      onOk: () => remove(card.id),
+      onOk: async () => {
+        try {
+          await withLocalWrite(owner, () => {
+            const current = useThesisStore.getState().cards.find(c => c.id === card.id);
+            if (JSON.stringify(current) !== JSON.stringify(card)) throw Error('观点已变化');
+            remove(card.id);
+          });
+        } catch { message.warning('观点未删除，请刷新核对'); }
+      },
     });
   };
 
@@ -166,7 +177,7 @@ const ThesisListView: React.FC = () => {
                   </Text>
                   <Text type="secondary" style={{ fontSize: 12 }}>
                     <HistoryOutlined style={{ marginRight: 4 }} />
-                    复盘 {card.revisions.length} 次 · {formatTime(card.updatedAt)}
+                    版本 {card.revisions.length} · {formatTime(card.updatedAt)} · {card.reviewOn ? '复查日 '+card.reviewOn : '未设复查日'}
                   </Text>
                   {latestRevision && (
                     <Text type="secondary" style={{ fontSize: 12 }}>最近：{latestRevision.note}</Text>

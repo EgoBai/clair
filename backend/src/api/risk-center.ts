@@ -1,22 +1,8 @@
-/**
- * 组合风控中心 API（P1-3）
- *
- * 诚实红线（P0-FABRICATE）：本端点此前调用 portfolio.getDefaultPortfolio()，
- * 而后者返回的是 initDefaultPortfolios() 里**写死的 4 个持仓**（数量/成本价/买入日期
- * 全为编造），本端点却标 dataSource:'real' 并注明「持仓行情与历史收益来自本地真实行情库」
- * —— 价格确实真实，但仓位与成本纯属虚构，二者混在同一个 real 标签下。
- *
- * 事实：数据库无 portfolio 表，持仓无任何持久化真实来源。
- * 现 getDefaultPortfolio() 固定返回空数组（详见 portfolio.ts 注释），
- * 本端点在无真实持仓时如实返回 dataSource:'unavailable' + 空 holdings，
- * **不做「回退到默认组合」的兜底**，前端据此展示空态。
- *
- * 若将来接入真实用户持仓表，本端点的收益序列（fetchReturnSeries，daily_quotes 真算）
- * 可直接复用，无需改动。
- */
-
+// 与组合页一样只读取当前账号的首个持久化组合。无持仓或行情不可用时明确降级。
+import { getServerUserId } from '../utils/serverIdentity';
 import { Router, Request, Response } from 'express';
-import { asyncHandler, sendSuccess } from '../utils/apiResponse';
+import { toDateString } from '../utils/tradingCalendar';
+import { asyncHandler } from '../utils/apiResponse';
 import { getDb } from '../db/dbFactory';
 import { getDefaultPortfolio } from './portfolio';
 import { authMiddleware } from '../middleware/auth';
@@ -31,41 +17,34 @@ router.use('/risk-center', authMiddleware);
 
 const TRADING_DAYS = 252;
 
-/** 从 daily_quotes 计算单只股票真实日收益率序列 */
-async function fetchReturnSeries(symbol: string, days = TRADING_DAYS): Promise<number[]> {
-  try {
-    const db = getDb();
-    const rows = await (db.connection('daily_quotes') as any)
-      .join('stocks', 'stocks.id', 'daily_quotes.stock_id')
-      .where('stocks.symbol', symbol)
-      .select('daily_quotes.close_price')
-      .orderBy('daily_quotes.trade_date', 'asc')
-      .limit(days);
-    const closes = (rows || []).map((r: any) => Number(r.close_price)).filter((v: number) => v > 0);
-    const rets: number[] = [];
-    for (let i = 1; i < closes.length; i++) {
-      const prev = closes[i - 1];
-      if (prev > 0) rets.push(closes[i] / prev - 1);
-    }
-    return rets;
-  } catch {
-    return [];
+// 仅对所有持仓同时有收盘价的日期计算连续区间。不能按数组下标拼接不同日期或用零填补。
+async function commonReturns(symbols: string[], asOf: string) {
+  const db = getDb();
+  const rows = await db.connection('daily_quotes as q')
+    .join('stocks as s','s.id','q.stock_id')
+    .whereIn('s.symbol',symbols).where('q.trade_date','<=',asOf)
+    .whereIn('q.trade_date',db.connection('daily_quotes').distinct('trade_date')
+      .where('trade_date','<=',asOf).orderBy('trade_date','desc').limit(TRADING_DAYS + 1))
+    .select('q.trade_date','q.close_price','s.symbol').orderBy('q.trade_date','asc');
+  const byDay = new Map<string,Map<string,number>>();
+  for (const row of rows) {
+    const date = toDateString(row.trade_date);
+    const close = Number(row.close_price);
+    if (!Number.isFinite(close) || close <= 0) continue;
+    const prices = byDay.get(date) ?? new Map<string,number>();
+    prices.set(row.symbol,close);
+    byDay.set(date,prices);
   }
-}
-
-interface RiskHolding {
-  symbol: string;
-  name: string;
-  quantity: number;
-  costPrice: number;
-  currentPrice: number;
-  weight: number;
-  returns: number[];
+  const days = [...byDay.keys()].filter(day => byDay.get(day)!.size === symbols.length);
+  const intervals = days.slice(1);
+  const returns = (symbol:string) => intervals.map((day,index) =>
+    byDay.get(day)!.get(symbol)! / byDay.get(days[index])!.get(symbol)! - 1);
+  return {days,returns};
 }
 
 router.get('/risk-center/portfolio', asyncHandler(async (_req: Request, res: Response) => {
   try {
-    const positions = await getDefaultPortfolio();
+    const positions = await getDefaultPortfolio(getServerUserId(_req));
     if (!positions || positions.length === 0) {
       // 诚实契约：顶层与 data 内**同时**标 unavailable（此前只有 data 内有，
       // 顶层缺失，前端按顶层判定时会误判为有数据——qa 蜂群 P2-⑨ 同类问题）。
@@ -76,29 +55,20 @@ router.get('/risk-center/portfolio', asyncHandler(async (_req: Request, res: Res
         data: {
           holdings: [],
           dataSource: 'unavailable',
-          notes: '组合风控：持仓功能未接入真实用户持仓数据源（数据库无 portfolio 表），未返回任何编造持仓。',
+          notes: '组合风控：当前账号没有可核对的持久化持仓。',
         },
         timestamp: new Date().toISOString(),
       });
       return;
     }
 
-    const enriched = await Promise.all(
-      (positions as any[]).map(async (p) => {
-        const returns = await fetchReturnSeries(p.symbol, TRADING_DAYS);
-        return {
-          symbol: p.symbol,
-          name: p.name,
-          quantity: p.quantity,
-          costPrice: p.costPrice,
-          currentPrice: p.currentPrice,
-          weight: 0, // 前端按市值归一
-          returns,
-        } as RiskHolding;
-      }),
-    );
-
-    const withReturns = enriched.filter((h) => h.returns.length >= 2);
+    const asOf = positions[0].quoteDate;
+    const series = asOf && positions.every(p => p.quoteDate === asOf && p.currentPrice !== null)
+      ? await commonReturns(positions.map(p => p.symbol), asOf) : null;
+    const withReturns = series && series.days.length >= 3 && series.days.at(-1) === asOf
+      ? positions.map(({symbol,name,quantity,costPrice,currentPrice}) =>
+          ({symbol,name,quantity,costPrice,currentPrice,returns:series.returns(symbol)}))
+      : [];
     const ds = withReturns.length ? 'real' : 'partial';
     // 顶层与 data 内同标（qa P2-⑩ 同类：顶层不得缺 dataSource）
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -107,10 +77,11 @@ router.get('/risk-center/portfolio', asyncHandler(async (_req: Request, res: Res
       dataSource: ds,
       data: {
         holdings: withReturns,
+        priceDates: series?.days ?? [],
         dataSource: ds,
         notes: withReturns.length
-          ? '持仓由用户经鉴权接口自行录入，收益序列来自本地真实行情库（daily_quotes）'
-          : '持仓存在但本地行情库无足够历史收益数据',
+          ? '持仓由用户经鉴权接口自行录入，收益按持仓共同有报价的日期计算，区间可能跨多个交易日'
+          : '持仓存在，但有标的缺少当日价格或历史收益数据，未汇总风险',
       },
       timestamp: new Date().toISOString(),
     });

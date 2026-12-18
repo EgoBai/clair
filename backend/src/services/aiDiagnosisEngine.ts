@@ -25,6 +25,8 @@ export interface DimensionScore {
 
 export interface DiagnosisResult {
   symbol: string;
+  quoteDate?:string;
+  annualEvidence?:{period:string;notice:string;revision:string|null;weightedRoePct:number;source:string};
   totalScore: number | null;
   rating: string;
   dimensions: DimensionScore[];
@@ -60,12 +62,13 @@ function toDbSymbol(symbol: string): string {
   if (!digits) return symbol;
   if (digits.startsWith('6')) return `${digits}.SH`;
   if (digits.startsWith('0') || digits.startsWith('3') || digits.startsWith('2')) return `${digits}.SZ`;
-  if (digits.startsWith('4') || digits.startsWith('8')) return `${digits}.BJ`;
+  if (digits.startsWith('4') || digits.startsWith('8') || digits.startsWith('92')) return `${digits}.BJ`;
   return `${digits}.SZ`;
 }
 
 interface Quotes {
-  closes: number[]; // 升序
+  day:string;
+  closes: number[]; // 新到旧
   pb: number | null;
   pe: number | null;
 }
@@ -82,10 +85,11 @@ async function fetchQuotes(symbol: string): Promise<Quotes | null> {
   // 同时以「原始符号」与「DB 格式符号」匹配，兼容不同存储约定，避免取不到日线。
   const dbSymbol = toDbSymbol(symbol);
   const rows: any = await knex.raw(
-    `SELECT dq.close_price, dq.pe_ratio, dq.pb_ratio
+    `SELECT dq.trade_date::text AS day, dq.close_price, dq.pe_ratio, dq.pb_ratio
      FROM daily_quotes dq
      JOIN stocks s ON dq.stock_id = s.id
      WHERE s.symbol IN (?, ?) AND s.is_active = true
+       AND dq.trade_date<=(CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai')::date
      ORDER BY dq.trade_date DESC
      LIMIT 130`,
     [symbol, dbSymbol],
@@ -94,11 +98,11 @@ async function fetchQuotes(symbol: string): Promise<Quotes | null> {
   if (!Array.isArray(arr) || arr.length === 0) return null;
   const closes = arr
     .map((r: any) => Number(r.close_price))
-    .filter((v: number) => Number.isFinite(v));
-  if (closes.length === 0) return null;
+    .filter((v: number) => Number.isFinite(v) && v>0);
+  if (closes.length !== arr.length || !arr[0].day) return null;
   const pb = arr[0].pb_ratio != null ? Number(arr[0].pb_ratio) : null;
   const pe = arr[0].pe_ratio != null ? Number(arr[0].pe_ratio) : null;
-  return { closes, pb, pe };
+  return { day:arr[0].day,closes, pb, pe };
 }
 
 export async function buildRealDiagnosis(symbol: string): Promise<DiagnosisResult> {
@@ -136,32 +140,29 @@ export async function buildRealDiagnosis(symbol: string): Promise<DiagnosisResul
     }
   }
 
-  // 2) 财务数据 → 基本面(ROE) + 估值(PB)
+  // 年报指标独立标注期次。市净率直接使用可追溯的日线，不能由旧年报每股净资产代替。
+  let annualEvidence:DiagnosisResult['annualEvidence'];
   try {
-    const fins = await getFinancialIndicators(symbol, 1, 'annual');
-    if (fins && fins.length) {
-      const f = fins[0];
-      if (f.roe != null && Number.isFinite(f.roe)) {
-        const fundScore = Math.round(mapRange(f.roe, 0, 25, 0, 100));
-        dims.push({ name: '基本面', key: 'fundamental', score: fundScore, weight: 0.3 });
-        if (f.roe >= 15) strengths.push(`ROE ${f.roe.toFixed(1)}%，盈利能力较强`);
-        if (f.roe < 8) risks.push(`ROE 仅 ${f.roe.toFixed(1)}%，盈利偏弱`);
-      }
-      // 估值：优先用行情 PB，降级用 现价 / 每股净资产(bps)
-      let pb = quotes?.pb ?? null;
-      if ((pb == null || !(pb > 0)) && f.bps > 0 && quotes && quotes.closes.length) {
-        const pbCalc = quotes.closes[0] / f.bps;
-        if (Number.isFinite(pbCalc) && pbCalc > 0) pb = pbCalc;
-      }
-      if (pb != null && pb > 0) {
-        const valScore = Math.round(mapRange(pb, 1, 8, 100, 0)); // PB 越低越便宜 → 高分
-        dims.push({ name: '估值', key: 'valuation', score: valScore, weight: 0.15 });
-        if (pb < 2) strengths.push(`市净率 ${pb.toFixed(2)} 倍，估值偏低`);
-        if (pb > 5) risks.push(`市净率 ${pb.toFixed(2)} 倍，估值偏高`);
-      }
+    const [f] = await getFinancialIndicators(symbol, 1, 'annual');
+    const day=quotes?.day ?? new Date(Date.now()+28800000).toISOString().slice(0,10);
+    if (f?.disclosedOn && f.disclosedOn>=f.reportDate && f.disclosedOn<=day && (!f.revisedOn || f.revisedOn<=day)
+        && f.roe!=null && Number.isFinite(f.roe)) {
+      annualEvidence={period:f.reportDate,notice:f.disclosedOn,revision:f.revisedOn ?? null,
+        weightedRoePct:f.roe,source:'RPT_LICO_FN_CPD.WEIGHTAVG_ROE'};
+      const fundScore = Math.round(mapRange(f.roe, 0, 25, 0, 100));
+      dims.push({ name: '基本面', key: 'fundamental', score: fundScore, weight: 0.3 });
+      if (f.roe >= 15) strengths.push(`${f.reportDate} 年报加权 ROE ${f.roe.toFixed(1)}%，盈利能力较强`);
+      if (f.roe < 8) risks.push(`${f.reportDate} 年报加权 ROE ${f.roe.toFixed(1)}%，盈利偏弱`);
     }
   } catch {
-    // 财务源不可用 → 该维度缺失，不伪造
+    // 财务源不可用，保留独立的行情指标。
+  }
+  const pb=quotes?.pb;
+  if (pb!=null && Number.isFinite(pb) && pb>0) {
+    const valScore = Math.round(mapRange(pb, 1, 8, 100, 0));
+    dims.push({ name: '估值', key: 'valuation', score: valScore, weight: 0.15 });
+    if (pb < 2) strengths.push(`市净率 ${pb.toFixed(2)} 倍，估值偏低`);
+    if (pb > 5) risks.push(`市净率 ${pb.toFixed(2)} 倍，估值偏高`);
   }
 
   // 全部维度均无真实数据 → 诚实标注 unavailable
@@ -196,6 +197,7 @@ export async function buildRealDiagnosis(symbol: string): Promise<DiagnosisResul
 
   return {
     symbol,
+    quoteDate:quotes?.day,annualEvidence,
     totalScore,
     rating,
     dimensions: dims.map((d) => ({ name: d.name, key: d.key, score: d.score, weight: d.weight })),

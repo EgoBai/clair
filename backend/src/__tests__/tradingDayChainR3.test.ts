@@ -22,7 +22,7 @@
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import express from 'express';
-import request from 'supertest';
+import request from './helpers/localRequest';
 
 // ---- mock 上游服务（与既有测试同风格）----
 vi.mock('../services/aiService', () => ({

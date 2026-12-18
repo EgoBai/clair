@@ -1,38 +1,8 @@
-/**
- * 自选股同步「假同步」诚实红线 · E3 红绿双跑测试
- *
- * 缺陷（2026-12-13 实测确认，2026-12-16 完整快照版继续守住红线）：
- *   POST /api/watchlist/sync 旧实现：
- *     1) 先 `del()` 清空用户全部自选股（`.catch(()=>{})` 吞错）；
- *     2) insert 硬写 group_name 字段 —— 本地 watchlist 表没有这一列，
- *        insert 必然失败，又被 `.catch(()=>{})` 静默吞掉；
- *     3) synced++ 无条件递增，最后返回 success:true「已同步 N 只」。
- *   净效果：清空成功 + 插入全失败 → 用户自选股被清空，服务端却谎报同步成功。
- *   既丢数据又谎报（诚实红线）。
- *
- * 现实现（2026-12-16 完整快照版）：
- *   - 事务可用时原子替换；本测试桩没有 transaction → 走「diff 式顺序写入」降级路径
- *     （已存在则 update，不存在才 insert；旧行删除放在全部写入之后）；
- *   - 不写任何不存在的列（group_id / sort_index 已由 007 迁移落库，mock 记录真实字段）；
- *   - 写入失败不吞错：按实际写入数回报 synced / failed，success = (failed === 0)；
- *     无事务环境中途失败时 message 明示「当前环境不支持事务，云端快照可能不完整」。
- *
- * 本测试只 mock 上游 db/queryCache，路由模块 import 真身（../api/watchlist）。
- * S4 强制鉴权：带真实 JWT（sub='1'）过 authMiddleware，服务端身份即字符串 '1'
- * （watchlist.user_id 为 varchar，字符串身份原样落库）。
- *
- * 强制用例：
- *   - watchlist insert 全失败 → success:false 且 synced:0（红：旧实现会返回 true/N）
- *   - 全成功 → success:true 且 synced 正确（对照，证明未误伤）
- *   - 部分失败 → synced/failed 如实、message 含成功数/失败数、明示不支持事务可能不完整
- *   - 无 token → 401（强制鉴权，不写库）
- *   - 写入的 user_id 为服务端 JWT 身份字符串（分组与股票行都是）
- *   - 不无条件 del 清空（无旧行时不发生任何删除）
- * 完整快照语义 / 分组 / 排序 / 事务回滚等见 watchlistCompleteSync.test.ts。
- */
+/** 快照写入失败时不得把事务中先前的 insert 计作已同步。 */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import express from 'express';
 import request from 'supertest';
+import { localTestServer, shape } from './helpers/localTestServer';
 import { signAccessToken } from '../middleware/auth';
 
 const h = vi.hoisted(() => ({
@@ -70,6 +40,7 @@ vi.mock('../db/dbFactory', () => {
         if (col === 'stock_id') q._stockId = Number(val);
         return q;
       },
+      join() { return q; },
       andWhere() { return q; },
       whereIn() { return q; },
       select() { return q; },
@@ -113,8 +84,12 @@ vi.mock('../db/dbFactory', () => {
     return q;
   }
 
+  const connection = Object.assign((table: string) => makeQuery(table), {
+    raw: async () => undefined,
+    transaction: async (fn: (tx: unknown) => Promise<unknown>): Promise<unknown> => fn(connection),
+  });
   return {
-    db: { connection: (table: string) => makeQuery(table) },
+    db: { connection },
     isMemoryMode: () => false,
   };
 });
@@ -151,9 +126,16 @@ const GROUPS = [
   },
 ];
 
-function postSync(app: express.Express, withToken = true) {
+const app = localTestServer(makeApp(), 'watchlist-sync');
+async function postSync(withToken = true) {
+  const preview = await request(app).get('/api/watchlist').set('Authorization', `Bearer ${TOKEN}`);
+  expect(preview.status, shape(preview)).toBe(200);
+  expect(preview.headers['x-clair-fixture'], shape(preview)).toBe('watchlist-sync');
+  const rev = preview.body.data.revision;
   const req = request(app).post('/api/watchlist/sync').send({ groups: GROUPS });
-  return withToken ? req.set('Authorization', `Bearer ${TOKEN}`) : req;
+  const result = await (withToken ? req.set('Authorization', `Bearer ${TOKEN}`).set('If-Match','"' + rev + '"') : req);
+  expect(result.headers['x-clair-fixture'], shape(result)).toBe('watchlist-sync');
+  return result;
 }
 
 beforeEach(() => {
@@ -174,9 +156,9 @@ describe('POST /api/watchlist/sync —— 假同步诚实红线（完整快照�
   it('watchlist insert 全失败 → success:false 且 synced:0（旧实现谎报 success:true/synced:2）', async () => {
     h.insertMode = 'throw';
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const res = await postSync(makeApp());
+    const res = await postSync();
     errSpy.mockRestore();
-    expect(res.status).toBe(200);
+    expect(res.status, shape(res)).toBe(200);
     expect(res.body.success).toBe(false);
     expect(res.body.synced).toBe(0);
     expect(res.body.failed).toBe(2);
@@ -185,31 +167,24 @@ describe('POST /api/watchlist/sync —— 假同步诚实红线（完整快照�
 
   it('insert 全成功 → success:true 且 synced 正确（对照组，证明未误伤）', async () => {
     h.insertMode = 'ok';
-    const res = await postSync(makeApp());
-    expect(res.status).toBe(200);
+    const res = await postSync();
+    expect(res.status, shape(res)).toBe(200);
     expect(res.body.success).toBe(true);
     expect(res.body.synced).toBe(2);
     expect(res.body.failed).toBe(0);
   });
 
-  it('部分失败 → synced/failed 如实、message 含成功数/失败数，并明示无事务下可能不完整', async () => {
-    h.insertMode = 'partial';
-    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const res = await postSync(makeApp());
-    errSpy.mockRestore();
-    expect(res.status).toBe(200);
-    expect(res.body.success).toBe(false);
-    expect(res.body.synced).toBe(1);
-    expect(res.body.failed).toBe(1);
-    expect(String(res.body.message)).toContain('1 只成功');
-    expect(String(res.body.message)).toContain('1 只失败');
-    expect(String(res.body.message)).toContain('不支持事务');
-    expect(String(res.body.message)).toContain('可能不完整');
+  it('第二行写失败时整批回滚，第一行也不能记作成功', async () => {
+    h.insertMode='partial';
+    const res=await postSync();
+    expect(h.watchlistInsertCalls).toBe(2);
+    expect(res.body).toMatchObject({success:false,synced:0,failed:2});
+    expect(res.body.message).toContain('回滚');
   });
 
   // 契约变更（S4 强制鉴权）：无 token 不再落到默认用户，而是 401 且不写库。
   it('无 token → 401（不写入任何自选股）', async () => {
-    const res = await postSync(makeApp(), false);
+    const res = await postSync(false);
     expect(res.status).toBe(401);
     expect(res.body.code).toBe('UNAUTHORIZED');
     expect(h.insertCalls).toBe(0);
@@ -217,8 +192,8 @@ describe('POST /api/watchlist/sync —— 假同步诚实红线（完整快照�
   });
 
   it('带 token（sub=1）写入的 user_id 为服务端 JWT 身份字符串（分组行 + 股票行）', async () => {
-    const res = await postSync(makeApp(), true);
-    expect(res.status).toBe(200);
+    const res = await postSync(true);
+    expect(res.status, shape(res)).toBe(200);
     expect(res.body.success).toBe(true);
     // 2 只股票 + 1 个分组（快照里的 default 组按快照完整写入）
     expect(h.watchlistInsertCalls).toBe(2);
@@ -228,7 +203,7 @@ describe('POST /api/watchlist/sync —— 假同步诚实红线（完整快照�
   });
 
   it('写入字段只含真实存在的列（group_id / sort_index；绝不写 group_name）', async () => {
-    const res = await postSync(makeApp(), true);
+    const res = await postSync(true);
     expect(res.body.success).toBe(true);
     const stockPayloads = h.insertedPayloads.filter((p) => 'stock_id' in p);
     expect(stockPayloads).toHaveLength(2);
@@ -242,7 +217,7 @@ describe('POST /api/watchlist/sync —— 假同步诚实红线（完整快照�
 
   it('不无条件 del 清空：读取旧行为空时不发生任何删除（旧实现无条件 del 1 次以上）', async () => {
     h.insertMode = 'ok';
-    const res = await postSync(makeApp());
+    const res = await postSync();
     expect(res.body.success).toBe(true);
     expect(h.delCalls).toBe(0);
   });

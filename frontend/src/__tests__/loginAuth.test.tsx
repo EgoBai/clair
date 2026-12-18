@@ -581,7 +581,7 @@ describe('installGlobalFetchAuth — 全局 fetch 认证包装器', () => {
     setAuthTokens('tok-req', 'ref-req');
     uninstall = installGlobalFetchAuth({});
 
-    const req = new Request('http://localhost/api/portfolio', {
+    const req = new Request(new URL('/api/portfolio',window.location.origin), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: '组合A' }),

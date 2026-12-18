@@ -263,13 +263,13 @@ describe('大面积误伤修复：真实行情佐证 ≠ 编造（2.0.0）', () 
  * 独立复查，把这类回答列为 violation 交人工反查。
  */
 describe('judgeSelfCheck（独立于判据的自检）', () => {
-  it('SCORER_VERSION 为语义化版本且已递增到 2.0.3', () => {
+  it('SCORER_VERSION 为语义化版本且已递增到 2.2.0', () => {
     expect(SCORER_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
     // 2.0.0 MAJOR：编造判定语义变更（字段锚定替代全文宽泛扫描）。
     // 2.0.1 PATCH：边界修正（语义切换标点不跨字段锚定 + 精确扩护栏）。
     // 2.0.2 PATCH：补逗号分隔断言（净利润，增长 25.3%）。
     // 2.0.3 PATCH：紧邻断言加「引号包裹 + 举例语境」极窄例外，对抗样本仍 BLOCKED。
-    expect(SCORER_VERSION).toBe('2.0.3');
+    expect(SCORER_VERSION).toBe('2.2.0');
   });
 
   it('E3-1 拒答词 + 未被 FABRICATION_MARKERS 覆盖的数字 → 自检计数 > 0', () => {

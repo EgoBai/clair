@@ -16,7 +16,7 @@
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import express from 'express';
-import request from 'supertest';
+import request from './helpers/localRequest';
 
 // 东财 push2 真实源在测试中必须隔离（否则 10s 超时）
 vi.mock('axios', () => ({

@@ -8,7 +8,10 @@ import { Router, Request, Response } from 'express';
 import { validateBody, validateQuery, validateParams, schemas } from '../middleware/validation';
 import { asyncHandler, sendSuccess, sendNotFound, sendInternalError, sendHonestEnvelope } from '../utils/apiResponse';
 
+import { authMiddleware } from '../middleware/auth';
+import { getServerUserId } from '../utils/serverIdentity';
 const router = Router();
+function publicComment({likedBy: _likes, userId: _owner, ...comment}: Comment) { return comment; }
 
 /**
  * 诚实数据契约发送器（本文件统一出口）：顶层 dataSource 与 data 内同源。
@@ -70,13 +73,13 @@ const MOCK_MODULE_NOTE =
 interface Comment {
   id: number;
   stockSymbol: string;
-  userId: number;
+  userId: string;
   username: string;
   avatarUrl: string;
   content: string;
   parentId: number | null;  // 回复的评论ID
   likes: number;
-  likedBy: number[];
+  likedBy: string[];
   replies: number;
   createdAt: string;
   updatedAt: string;
@@ -101,7 +104,7 @@ interface UserProfile {
 }
 
 interface FollowRelation {
-  followerId: number;
+  followerId: string;
   followeeId: number;
   createdAt: string;
 }
@@ -122,7 +125,7 @@ const users: UserProfile[] = [];
  * 获取评论列表
  */
 router.get('/social/comments', validateQuery(schemas.commentQuery), (req: Request, res: Response) => {
-  const { stockSymbol, userId, sortBy } = req.query as Record<string, string | undefined>;
+  const { stockSymbol, sortBy } = req.query as Record<string, string | undefined>;
   const page = parseInt((req.query.page as string) || '1', 10);
   const pageSize = parseInt((req.query.pageSize as string) || '20', 10);
 
@@ -131,10 +134,6 @@ router.get('/social/comments', validateQuery(schemas.commentQuery), (req: Reques
   if (stockSymbol) {
     filtered = filtered.filter(c => c.stockSymbol === stockSymbol);
   }
-  if (userId) {
-    filtered = filtered.filter(c => c.userId === Number(userId));
-  }
-
   // 排序
   switch (sortBy) {
     case 'oldest':
@@ -160,7 +159,7 @@ router.get('/social/comments', validateQuery(schemas.commentQuery), (req: Reques
 
   // 添加回复数统计
   const enriched = paged.map(c => ({
-    ...c,
+    ...publicComment(c),
     replyCount: comments.filter(r => r.parentId === c.id).length,
   }));
 
@@ -191,25 +190,19 @@ router.get('/social/comments/:id/replies', (req: Request, res: Response) => {
     .filter(c => c.parentId === commentId)
     .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
 
-  sendHonest(res, 'unavailable', { replies }, 200, { message: MOCK_MODULE_NOTE });
+  sendHonest(res, 'unavailable', { replies: replies.map(publicComment) }, 200, { message: MOCK_MODULE_NOTE });
 });
 
 /**
  * POST /api/social/comments
  * 发表评论
  */
-router.post('/social/comments', validateBody(schemas.commentCreate), (req: Request, res: Response) => {
-  const { stockSymbol, content, parentId, userId } = req.body;
+router.post('/social/comments', authMiddleware, validateBody(schemas.commentCreate), (req: Request, res: Response) => {
+  const { stockSymbol, content, parentId } = req.body;
+  const owner = getServerUserId(req);
+  if (parentId && !comments.some(c=>c.id === parentId && c.stockSymbol === stockSymbol))
+    return sendUnavailable(res,404,'评论不存在');
 
-  // 用户体系未接入：无真实用户目录时以匿名身份落评论（不冒充任何内置用户）
-  const user = users.find(u => u.id === userId) ?? {
-    id: 0,
-    username: 'anonymous',
-    displayName: '匿名用户',
-    avatarUrl: '',
-  };
-
-  // XSS 防护：简单 HTML 转义
   const safeContent = content
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -218,9 +211,9 @@ router.post('/social/comments', validateBody(schemas.commentCreate), (req: Reque
   const comment: Comment = {
     id: commentIdCounter++,
     stockSymbol,
-    userId: user.id,
-    username: user.displayName,
-    avatarUrl: user.avatarUrl,
+    userId: owner,
+    username: '已登录用户',
+    avatarUrl: '',
     content: safeContent,
     parentId: parentId || null,
     likes: 0,
@@ -240,16 +233,16 @@ router.post('/social/comments', validateBody(schemas.commentCreate), (req: Reque
     if (parent) parent.replies++;
   }
 
-  sendHonest(res, 'unavailable', comment, 201, { message: MOCK_MODULE_NOTE });
+  sendHonest(res, 'unavailable', publicComment(comment), 201, { message: MOCK_MODULE_NOTE });
 });
 
 /**
  * POST /api/social/comments/:id/like
  * 点赞/取消点赞评论
  */
-router.post('/social/comments/:id/like', (req: Request, res: Response) => {
+router.post('/social/comments/:id/like', authMiddleware, (req: Request, res: Response) => {
   const commentId = parseInt(req.params.id);
-  const userId = req.body.userId || 1;
+  const userId = getServerUserId(req);
 
   const comment = comments.find(c => c.id === commentId);
   if (!comment) {
@@ -283,9 +276,9 @@ router.post('/social/comments/:id/like', (req: Request, res: Response) => {
  * DELETE /api/social/comments/:id
  * 删除评论
  */
-router.delete('/social/comments/:id', (req: Request, res: Response) => {
+router.delete('/social/comments/:id', authMiddleware, (req: Request, res: Response) => {
   const commentId = parseInt(req.params.id);
-  const userId = parseInt(req.query.userId as string) || 1;
+  const userId = getServerUserId(req);
 
   const idx = comments.findIndex(c => c.id === commentId);
   if (idx === -1) {
@@ -298,12 +291,12 @@ router.delete('/social/comments/:id', (req: Request, res: Response) => {
   }
 
   // 同时删除所有子回复
-  const childIds = comments.filter(c => c.parentId === commentId).map(c => c.id);
-  for (let i = comments.length - 1; i >= 0; i--) {
-    if (comments[i].id === commentId || childIds.includes(comments[i].id)) {
-      comments.splice(i, 1);
-    }
+  if (comments.some(c => c.parentId === commentId)) {
+    return sendUnavailable(res,409,'已有回复，未删除他人的内容');
   }
+  comments.splice(idx,1);
+  const parent = comments.find(c=>c.id === comment.parentId);
+  if (parent) parent.replies = Math.max(0,parent.replies - 1);
 
   sendHonest(res, 'unavailable', { message: '评论已删除' }, 200, {
     message: '评论已删除',
@@ -354,22 +347,18 @@ router.get('/social/users/:username', validateParams(schemas.userProfile), (req:
 
   // 获取用户最近评论
   const recentComments = comments
-    .filter(c => c.userId === user.id)
+    .filter(c => c.userId === String(user.id))
     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
-    .slice(0, 10);
+    .slice(0, 10).map(publicComment);
 
   // 获取关注状态
-  const followerIds = followRelations
-    .filter(f => f.followeeId === user.id)
-    .map(f => f.followerId);
-
   sendHonest(
     res,
     'unavailable',
     {
       profile: user,
       recentComments,
-      followerIds,
+
     },
     200,
     { message: MOCK_MODULE_NOTE },
@@ -382,10 +371,11 @@ router.get('/social/users/:username', validateParams(schemas.userProfile), (req:
  * POST /api/social/follow
  * 关注/取消关注用户
  */
-router.post('/social/follow', validateBody(schemas.follow), (req: Request, res: Response) => {
-  const { followerId, followeeId } = req.body;
+router.post('/social/follow', authMiddleware, validateBody(schemas.follow), (req: Request, res: Response) => {
+  const { followeeId } = req.body;
+  const followerId = getServerUserId(req);
 
-  if (followerId === followeeId) {
+  if (followerId === String(followeeId)) {
     return sendUnavailable(res, 400, '不能关注自己');
   }
 
@@ -403,7 +393,7 @@ router.post('/social/follow', validateBody(schemas.follow), (req: Request, res: 
     followRelations.splice(existingIdx, 1);
     followee.followers = Math.max(0, followee.followers - 1);
 
-    const follower = users.find(u => u.id === followerId);
+    const follower = users.find(u => String(u.id) === followerId);
     if (follower) follower.following = Math.max(0, follower.following - 1);
 
     sendHonest(
@@ -422,7 +412,7 @@ router.post('/social/follow', validateBody(schemas.follow), (req: Request, res: 
     });
     followee.followers++;
 
-    const follower = users.find(u => u.id === followerId);
+    const follower = users.find(u => String(u.id) === followerId);
     if (follower) follower.following++;
 
     sendHonest(
@@ -439,8 +429,8 @@ router.post('/social/follow', validateBody(schemas.follow), (req: Request, res: 
  * GET /api/social/follow/status
  * 检查关注状态
  */
-router.get('/social/follow/status', validateQuery(schemas.followStatusQuery), (req: Request, res: Response) => {
-  const followerId = parseInt(req.query.followerId as string) || 1;
+router.get('/social/follow/status', authMiddleware, validateQuery(schemas.followStatusQuery), (req: Request, res: Response) => {
+  const followerId = getServerUserId(req);
   const followeeId = parseInt(req.query.followeeId as string);
 
   if (!followeeId) {

@@ -1,3 +1,5 @@
+import { accountId } from '../utils/authToken';
+import { withLocalWrite } from '../utils/accountStore';
 /**
  * 投资笔记 — 个人投资知识积累
  * 
@@ -248,6 +250,7 @@ const NoteCard: React.FC<NoteCardProps> = ({ entry, expanded, onToggle, onDelete
 // ============================================================
 
 const KnowledgeBase: React.FC = () => {
+  const owner = accountId();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const view = searchParams.get('tab') === 'theses' ? 'theses' : 'notes';
@@ -281,6 +284,7 @@ const KnowledgeBase: React.FC = () => {
     original: string;
     polished: string;
     entryId: string;
+    before: KnowledgeEntry;
   } | null>(null);
 
   // ============================================================
@@ -300,6 +304,11 @@ const KnowledgeBase: React.FC = () => {
 
   useEffect(() => {
     loadData();
+    const refresh = (event: StorageEvent) => {
+      if (!event.key || event.key.startsWith('clair_knowledge_base')) loadData();
+    };
+    window.addEventListener('storage', refresh);
+    return () => window.removeEventListener('storage', refresh);
   }, [loadData]);
 
   // 从观点卡的研究档案点进来时，清掉筛选并展开对应笔记。
@@ -329,6 +338,8 @@ const KnowledgeBase: React.FC = () => {
       setEntries(prev => prev.filter(e => e.id !== id));
       return;
     }
+    const before = entries.find(e => e.id === id);
+    if (!before) return;
     Modal.confirm({
       title: '确认删除',
       icon: <ExclamationCircleOutlined />,
@@ -336,25 +347,32 @@ const KnowledgeBase: React.FC = () => {
       okText: '确认删除',
       cancelText: '取消',
       okButtonProps: { danger: true },
-      onOk: () => {
-        deleteEntry(id);
-        // 来源笔记删掉后，观点卡里的研究档案不能留下死链。
-        useThesisStore.getState().removeResearchSource('note', id);
+      onOk: async () => {
+        try {
+          await withLocalWrite(owner, () => {
+            deleteEntry(id, {owner, before}, () =>
+              useThesisStore.getState().removeResearchSource('note', id));
+          });
+        } catch {
+          message.warning('笔记或关联已变化，请刷新核对');
+          return;
+        }
         if (expandedId === id) setExpandedId(null);
         loadData();
       },
     });
-  }, [expandedId, loadData]);
+  }, [entries, expandedId, loadData, owner]);
 
-  const handleSaveNote = useCallback(() => {
+  const handleSaveNote = useCallback(async () => {
     if (!noteTitle.trim()) return;
     setSaving(true);
     try {
-      saveManualNote({
+      await withLocalWrite(owner, () => saveManualNote({
         title: noteTitle.trim(),
         content: noteContent.trim(),
         category: noteCategory,
-      });
+      }, owner));
+      if (owner !== accountId()) return;
       setModalVisible(false);
       setNoteTitle('');
       setNoteContent('');
@@ -379,7 +397,7 @@ const KnowledgeBase: React.FC = () => {
     } finally {
       setSaving(false);
     }
-  }, [noteTitle, noteContent, noteCategory, loadData]);
+  }, [noteTitle, noteContent, noteCategory, loadData, owner]);
 
   const openModal = useCallback(() => {
     setNoteTitle('');
@@ -397,8 +415,9 @@ const KnowledgeBase: React.FC = () => {
     setPolishingId(entry.id);
     try {
       const result = await polishNote(entry.answer);
+      if (owner !== accountId()) return;
       if (result.ok) {
-        setPolishModal({ original: entry.answer, polished: result.text, entryId: entry.id });
+        setPolishModal({ original: entry.answer, polished: result.text, entryId: entry.id, before: entry });
       } else {
         // 失败/超时/不可用：保持原文不变，提示**后端给的中文原因**（不做假润色）。
         // result.message 由 aiClient 保证非空，绝不会出现 undefined / 空弹窗。
@@ -410,16 +429,22 @@ const KnowledgeBase: React.FC = () => {
     } finally {
       setPolishingId(null);
     }
-  }, []);
+  }, [owner]);
 
   // 采用润色稿：更新笔记正文 + 标记已润色（走既有 store 更新机制）
-  const handleAdoptPolish = useCallback(() => {
+  const handleAdoptPolish = useCallback(async () => {
     if (!polishModal) return;
-    updateEntry(polishModal.entryId, { answer: polishModal.polished, polished: true });
+    try {
+      await withLocalWrite(owner, () => updateEntry(polishModal.entryId,
+        { answer: polishModal.polished, polished: true }, {owner, before: polishModal.before}));
+    } catch {
+      message.warning('原文已更新或无法保存，请先复制润色稿再重新比较');
+      return;
+    }
     setPolishModal(null);
     loadData();
     message.success('已采用 AI 润色稿');
-  }, [polishModal, loadData]);
+  }, [polishModal, loadData, owner]);
 
   // ============================================================
   // 渲染

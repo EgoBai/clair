@@ -565,10 +565,10 @@ export async function diagnoseStock(stockData: any): Promise<string> {
 - 涨跌幅: ${stockData.change}%
 
 ## 估值指标
-- PE(TTM): ${stockData.pe}
+- 市盈率（库内行情口径） ${stockData.pe ?? "不可用"}
 - PB: ${stockData.pb}
-- ROE: ${stockData.roe}%
-- 市值: ${stockData.marketCap}亿
+- ${stockData.financialEvidence || '财务证据不可用，不得补报'}
+- 市值 ${stockData.marketCap==null ? "不可用" : stockData.marketCap+"亿元"}
 
 ## 技术指标
 - MA5: ${stockData.ma5}

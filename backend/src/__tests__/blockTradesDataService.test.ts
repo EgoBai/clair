@@ -10,7 +10,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import request from 'supertest';
+import request from './helpers/localRequest';
 import express from 'express';
 import blockTradesRouter from '../api/block-trades';
 import { queryCache } from '../utils/queryCache';

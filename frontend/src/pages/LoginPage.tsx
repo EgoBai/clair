@@ -29,7 +29,7 @@ import {
   UserOutlined,
 } from '@ant-design/icons';
 import { apiService } from '../services/api';
-import { authToken } from '../utils/authToken';
+import { accountId, authToken } from '../utils/authToken';
 import { readJson } from '../utils/api';
 import { ROUTE_PATHS } from '../routes/paths';
 
@@ -150,6 +150,7 @@ const LoginPage: React.FC = () => {
   const handleFinish = async (values: Record<string, string | undefined>) => {
     setError(null);
     const password = values.password ?? '';
+    const startingToken = authToken.get();
     let result: AuthResult;
 
     try {
@@ -187,8 +188,20 @@ const LoginPage: React.FC = () => {
     }
 
     // 成功：持久化令牌 → 同步 axios → 回跳
+    if (authToken.get() !== startingToken) {
+      setSubmitting(false);
+      setError('登录状态已在其他页面更改，请重新核对');
+      return;
+    }
     authToken.set(result.accessToken, result.refreshToken);
     authToken.setUser(result.user);
+    if (authToken.get() !== result.accessToken || !accountId() || accountId() !== result.user?.id ||
+      authToken.getRefresh() !== (result.refreshToken || null)) {
+      if (authToken.get() === result.accessToken) authToken.clear();
+      setSubmitting(false);
+      setError('无法完整保存登录状态，请核对浏览器存储及当前账号');
+      return;
+    }
     apiService.setAuthToken(result.accessToken);
     setSubmitting(false);
     navigate(target, { replace: true });

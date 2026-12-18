@@ -263,12 +263,13 @@ const screenerConditionSchema = Joi.object({
     'ma5', 'ma10', 'ma20', 'ma60'
   ).required(),
   operator: Joi.string().valid('gt', 'gte', 'lt', 'lte', 'eq', 'neq', 'between', 'in', 'not_in').required(),
-  value: Joi.alternatives().try(
-    Joi.number(),
-    Joi.string().max(100),
-    Joi.array().items(Joi.number()).length(2),
-    Joi.array().items(Joi.string().max(50))
-  ).required(),
+  value: Joi.when('operator', {
+    switch: [
+      { is: 'between', then: Joi.array().items(Joi.number()).length(2) },
+      { is: Joi.valid('in','not_in'), then: Joi.array().items(Joi.number()).min(1).max(100) },
+    ],
+    otherwise: Joi.number(),
+  }).required(),
 });
 
 const screenerFilterSchema = Joi.object({
@@ -299,6 +300,14 @@ const screenerTemplateSaveSchema = Joi.object({
     field: Joi.string().max(50).required(),
     order: Joi.string().valid('asc', 'desc').required(),
   }).optional(),
+});
+
+const advancedTemplateSaveSchema = screenerTemplateSaveSchema.keys({
+  conditions: Joi.forbidden(),
+  groups: Joi.array().items(Joi.object({
+    logic: Joi.string().valid('and','or').required(),
+    conditions: Joi.array().items(screenerConditionSchema).min(1).max(20).required(),
+  })).min(1).max(10).required(),
 });
 
 const screenerTemplateRunSchema = Joi.object({
@@ -681,6 +690,7 @@ export const schemas = {
   screenerCondition: screenerConditionSchema,
   screenerFilter: screenerFilterSchema,
   screenerTemplateSave: screenerTemplateSaveSchema,
+  advancedTemplateSave: advancedTemplateSaveSchema,
   screenerTemplateRun: screenerTemplateRunSchema,
   // 预警
   alertCreate: alertCreateSchema,

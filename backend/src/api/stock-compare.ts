@@ -17,6 +17,7 @@
  *   映射锚点见 RADAR_ANCHORS，并在响应里原样回传 radarBasis 供审计。
  */
 
+import {readEvidence} from '../utils/fundamentalEvidence';
 import { Request, Response, Router } from 'express';
 import { validateQuery, schemas } from '../middleware/validation';
 import { getDb } from '../db/dbFactory';
@@ -45,10 +46,10 @@ const COMPARE_METRICS: CompareMetric[] = [
   // 净利率统一取归母口径，文案自带口径说明（对外与东财/同花顺对齐）
   { label: '归母净利率', key: 'netMargin', unit: '%', higher: 'better' },
   { label: '营收增长率', key: 'revenueGrowth', unit: '%', higher: 'better' },
-  { label: '净利润增长率', key: 'profitGrowth', unit: '%', higher: 'better' },
+  { label: '归母净利润同比', key: 'profitGrowth', unit: '%', higher: 'better' },
   { label: '资产负债率', key: 'debtRatio', unit: '%', higher: 'worse' },
   { label: '流动比率', key: 'currentRatio', unit: '倍', higher: 'better' },
-  { label: '股息率', key: 'dividendYield', unit: '%', higher: 'better' },
+  { label: '近一年税前股息率', key: 'dividendYield', unit: '%', higher: 'better' },
 ];
 
 /**
@@ -205,6 +206,7 @@ function pickQuote(
 }
 
 interface QuoteRow {
+  stockId:number;
   symbol: string;
   name: string;
   close_price: unknown;
@@ -230,27 +232,35 @@ async function loadLatestQuotes(rawSymbols: string[]): Promise<Map<string, Quote
     const q: any = r.latestQuote ?? null;
     const stock: any = r;
     out.set(stock.symbol, {
+      stockId:stock.id,
       symbol: stock.symbol,
       name: stock.name,
       close_price: q?.closePrice ?? null,
       change_percent: q?.changePercent ?? null,
-      market_cap: q?.marketCap ?? stock.marketCap ?? null,
+      market_cap: q?.marketCap ?? null,
       volume: q?.volume ?? null,
-      pe_ratio: q?.peRatio ?? stock.peRatio ?? null,
-      pb_ratio: q?.pbRatio ?? stock.pbRatio ?? null,
+      pe_ratio: q?.peRatio ?? null,
+      pb_ratio: q?.pbRatio ?? null,
       trade_date: q?.tradeDate ?? null,    });
   }
   return out;
 }
 
 /** 取真实财务指标；源不可达返回全 null（不抛，交由上层诚实降级） */
-async function loadFinancialMetrics(digits: string): Promise<Partial<CompareMetrics>> {
-  const out: Partial<CompareMetrics> = {};
+async function loadFinancialMetrics(digits:string,q?:QuoteRow) {
+  const out: Partial<CompareMetrics> & {reportDate?:string;disclosedOn?:string|null;evidenceId?:string} = {};
+  const e=q && await readEvidence(getDb().connection,q.stockId).catch(()=>null);
+  if (e && q && e.tradeDate===isoDate(q.trade_date) && e.close===num(q.close_price)) {
+    out.dividendYield=e.values.dividend_yield;
+    out.evidenceId=e.id;
+  }
   // 主要财务指标：roe / grossMargin / netMargin / revenueGrowth / profitGrowth / dividendYield
   try {
     const inds = await getFinancialIndicators(digits, 1, 'annual');
     const latest = inds[0];
     if (latest) {
+      out.reportDate=latest.reportDate;
+      out.disclosedOn=latest.disclosedOn;
       out.roe = num(latest.roe);
       // 注意：本文件的 num() 对 null/'' 返回 **null**（不是 0），
       // 所以银行股 grossMargin=null 会如实传给前端 → 前端必须渲染「—」。
@@ -260,7 +270,7 @@ async function loadFinancialMetrics(digits: string): Promise<Partial<CompareMetr
       out.netMargin = num(latest.netMargin);
       out.revenueGrowth = num(latest.revenueGrowth);
       out.profitGrowth = num(latest.profitGrowth);
-      out.dividendYield = num(latest.dividendYield);
+
       // 每股经营现金流用于派生现金流收益率（与收盘价一起才算得出）
       if (num(latest.ocfPerShare) !== null) {
         (out as any).ocfPerShare = num(latest.ocfPerShare);
@@ -274,7 +284,7 @@ async function loadFinancialMetrics(digits: string): Promise<Partial<CompareMetr
   // 资产负债表：debtRatio / currentRatio
   try {
     const bs = await getBalanceSheet(digits, 1);
-    const latest = bs[0];
+    const latest = bs.find(r=>r.period===out.reportDate);
     if (latest) {
       out.debtRatio = num(latest.debtToAssetRatio);
       out.currentRatio = num(latest.currentRatio);
@@ -377,7 +387,7 @@ router.get('/compare', validateQuery(schemas.compareSymbols), async (req: Reques
         const q = pickQuote(quotes, symbol);
         const price = q ? num(q.close_price) : null;
 
-        const fin = await loadFinancialMetrics(bareDigits(symbol));
+        const fin = await loadFinancialMetrics(bareDigits(symbol),q);
         const metrics: CompareMetrics = {
           pe: q ? num(q.pe_ratio) : null,
           pb: q ? num(q.pb_ratio) : null,
@@ -399,6 +409,7 @@ router.get('/compare', validateQuery(schemas.compareSymbols), async (req: Reques
         return {
           symbol,
           name: q?.name?.trim() || null,
+          annualPeriod:fin.reportDate,disclosedOn:fin.disclosedOn,dividendEvidenceId:fin.evidenceId,
           quoteDate: q ? isoDate(q.trade_date) : null,
           metrics: Object.fromEntries(ALL_METRIC_KEYS.map((k) => [k, round(metrics[k])])),
           // 逐指标来源披露：真实命中的标来源，取不到的标 unavailable
@@ -411,7 +422,7 @@ router.get('/compare', validateQuery(schemas.compareSymbols), async (req: Reques
           radarScores: buildRadarScores(metrics),
           price: round(price),
           changePercent: round(q ? num(q.change_percent) : null),
-          marketCap: round(q ? num(q.market_cap) : null, 0),
+          marketCap: q ? num(q.market_cap) : null, marketCapUnit:'万元',
           volume: round(q ? num(q.volume) : null, 0),
           hasQuote: q !== undefined && price !== null,
         };
@@ -443,6 +454,7 @@ router.get('/compare', validateQuery(schemas.compareSymbols), async (req: Reques
     case 'pe':
     case 'pb':
       return 'db:daily_quotes';
+    case 'dividendYield': return 'stock_fundamentals:trailing_cash';
     case 'cashflowYield':
       return 'derived:eastmoney.ocfPerShare/daily_quotes.close_price';
     default:
@@ -481,7 +493,7 @@ router.get('/compare/radar', validateQuery(schemas.compareSymbols), async (req: 
       symbols.map(async (symbol) => {
         const q = pickQuote(quotes, symbol);
         const price = q ? num(q.close_price) : null;
-        const fin = await loadFinancialMetrics(bareDigits(symbol));
+        const fin = await loadFinancialMetrics(bareDigits(symbol),q);
         const metrics: CompareMetrics = {
           pe: q ? num(q.pe_ratio) : null,
           pb: q ? num(q.pb_ratio) : null,
@@ -505,6 +517,7 @@ router.get('/compare/radar', validateQuery(schemas.compareSymbols), async (req: 
         return {
           symbol,
           name: q?.name?.trim() || null,
+          annualPeriod:fin.reportDate,disclosedOn:fin.disclosedOn,dividendEvidenceId:fin.evidenceId,
           scores,
           // 维度覆盖度：0/6 表示该股无任何真实指标可评分，前端应展示空态而非补 0
           scoredDimensions: scored,
@@ -529,6 +542,7 @@ router.get('/compare/radar', validateQuery(schemas.compareSymbols), async (req: 
         dataSources: {
           pe: 'db:daily_quotes',
           pb: 'db:daily_quotes',
+          dividendYield:'stock_fundamentals:trailing_cash',
           rest: 'eastmoney:financials',
           cashflowYield: 'derived:eastmoney.ocfPerShare/daily_quotes.close_price',
         },

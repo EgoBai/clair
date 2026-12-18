@@ -23,7 +23,7 @@ vi.mock('../services/etfDataService', () => ({
   },
 }));
 
-import request from 'supertest';
+import request from './helpers/localRequest';
 import express from 'express';
 import etfRouter from '../api/etf';
 import { getEtfList, getEtfDetail, getEtfNavHistory, EtfUnavailableError } from '../services/etfDataService';

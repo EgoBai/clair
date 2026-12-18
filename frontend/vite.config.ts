@@ -125,6 +125,12 @@ function requireApiBasePlugin(command: string, mode: string): Plugin {
   }
 }
 
+// 与 scripts/dev/up.sh 同一端口。只接受回环上的数值端口。
+const backendPort = process.env.CLAIR_BACKEND_PORT || '3001';
+if (!/^[1-9][0-9]{0,4}$/.test(backendPort) || Number(backendPort) > 65535) {
+  throw new Error('CLAIR_BACKEND_PORT 应为 1 至 65535 的端口号');
+}
+
 export default defineConfig(({ mode, command }) => {
   const isShowcase = isShowcaseEnv(mode)
   return {
@@ -155,18 +161,18 @@ export default defineConfig(({ mode, command }) => {
     port: 5173,
     proxy: {
       '/api': {
-        target: 'http://127.0.0.1:3001',
+        target: 'http://127.0.0.1:' + backendPort,
         changeOrigin: true,
         // LLM 网关超时 30s + 重试，代理必须留足余量避免掐断慢请求
         timeout: 60000,
       },
       '/ws': {
-        target: 'ws://127.0.0.1:3001',
+        target: 'ws://127.0.0.1:' + backendPort,
         ws: true,
       },
       // 后端根路径健康检查（无 /api 前缀），不代理则 dev 下 404
       '/health': {
-        target: 'http://127.0.0.1:3001',
+        target: 'http://127.0.0.1:' + backendPort,
         changeOrigin: true,
         timeout: 15000,
       },

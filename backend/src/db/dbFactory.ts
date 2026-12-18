@@ -56,6 +56,11 @@ function toKnexConnection(pgUrl: string): string | Record<string, unknown> {
     host: socketHost,
     database: decodeURIComponent(m[3]),
   };
+  const socketPort = new URLSearchParams(pgUrl.slice(qIndex + 1)).get('port');
+  if (socketPort !== null) {
+    if (!/^[1-9][0-9]{0,4}$/.test(socketPort) || Number(socketPort) > 65535) throw Error('PostgreSQL 端口非法');
+    conn.port = Number(socketPort);
+  }
   if (m[1]) conn.user = decodeURIComponent(m[1]);
   if (m[2]) conn.password = decodeURIComponent(m[2]);
   return conn;
@@ -95,7 +100,8 @@ export async function initDatabase(): Promise<{ db: Database | InMemoryDatabase;
           createRetryIntervalMillis: 200,
         },
         acquireConnectionTimeout: 5000,
-        debug: process.env.NODE_ENV === 'development',
+        // 大批行情及用户数据不得随开发模式自动输出到控制台。
+        debug: process.env.NODE_ENV === 'development' && process.env.CLAIR_SQL_DEBUG === '1',
       };
       const pgDb = new Database(config);
       const connected = await pgDb.testConnection();
@@ -359,7 +365,7 @@ interface DatabaseProxy {
   getStockById(id: number): Promise<import('../models/Stock').Stock | null>;
   createStock(stock: Omit<import('../models/Stock').Stock, 'id' | 'createdAt' | 'updatedAt'>): Promise<import('../models/Stock').Stock>;
   updateStock(id: number, updates: Partial<Omit<import('../models/Stock').Stock, 'id' | 'createdAt' | 'updatedAt'>>): Promise<import('../models/Stock').Stock | null>;
-  createDailyQuote(quote: import('../models/Stock').DailyQuoteInput): Promise<import('../models/Stock').DailyQuote>;
+  createDailyQuote(quote: import('../models/Stock').DailyQuoteInput, onlyMissing?: boolean): Promise<import('../models/Stock').DailyQuote | null>;
   getMarketSummary(date: Date): Promise<Record<string, unknown>>;
   getIndustryPerformance(date: Date): Promise<Record<string, unknown>[]>;
   getTopGainers(date: Date, limit?: number): Promise<Record<string, unknown>[]>;

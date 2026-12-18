@@ -1,10 +1,6 @@
-# REGRESSION-ASSETS · 防复发资产索引
+# 重大回归的历史样本
 
-> 来源：docs/rsi/dev-loop-v1.md §4「防复发机制」。
-> 分工：docs/harness/TICKET-LEDGER.md 回答"这单走到哪一步"；本索引回答"这缺陷靠什么再也回不来"。
-> 口径：一行一个「已收口」缺陷；索引行数少于已收口缺陷数 = 有单没交防复发物。
-> 状态说明：E3 工具（scripts/guard/redgreen.mjs）2026-11-04 才落地，早于工具的收口单如实标注
-> 「E3 未覆盖」或替代证据，不补造红→绿输出。
+> 以下是原始验证位置与结果。新增回归跟随生产代码和测试文件维护。当前执行入口见 [PLAN](../../PLAN.md)，旧行号请在对应提交核对。
 
 | 缺陷（对账台账编号） | 防复发物（文件:行 或 test 名） | 引入 commit | 红→绿证据 |
 |---|---|---|---|
@@ -20,11 +16,3 @@
 | D58 图表交互/布局五缺陷（十字光标越界、最近点无阈值、浮层溢出、浅拷贝、身份不校验） | frontend/src/utils/chartInteractionEngine.ts:204（越界早退）+ :448（浮层最终夹紧）+ findNearestPoint 的 maxDistance + frontend/src/utils/dashboardLayoutEngine.ts:57（空 id 错误）/ :270（config 深拷贝）+ frontend/src/__tests__/chartInteractionEngine.test.ts（乱序/阈值/越界/零尺寸）+ chartDataAndInteraction.test.ts（超大浮层夹紧）+ dashboardLayoutEngine.test.ts（深拷贝/身份） | f72b80671 | E3 已跑（2026-11-04 17:22，redgreen.mjs）：投毒 chartInteractionEngine.ts:448 把 Math.max(0, containerWidth - tooltipWidth) 改为 containerWidth → poisoned=FAIL(0.9s)、restored=PASS(0.9s)；投毒 :204 越界判定为 false → poisoned=FAIL(0.9s)、restored=PASS(0.9s) |
 
 | D59 相关性引擎随机性（PCA/自举每次不同） | frontend/src/utils/correlationEngine.ts:279（确定性初始向量）+ :227（等距取窗）+ frontend/src/__tests__/correlationEngine.test.ts（2 个确定性用例，固定 LCG 夹具） | 2c9b51f7f | E3 已跑（2026-11-04 18:02，redgreen.mjs）：投毒 :279 换回 Math.random 初始化 → poisoned=FAIL(1.1s)、restored=PASS(0.9s)；投毒 :227 换回随机取窗 → FAIL(0.9s)/PASS(0.9s) |
-
-## 维护规则
-
-1. 新单从「复验通过」转「已收口」前，必须在本表加一行；无防复发物不得收口。
-2. 新增断言类防复发物必须同时附 redgreen 红→绿两次运行输出；规则/门禁类用行为探针替代并注明。
-3. 本表只追加，不随台账状态回滚删除；打回重开时在「红→绿证据」列补一句重跑结果。
-4. 本表行数应等于台账中「已收口」行数；不一致时先查是否漏交防复发物（metrics.mjs 只做提示，不阻断）。
-| D73 评级变动假空态（源无 prevRating 时显示 0 条变动） | frontend/src/__tests__/reportCenterRatingChangeCopy.test.ts（源码级守卫：须含「源未提供/不提供前次评级/不可判定」，禁「暂无数据」，空态分支须由 ratingChanges.length 判定） | 43fe90f78 | E3 未做投毒对照；替代证据：线上 Playwright 四串断言 true + 线上包 grep 命中、旧空态文案归零 |

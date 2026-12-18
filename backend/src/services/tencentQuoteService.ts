@@ -70,6 +70,7 @@ export interface TencentQuote {
 /** 缺失/空串/非有限值一律 null —— 绝不返回 0 冒充缺失 */
 function numOrNull(v: unknown): number | null {
   if (v === null || v === undefined || v === '') return null;
+  if (!String(v).trim()) return null;
   const n = Number(String(v).trim());
   return Number.isFinite(n) ? n : null;
 }
@@ -86,6 +87,8 @@ export function toTencentCode(symbol: string): string | null {
   if (!trimmed) return null;
   const digits = trimmed.replace(/^(SH|SZ|BJ)\.?/, '').replace(/\.(SH|SZ|BJ)$/, '');
   if (!/^\d{6}$/.test(digits)) return null;
+  if (trimmed.startsWith('BJ') || trimmed.endsWith('.BJ') ||
+      (!/SH|SZ/.test(trimmed) && /^(4|8|92)/.test(digits))) return 'bj'+digits;
   const isSh =
     trimmed.startsWith('SH') || trimmed.endsWith('.SH') || digits.startsWith('6');
   return `${isSh ? 'sh' : 'sz'}${digits}`;
@@ -125,7 +128,7 @@ export function mapQuoteFields(key: string, f: string[]): TencentQuote {
   const marketCapYi = numOrNull(get(45));
   return {
     code: key,
-    bareCode: String(get(2) ?? key.replace(/^(sh|sz|hk)/, '')),
+    bareCode: String(get(2) ?? key.replace(/^(sh|sz|bj|hk)/, '')),
     name: String(get(1) ?? ''),
     currency: get(isHk ? 75 : 82) ? String(get(isHk ? 75 : 82)) : null,
     price: numOrNull(get(3)),

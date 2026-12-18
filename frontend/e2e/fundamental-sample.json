@@ -1,0 +1,166 @@
+{
+  "success": true,
+  "dataSource": "real",
+  "data": {
+    "template": {
+      "id": "high_dividend",
+      "conditions": [
+        {
+          "field": "dividend_yield",
+          "operator": "gte",
+          "value": 3
+        },
+        {
+          "field": "market_cap",
+          "operator": "gte",
+          "value": 10000000000
+        },
+        {
+          "field": "pe_ratio",
+          "operator": "gt",
+          "value": 0
+        },
+        {
+          "field": "pe_ratio",
+          "operator": "lt",
+          "value": 25
+        }
+      ],
+      "name": "高股息",
+      "nameEn": "High Dividend Yield",
+      "description": "按近一年已实施的税前现金分红与同日收盘价筛选，缺记录或涉及送转时不入选",
+      "category": "income",
+      "icon": "💰"
+    },
+    "coverage": {
+      "batch": "fcbc19c299d0b0f9804e88fb56b73b73",
+      "universe": 5180,
+      "valid": {
+        "dividend_yield": 3124,
+        "market_cap": 5180,
+        "pe_ratio": 5180
+      }
+    },
+    "stocks": [
+      {
+        "id": 775,
+        "symbol": "600380.SH",
+        "name": "健康元",
+        "market": "SH",
+        "industry": "医药生物",
+        "price": 10.2,
+        "changePercent": -1.45,
+        "volume": 103655,
+        "turnover": 106680000,
+        "turnoverRate": 0.57,
+        "amplitude": 2.61,
+        "peRatio": 16.5,
+        "pbRatio": 1.41,
+        "psRatio": 1.3916,
+        "fundamentalEvidence": {
+          "inputs": {
+            "roe": "5.74%",
+            "roa": "886514808.32 元 ÷ 34660268103.38 元 × 100",
+            "eps": "0.48元/股",
+            "debt_to_equity": "12121640278.53 元 ÷ 34660268103.38 元 × 100",
+            "revenue_growth": "-15.7438849584%",
+            "profit_growth": "-18.76%",
+            "ps_ratio": "1866000 万元 × 10000 ÷（9670754227.72 + 15215738549.28 − 11477806949.62）元",
+            "dividend_yield": "（5.5 + 7.1 + 2.2）元 ÷ 10 ÷ 10.2 元 × 100",
+            "circulating_market_cap": "186.60 亿元 × 100000000",
+            "float_shares": "1829453386 股，核对价 10.2 元",
+            "total_shares": "1829453386 股，核对价 10.2 元"
+          },
+          "id": "33c61c00ff746cd66e39f25ba6fcd229e0929d8b52cdc8c8303e96311834c99c",
+          "tradeDate": "2026-12-16",
+          "close": 10.2,
+          "capWan": 1866000,
+          "reportDate": "2026-09-30",
+          "balanceDate": "2026-09-30",
+          "values": {
+            "roe": 5.74,
+            "roa": 2.5577,
+            "eps": 0.48,
+            "debt_to_equity": 34.9727,
+            "revenue_growth": -15.7439,
+            "profit_growth": -18.76,
+            "ps_ratio": 1.3916,
+            "dividend_yield": 14.5098,
+            "circulating_market_cap": 18660000000,
+            "float_shares": 1829453386,
+            "total_shares": 1829453386
+          },
+          "missing": {},
+          "disclosedOn": "2026-10-27",
+          "balanceDisclosedOn": "2026-10-27",
+          "revisedOn": "2026-10-27",
+          "quotedAt": "20261216161450",
+          "fetchedAt": "2026-12-16T17:38:07.354Z",
+          "revenuePeriods": [
+            {
+              "date": "2026-09-30",
+              "sales": 9670754227.72,
+              "notice": "2026-10-27",
+              "revision": "2026-10-27"
+            },
+            {
+              "date": "2025-12-31",
+              "sales": 15215738549.28,
+              "notice": "2026-04-01",
+              "revision": "2026-04-01"
+            },
+            {
+              "date": "2025-09-30",
+              "sales": 11477806949.62,
+              "notice": "2025-10-25",
+              "revision": "2026-10-27"
+            }
+          ],
+          "distributions": [
+            {
+              "date": "2026-12-01",
+              "notice": "2026-11-25",
+              "cashPerTen": 5.5
+            },
+            {
+              "date": "2026-10-20",
+              "notice": "2026-10-14",
+              "cashPerTen": 7.1
+            },
+            {
+              "date": "2026-06-26",
+              "notice": "2026-06-18",
+              "cashPerTen": 2.2
+            }
+          ]
+        },
+        "tradeDate": "2026-12-16",
+        "marketCapUnit": "yuan",
+        "reportDate": "2026-09-30",
+        "balanceDate": "2026-09-30",
+        "fundamentalSource": "eastmoney:RPT_LICO_FN_CPD+RPT_DMSK_FN_BALANCE+RPT_SHAREBONUS_DET+tencent:qt+daily_quotes",
+        "snapshotUpdatedAt": "2026-12-16T17:38:07.354Z",
+        "marketCap": 18660000000,
+        "circulatingMarketCap": 18660000000,
+        "dividendYield": 14.5098,
+        "roe": 5.74,
+        "roa": 2.5577,
+        "eps": 0.48,
+        "debtToEquity": 34.9727,
+        "revenueGrowth": -15.7439,
+        "profitGrowth": -18.76,
+        "floatShares": 1829453386,
+        "totalShares": 1829453386
+      }
+    ],
+    "pagination": {
+      "totalCount": 1,
+      "page": 1,
+      "pageSize": 100,
+      "totalPages": 1
+    },
+    "unsupportedFields": [],
+    "dataSource": "real"
+  },
+  "timestamp": "2026-12-16T17:59:22.515Z"
+}

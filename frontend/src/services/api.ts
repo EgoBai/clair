@@ -7,7 +7,7 @@ import axios, { AxiosInstance, AxiosRequestConfig, AxiosResponse } from 'axios';
 import logger from '../utils/logger';
 import { API_BASE_URL as AXIOS_BASE_URL } from '../config/apiBase';
 import { classifyAxiosError, normalizeApiPath, recordNotDeployed } from './apiGateway';
-import { getAuthToken, handleUnauthorized } from '../utils/authToken';
+import { getAuthToken, handleUnauthorized, accountStorageKey } from '../utils/authToken';
 import {
   type ApiResponse,
   type StockWithQuote,
@@ -168,6 +168,7 @@ class ApiService {
 
   /** 设置认证token，供authService在登录/刷新后调用 */
   setAuthToken(token: string | null): void {
+    if (token !== this.authToken) cache.invalidate();
     this.authToken = token;
   }
 
@@ -185,17 +186,24 @@ class ApiService {
     this.client.interceptors.request.use(
       (config) => {
         (config as AxiosRequestConfig & { __startTime?: number }).__startTime = Date.now();
+        this.setAuthToken(getAuthToken());
         if (this.authToken) {
           config.headers.Authorization = `Bearer ${this.authToken}`;
         }
         return config;
       },
-      (error) => Promise.reject(error)
+      (error) => { throw error; },
+      { synchronous: true }
     );
 
     // 响应拦截器 - 统一错误处理 + 性能日志
     this.client.interceptors.response.use(
       (response: AxiosResponse<ApiResponse>) => {
+        const sent = response.config.headers.Authorization;
+        const current = getAuthToken();
+        if (sent !== (current ? `Bearer ${current}` : undefined)) {
+          return Promise.reject(new DOMException('会话已切换', 'AbortError'));
+        }
         const cfg = response.config as AxiosRequestConfig & { __startTime?: number };
         const duration = Date.now() - (cfg.__startTime || 0);
         if (duration > 2000) {
@@ -213,12 +221,19 @@ class ApiService {
         const status = axios.isAxiosError(error) ? error.response?.status : undefined;
         const url = axios.isAxiosError(error) ? error.config?.url : undefined;
 
+        if (status === 412 || status === 428) {
+          return Promise.reject(new Error('资料版本已变化或缺失，请保留编辑内容，重新读取后核对'));
+        }
         if (status === 429) {
           logger.warn(`[API] 限流: ${url}`);
         } else if (status === 401) {
           // 401：令牌缺失/过期 → 清除本地失效令牌并交由统一出口处理
           // （运行时 main.tsx 注册的 handler 负责跳登录页；单测中无 handler，仅清 token）。
           // 登录/注册/刷新端点不走 axios，因此无需豁免判断。
+          const current = getAuthToken();
+          if (error.config?.headers?.Authorization !== (current ? `Bearer ${current}` : undefined)) {
+            return Promise.reject(error);
+          }
           this.setAuthToken(null);
           handleUnauthorized();
         } else if (status != null && status >= 500) {
@@ -257,9 +272,11 @@ class ApiService {
     url: string,
     maxRetries: number = MAX_RETRIES
   ): Promise<T> {
+    const originalToken = getAuthToken();
     let lastError: unknown;
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       try {
+        if (getAuthToken() !== originalToken) throw new DOMException('会话已切换', 'AbortError');
         return await requestFn();
       } catch (error: unknown) {
         lastError = error;
@@ -289,7 +306,7 @@ class ApiService {
     category: DataCategory = 'default',
   ): Promise<ApiResponse<T>> {
     const ttl = CACHE_TTL[category];
-    const cacheKey = `${url}?${JSON.stringify(params || {})}`;
+    const cacheKey = accountStorageKey(`${url}?${JSON.stringify(params || {})}`);
 
     // 检查缓存
     const cached = cache.getWithMeta<ApiResponse<T>>(cacheKey);
@@ -467,11 +484,11 @@ class ApiService {
   // ==================== 投资组合 ====================
 
   async getPortfolios(): Promise<ApiResponse<unknown>> {
-    return this.cachedGet('/portfolio', undefined, 'quote');
+    return (await this.client.get('/portfolio')).data;
   }
 
   async getPortfolio(id: number): Promise<ApiResponse<unknown>> {
-    return this.cachedGet(`/portfolio/${id}`, undefined, 'quote');
+    return (await this.client.get(`/portfolio/${id}`)).data;
   }
 
   async createPortfolio(name: string, description?: string, cashBalance?: number): Promise<ApiResponse<unknown>> {
@@ -480,27 +497,28 @@ class ApiService {
     return response.data;
   }
 
-  async addPosition(portfolioId: number, position: Record<string, unknown>): Promise<ApiResponse<unknown>> {
-    const response = await this.client.post(`/portfolio/${portfolioId}/positions`, position);
-    cache.invalidate('portfolio');
+  private versionHeader(revision: string) {
+    if (!revision) throw Error('缺少资料版本，请刷新核对');
+    return { headers: { 'If-Match': '"' + revision + '"' } };
+  }
+
+  async addPosition(portfolioId: number, position: Record<string, unknown>, revision: string): Promise<ApiResponse<unknown>> {
+    const response = await this.client.post(`/portfolio/${portfolioId}/positions`, position, this.versionHeader(revision));
     return response.data;
   }
 
-  async updatePosition(portfolioId: number, symbol: string, data: Record<string, unknown>): Promise<ApiResponse<unknown>> {
-    const response = await this.client.put(`/portfolio/${portfolioId}/positions/${symbol}`, data);
-    cache.invalidate('portfolio');
+  async updatePosition(portfolioId: number, symbol: string, data: Record<string, unknown>, revision: string): Promise<ApiResponse<unknown>> {
+    const response = await this.client.put(`/portfolio/${portfolioId}/positions/${symbol}`, data, this.versionHeader(revision));
     return response.data;
   }
 
-  async deletePosition(portfolioId: number, symbol: string): Promise<ApiResponse<unknown>> {
-    const response = await this.client.delete(`/portfolio/${portfolioId}/positions/${symbol}`);
-    cache.invalidate('portfolio');
+  async deletePosition(portfolioId: number, symbol: string, revision: string): Promise<ApiResponse<unknown>> {
+    const response = await this.client.delete(`/portfolio/${portfolioId}/positions/${symbol}`, this.versionHeader(revision));
     return response.data;
   }
 
-  async deletePortfolio(id: number): Promise<ApiResponse<unknown>> {
-    const response = await this.client.delete(`/portfolio/${id}`);
-    cache.invalidate('portfolio');
+  async deletePortfolio(id: number, revision: string): Promise<ApiResponse<unknown>> {
+    const response = await this.client.delete(`/portfolio/${id}`, this.versionHeader(revision));
     return response.data;
   }
 
@@ -525,7 +543,7 @@ class ApiService {
   // ==================== 选股器 ====================
 
   async getScreenerTemplates(): Promise<ApiResponse<{ presets: unknown[]; customs: unknown[] }>> {
-    return this.cachedGet('/screener/templates', undefined, 'market');
+    return (await this.client.get('/screener/templates')).data;
   }
 
   async runScreener(data: unknown): Promise<ApiResponse<unknown>> {
@@ -537,19 +555,11 @@ class ApiService {
   }
 
   async saveScreenerTemplate(data: unknown): Promise<ApiResponse<unknown>> {
-    const response = await this.retryRequest(
-      () => this.client.post<ApiResponse<unknown>>('/screener/templates', data),
-      '/screener/templates'
-    );
-    return response.data;
+    return (await this.client.post('/screener/templates', data)).data;
   }
 
-  async deleteScreenerTemplate(id: string): Promise<ApiResponse<unknown>> {
-    const response = await this.retryRequest(
-      () => this.client.delete<ApiResponse<unknown>>(`/screener/templates/${id}`),
-      `/screener/templates/${id}`
-    );
-    return response.data;
+  async deleteScreenerTemplate(id: string, revision: string): Promise<ApiResponse<unknown>> {
+    return (await this.client.delete(`/screener/templates/${encodeURIComponent(id)}`, this.versionHeader(revision))).data;
   }
 
   // ==================== 个股对比 ====================

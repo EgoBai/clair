@@ -9,7 +9,7 @@
  */
 
 import { describe, it, expect, beforeAll } from 'vitest';
-import request from 'supertest';
+import request from './helpers/localRequest';
 import { app } from '../app';
 import { initDatabase, isMemoryMode } from '../db/dbFactory';
 

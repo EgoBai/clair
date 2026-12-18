@@ -31,7 +31,7 @@
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import express from 'express';
-import request from 'supertest';
+import request from './helpers/localRequest';
 
 // macro.ts 会 import 宏观数据服务（真实源），本测试不涉及，隔离掉避免外网依赖
 vi.mock('../services/macroDataService', () => ({

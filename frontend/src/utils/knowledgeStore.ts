@@ -1,3 +1,5 @@
+import { requireOwner } from './accountStore';
+import { accountId, accountStorageKey } from './authToken';
 /**
  * 投资笔记存储 (localStorage-based)
  * 
@@ -55,21 +57,30 @@ export const CATEGORIES: CategoryInfo[] = [
 // 内部读写
 // ============================================================
 
-function readAll(): KnowledgeEntry[] {
+function readAll(strict = false): KnowledgeEntry[] {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? JSON.parse(raw) : [];
+    const raw = localStorage.getItem(accountStorageKey(STORAGE_KEY));
+    if (raw === null) return [];
+    const rows = JSON.parse(raw);
+    if (!Array.isArray(rows) || rows.some(r => typeof r?.id !== 'string' || typeof r.answer !== 'string'))
+      throw Error('笔记格式异常');
+    return rows;
   } catch {
+    if (strict) throw Error('笔记原件无法读取，未覆盖');
     return [];
   }
 }
-
-function writeAll(entries: KnowledgeEntry[]): void {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(entries));
-  } catch {
-    /* storage full — silently drop; UI should show warning */
-  }
+type ExpectedNote = {owner: string | null; before: KnowledgeEntry};
+function writable(owner: string | null, before?: KnowledgeEntry) {
+  requireOwner(owner);
+  const rows = readAll(true);
+  if (before && JSON.stringify(rows.find(r => r.id === before.id)) !== JSON.stringify(before))
+    throw Error('原文已变化，请保留草稿并重新比较');
+  return rows;
+}
+function writeAll(entries: KnowledgeEntry[], owner: string | null): void {
+  requireOwner(owner);
+  localStorage.setItem(accountStorageKey(STORAGE_KEY), JSON.stringify(entries));
 }
 
 // ============================================================
@@ -77,15 +88,15 @@ function writeAll(entries: KnowledgeEntry[]): void {
 // ============================================================
 
 /** 保存原始条目 (从 AI 对话中保存) */
-export function saveEntry(entry: Omit<KnowledgeEntry, 'id' | 'createdAt'>): KnowledgeEntry {
-  const entries = readAll();
+export function saveEntry(entry: Omit<KnowledgeEntry, 'id' | 'createdAt'>, owner = accountId()): KnowledgeEntry {
+  const entries = writable(owner);
   const newEntry: KnowledgeEntry = {
     ...entry,
     id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
     createdAt: new Date().toISOString(),
   };
   entries.unshift(newEntry);
-  writeAll(entries);
+  writeAll(entries, owner);
   dispatchNoteSaved(newEntry);
   return newEntry;
 }
@@ -97,7 +108,7 @@ export function saveManualNote(data: {
   category: KnowledgeCategory;
   tags?: string[];
   symbol?: string;
-}): KnowledgeEntry {
+}, owner = accountId()): KnowledgeEntry {
   return saveEntry({
     question: data.title,
     answer: data.content,
@@ -105,24 +116,40 @@ export function saveManualNote(data: {
     tags: data.tags || [],
     page: '手动笔记',
     symbol: data.symbol,
-  });
+  }, owner);
 }
 
 /** 删除笔记 */
-export function deleteEntry(id: string): void {
-  writeAll(readAll().filter(e => e.id !== id));
+export function deleteEntry(id: string, expected?: ExpectedNote, unlink?: () => void): void {
+  const owner = expected ? expected.owner : accountId();
+  if (expected && expected.before.id !== id) throw Error('笔记标识已变化');
+  const entries = writable(owner, expected?.before);
+  const key = accountStorageKey(STORAGE_KEY);
+  const remaining = entries.filter(e => e.id !== id);
+  writeAll(remaining, owner);
+  try {
+    unlink?.();
+  } catch (error) {
+    // 同一浏览器锁中解除关联。失败时仅可还原本次仍未被修改的原分区。
+    if (localStorage.getItem(key) === JSON.stringify(remaining))
+      localStorage.setItem(key, JSON.stringify(entries));
+    throw error;
+  }
 }
 
 /** 更新笔记 (最小 update action: 局部 patch 已存条目) */
 export function updateEntry(
   id: string,
   patch: Partial<Omit<KnowledgeEntry, 'id' | 'createdAt'>>,
+  expected?: ExpectedNote,
 ): void {
-  const entries = readAll();
+  const owner = expected ? expected.owner : accountId();
+  if (expected && expected.before.id !== id) throw Error('笔记标识已变化');
+  const entries = writable(owner, expected?.before);
   const idx = entries.findIndex(e => e.id === id);
   if (idx === -1) return;
   entries[idx] = { ...entries[idx], ...patch };
-  writeAll(entries);
+  writeAll(entries, owner);
 }
 
 /** 获取笔记列表 (可按分类筛选) */

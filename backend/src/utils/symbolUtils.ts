@@ -17,7 +17,7 @@ export function normalizeSymbol(symbol: string): string {
   if (/^\d{6}$/.test(symbol)) {
     if (symbol.startsWith('6')) return `${symbol}.SH`;
     if (symbol.startsWith('0') || symbol.startsWith('3')) return `${symbol}.SZ`;
-    if (symbol.startsWith('8') || symbol.startsWith('4')) return `${symbol}.BJ`;
+    if (symbol.startsWith('8') || symbol.startsWith('4') || symbol.startsWith('92')) return `${symbol}.BJ`;
     return `${symbol}.SZ`;
   }
   return symbol;

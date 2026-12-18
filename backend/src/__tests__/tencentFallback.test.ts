@@ -12,7 +12,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import request from 'supertest';
+import request from './helpers/localRequest';
 import express from 'express';
 
 import {
@@ -166,6 +166,9 @@ describe('tencentQuoteService · 报价行解析', () => {
 
 describe('tencentQuoteService · 代码归一化', () => {
   it('A 股三种入参形态归一到同一个腾讯代码', () => {
+    expect(toTencentCode('920001.BJ')).toBe('bj920001');
+    expect(toTencentCode('920001')).toBe('bj920001');
+    expect(toTencentCode('BJ830001')).toBe('bj830001');
     expect(toTencentCode('600519')).toBe('sh600519');
     expect(toTencentCode('600519.SH')).toBe('sh600519');
     expect(toTencentCode('SH600519')).toBe('sh600519');

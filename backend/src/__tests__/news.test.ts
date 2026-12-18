@@ -25,7 +25,7 @@ vi.mock('../services/newsDataService', () => ({
 }));
 
 import { getNews, getStockNews, getResearchReports, getResearchReportDetail, NewsUnavailableError } from '../services/newsDataService';
-import request from 'supertest';
+import request from './helpers/localRequest';
 import express from 'express';
 import newsRouter from '../api/news';
 

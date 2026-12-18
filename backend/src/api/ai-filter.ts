@@ -5,6 +5,9 @@
 
 import { Request, Response, Router } from 'express';
 import { asyncHandler, sendHonest } from '../utils/apiResponse';
+import { fundamentalKeys, fundamentals } from '@shared/fundamentals';
+import { fundamentalJoin } from '../utils/fundamentalEvidence';
+import { screeningEvidence } from '../utils/screenerValues';
 import { getDb } from '../db/dbFactory';
 import aiService from '../services/aiService';
 
@@ -138,6 +141,9 @@ ${watchlistContext}
 - marketCap: 市值(万元，1亿=10000万)
 - volume: 成交量(手)
 - price: 股价(元)
+- peRatio / pbRatio 为倍
+${fundamentalKeys.map(k=>'- '+k+' 为'+fundamentals[k][0]+'，单位'+fundamentals[k][1]).join('\n')}
+基本面字段只能使用上述原键，百分数 3 表示 3%。不可将其他指标替代问题所问的字段。
 - industry: 行业(必须是以下之一: ${industries.join('、')})
 
 行业名称理解（用户口语→标准名称）:
@@ -226,10 +232,11 @@ ${watchlistContext}
       .leftJoin('daily_quotes as dq', function(this: any) {
         this.on('s.id', '=', 'dq.stock_id')
           .andOn('dq.trade_date', '=', knex.raw(
-            '(SELECT MAX(trade_date) FROM daily_quotes WHERE stock_id = s.id)'
+            '(SELECT MAX(trade_date) FROM daily_quotes)'
           ));
       })
       .where('s.is_active', true)
+      .where('dq.close_price','>',0)
       .select(
         's.symbol',
         's.name',
@@ -237,7 +244,7 @@ ${watchlistContext}
         'dq.close_price as price',
         'dq.change_percent as changePercent',
         'dq.turnover_rate as turnoverRate',
-        'dq.volume',
+        'dq.trade_date','dq.pe_ratio as peRatio','dq.pb_ratio as pbRatio','dq.volume',
         'dq.market_cap as marketCap'
       );
 
@@ -246,16 +253,33 @@ ${watchlistContext}
       queryBuilder = queryBuilder.whereIn('s.symbol', watchlistSymbols);
     }
 
-    // 应用筛选条件
-    for (const cond of parsed.conditions || []) {
-      const field = cond.field === 'industry' ? 's.industry' :
-                    cond.field === 'price' ? 'dq.close_price' :
-                    cond.field === 'changePercent' ? 'dq.change_percent' :
-                    cond.field === 'turnoverRate' ? 'dq.turnover_rate' :
-                    cond.field === 'marketCap' ? 'dq.market_cap' :
-                    cond.field === 'volume' ? 'dq.volume' :
-                    `dq.${cond.field}`;
-
+    const columns:Record<string,string>={industry:'s.industry',price:'dq.close_price',changePercent:'dq.change_percent',
+      turnoverRate:'dq.turnover_rate',marketCap:'dq.market_cap',volume:'dq.volume',peRatio:'dq.pe_ratio',pbRatio:'dq.pb_ratio',
+      ...Object.fromEntries(fundamentalKeys.map(k=>[k,'f.'+k]))};
+    const unsupported=()=>sendHonest(res,'unavailable',{query,results:[],total:0},'无可核验的条件或字段，不执行筛选');
+    if (!Array.isArray(parsed.conditions) || (!parsed.conditions.length && !isWatchlistQuery) ||
+      (parsed.sortBy && !Object.hasOwn(columns,parsed.sortBy)) ||
+      (parsed.sortOrder && !['asc','desc'].includes(parsed.sortOrder))) return unsupported();
+    const keys=new Set([...parsed.conditions.map(c=>c?.field),parsed.sortBy]);
+    const requested=fundamentalKeys.filter(k=>keys.has(k));
+    if (requested.length) {
+      queryBuilder=queryBuilder.joinRaw(fundamentalJoin);
+      try {
+        const counts=await queryBuilder.clone().clearSelect()
+          .count(Object.fromEntries(requested.map(k=>[k,'f.'+k]))).first();
+        if (!counts || requested.some(k=>!Number(counts[k]))) return unsupported();
+      } catch { return unsupported(); }
+      queryBuilder=queryBuilder.select('f.evidence_id','f.report_date','f.balance_date','f.evidence',...fundamentalKeys.map(k=>'f.'+k));
+    }
+    for (const cond of parsed.conditions) {
+      if (!cond || !Object.hasOwn(columns,cond.field)) return unsupported();
+      const field=columns[cond.field];
+      const arr=Array.isArray(cond.value);
+      if (!['gt','gte','lt','lte','eq','in','between'].includes(cond.operator)
+        || (arr !== ['in','between'].includes(cond.operator))
+        || (Array.isArray(cond.value) && (!cond.value.length || (cond.operator==='between' && cond.value.length!==2)))
+        || (cond.field!=='industry' && ![cond.value].flat().every(v=>typeof v==='number' && Number.isFinite(v))))
+        return unsupported();
       switch (cond.operator) {
         case 'gt':
           queryBuilder = queryBuilder.where(field, '>', cond.value);
@@ -286,16 +310,9 @@ ${watchlistContext}
     }
 
     // 排序
-    const sortField = parsed.sortBy === 'changePercent' ? 'dq.change_percent' :
-                      parsed.sortBy === 'turnoverRate' ? 'dq.turnover_rate' :
-                      parsed.sortBy === 'marketCap' ? 'dq.market_cap' :
-                      parsed.sortBy === 'volume' ? 'dq.volume' :
-                      'dq.change_percent';
-
-    queryBuilder = queryBuilder.orderBy(sortField, parsed.sortOrder || 'desc');
-
-    // 限制结果数
-    queryBuilder = queryBuilder.limit(parsed.limit || 50);
+    const sortField=columns[parsed.sortBy || 'changePercent'];
+    queryBuilder=queryBuilder.orderBy(sortField,parsed.sortOrder || 'desc');
+    queryBuilder=queryBuilder.limit(Number.isInteger(parsed.limit) ? Math.max(1,Math.min(200,Number(parsed.limit))) : 50);
 
     // ── 上游依赖 2：数据库查询 ──
     // 同样独立 try/catch：库不可用/查询异常是业务性失败，降级为 200 + unavailable。
@@ -304,6 +321,13 @@ ${watchlistContext}
     let results: any[];
     try {
       results = await queryBuilder;
+      results=results.map(row=>{
+        const evidence=screeningEvidence(row);
+        const stock={...row};
+        delete stock.evidence;
+        for (const k of fundamentalKeys) if (k in stock) stock[k]=evidence.fundamentalEvidence?.values[k] ?? null;
+        return {...stock,tradeDate:evidence.tradeDate,marketCapUnit:'万元',fundamentalEvidence:evidence.fundamentalEvidence};
+      });
     } catch (e) {
       console.error('对话式筛选 DB 查询失败:', redactSecrets((e as Error).message));
       sendUnavailable(

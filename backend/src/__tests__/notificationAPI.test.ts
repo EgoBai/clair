@@ -8,7 +8,7 @@
 
 import { describe, it, expect, beforeEach } from 'vitest';
 import express from 'express';
-import request from 'supertest';
+import request from './helpers/localRequest';
 import notificationRouter from '../api/notifications';
 import { notificationService } from '../services/notification/service';
 import { signAccessToken } from '../middleware/auth';
@@ -104,6 +104,7 @@ describe('通知系统 API', () => {
     const id = createRes.body.data.id;
     const res = await request(app)
       .patch(`/api/notifications/${id}/read`)
+      .set('If-Match', (await request(app).get(`/api/notifications/${id}`).set('Authorization', USER_AUTH)).headers.etag)
       .set('Authorization', USER_AUTH);
 
     expect(res.status).toBe(200);
@@ -128,6 +129,7 @@ describe('通知系统 API', () => {
 
     const res = await request(app)
       .patch('/api/notifications/user/user1/read-all')
+      .set('If-Match', (await request(app).get('/api/notifications/user/user1').set('Authorization', USER_AUTH)).headers.etag)
       .set('Authorization', USER_AUTH);
     expect(res.status).toBe(200);
     expect(res.body.message).toContain('2');
@@ -147,6 +149,7 @@ describe('通知系统 API', () => {
     const id = createRes.body.data.id;
     const res = await request(app)
       .delete(`/api/notifications/${id}`)
+      .set('If-Match', (await request(app).get(`/api/notifications/${id}`).set('Authorization', USER_AUTH)).headers.etag)
       .set('Authorization', USER_AUTH);
 
     expect(res.status).toBe(200);
@@ -171,6 +174,7 @@ describe('通知系统 API', () => {
 
     const res = await request(app)
       .delete('/api/notifications/user/user1/clear')
+      .set('If-Match', (await request(app).get('/api/notifications/user/user1').set('Authorization', USER_AUTH)).headers.etag)
       .set('Authorization', USER_AUTH);
     expect(res.status).toBe(200);
     expect(res.body.message).toContain('2');
@@ -222,6 +226,7 @@ describe('通知系统 API', () => {
   it('PUT /user/:userId/preferences 应更新偏好', async () => {
     const res = await request(app)
       .put('/api/notifications/user/user1/preferences')
+      .set('If-Match', (await request(app).get('/api/notifications/user/user1/preferences').set('Authorization', USER_AUTH)).headers.etag)
       .set('Authorization', USER_AUTH)
       .send({
         globalEnabled: true,
@@ -349,6 +354,7 @@ describe('通知系统 API', () => {
     // 标记已读
     await request(app)
       .patch(`/api/notifications/${id}/read`)
+      .set('If-Match', (await request(app).get(`/api/notifications/${id}`).set('Authorization', USER_AUTH)).headers.etag)
       .set('Authorization', USER_AUTH);
     const readRes = await request(app)
       .get(`/api/notifications/${id}`)
@@ -358,6 +364,7 @@ describe('通知系统 API', () => {
     // 删除
     await request(app)
       .delete(`/api/notifications/${id}`)
+      .set('If-Match', (await request(app).get(`/api/notifications/${id}`).set('Authorization', USER_AUTH)).headers.etag)
       .set('Authorization', USER_AUTH);
     const deletedRes = await request(app)
       .get(`/api/notifications/${id}`)

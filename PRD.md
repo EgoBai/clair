@@ -1,3 +1,5 @@
+> 保留 6 月需求原文。后续产品方向与当前范围见 design/research-first-reframe.md 和 PLAN.md。
+
 # 澄观 Clair — 产品需求文档 (PRD)
 
 > 版本: v1.0 | 日期: 2026-06-12 | 状态: 定稿

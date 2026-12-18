@@ -19,7 +19,7 @@ vi.mock('../services/realMarketData', () => ({
   getRealMarketData: vi.fn(),
 }));
 
-import request from 'supertest';
+import request from './helpers/localRequest';
 import express from 'express';
 import marketRouter from '../api/market';
 import { getRealMarketData } from '../services/realMarketData';

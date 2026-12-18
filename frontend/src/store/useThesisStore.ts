@@ -1,5 +1,7 @@
+import { bindAccountStore } from '../utils/accountStore';
+import { accountId, accountStorageKey } from '../utils/authToken';
 import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
+import { createJSONStorage, persist } from 'zustand/middleware';
 
 /**
  * 观点卡：一只股票一张，随结论变化追加复盘记录。
@@ -13,6 +15,15 @@ export type ThesisConfidence = 'low' | 'medium' | 'high';
 export type ThesisEvidenceType = 'data' | 'report' | 'note' | 'link';
 
 export interface ThesisEvidence {
+  field?:string;
+  evidenceId?:string;
+  rawValue?:number;
+  inputs?:string;
+  unit?:string;
+  source?:string;
+  period?:string;
+  tradeDate?:string;
+  fetchedAt?:string;
   type: ThesisEvidenceType;
   label: string;
   url?: string;
@@ -21,6 +32,7 @@ export interface ThesisEvidence {
 export interface ThesisRevision {
   at: string;
   note: string;
+  previous?: Pick<ThesisCard,'thesis'|'invalidation'|'stance'|'reviewOn'|'evidence'>;
 }
 
 export interface ThesisValuation {
@@ -54,6 +66,7 @@ export interface ThesisCard {
   invalidation: string;
   valuation: ThesisValuation;
   confidence: ThesisConfidence;
+  reviewOn?:string;
   evidence: ThesisEvidence[];
   research: ThesisResearchLink[];
   revisions: ThesisRevision[];
@@ -71,6 +84,7 @@ export interface ThesisInput {
   invalidation: string;
   valuation: ThesisValuation;
   confidence: ThesisConfidence;
+  reviewOn?:string;
   evidence: ThesisEvidence[];
 }
 
@@ -94,6 +108,8 @@ function changedFields(prev: ThesisCard, next: ThesisInput): string[] {
   if (prev.risks !== clean(next.risks)) labels.push('风险');
   if (prev.invalidation !== clean(next.invalidation)) labels.push('证伪条件');
   if (prev.confidence !== next.confidence) labels.push('置信度');
+  if ((prev.reviewOn||'')!==(next.reviewOn||'')) labels.push('复查日');
+  if (JSON.stringify(prev.evidence)!==JSON.stringify(next.evidence)) labels.push('证据');
   const pv = prev.valuation;
   const nv = next.valuation;
   if (pv.buy !== nv.buy || pv.fair !== nv.fair || pv.sell !== nv.sell) labels.push('估值区间');
@@ -110,9 +126,22 @@ interface ThesisState {
   removeResearchSource: (kind: ThesisResearchKind, id: string) => void;
 }
 
-export const useThesisStore = create<ThesisState>()(
+const createThesisStore = (name: string) => create<ThesisState>()(
   persist(
-    (set, get) => ({
+    (commit, get) => {
+      function set(change: (state: ThesisState) => Pick<ThesisState, 'cards'>) {
+        if (accountId() === '' || accountStorageKey(STORAGE_KEY) !== name)
+          throw Error('账号已切换，观点未保存');
+        const raw = localStorage.getItem(name);
+        const disk = raw === null ? [] : JSON.parse(raw)?.state?.cards;
+        if (!Array.isArray(disk) || JSON.stringify(get().cards) !== JSON.stringify(disk))
+          throw Error('另一标签页已编辑观点，请先复制草稿再刷新比较');
+        const next = change(get());
+        // 持久化在内存切换前完成，写入失败不能显示已保存。
+        localStorage.setItem(name, JSON.stringify({state: next, version: 2}));
+        commit(next);
+      }
+      return {
       cards: [],
       findBySymbol: (symbol) => get().cards.find((card) => card.symbol === symbol),
       upsert: (input) => {
@@ -128,6 +157,7 @@ export const useThesisStore = create<ThesisState>()(
           invalidation: clean(input.invalidation),
           valuation: input.valuation,
           confidence: input.confidence,
+          reviewOn:input.reviewOn,
           evidence: input.evidence,
           updatedAt: now,
         };
@@ -151,7 +181,10 @@ export const useThesisStore = create<ThesisState>()(
           // 内容没变时保留原更新时间，避免「更新时间变了但没有复盘记录」
           updatedAt: changed.length ? now : existing.updatedAt,
           revisions: changed.length
-            ? [...existing.revisions, { at: now, note: `更新：${changed.join('、')}` }]
+            ? [...existing.revisions, { at: now, note: '更新了'+changed.join('、'), previous:{
+                thesis:existing.thesis,invalidation:existing.invalidation,stance:existing.stance,
+                reviewOn:existing.reviewOn,evidence:existing.evidence,
+              } }]
             : existing.revisions,
         };
         set((state) => ({ cards: state.cards.map((item) => (item.id === existing.id ? card : item)) }));
@@ -188,10 +221,19 @@ export const useThesisStore = create<ThesisState>()(
           research: (card.research ?? []).filter((item) => !(item.kind === kind && item.id === id)),
         })),
       })),
-    }),
+      };
+    },
     {
-      name: STORAGE_KEY,
+      name,
       version: 2,
+      storage: createJSONStorage(() => ({
+        getItem: key => localStorage.getItem(key),
+        removeItem: key => localStorage.removeItem(key),
+        // 正常编辑已在提交内存前写过一次，仍需允许版本迁移落盘。
+        setItem: (key, value) => {
+          if (localStorage.getItem(key) !== value) localStorage.setItem(key, value);
+        },
+      })),
       migrate: (persisted) => {
         const state = persisted as { cards?: Array<ThesisCard & { research?: ThesisResearchLink[] }> };
         return {
@@ -202,6 +244,9 @@ export const useThesisStore = create<ThesisState>()(
     },
   ),
 );
+
+export let useThesisStore = bindAccountStore(STORAGE_KEY, createThesisStore,
+  store => { useThesisStore = store; });
 
 export const THESIS_STANCE_LABEL: Record<ThesisStance, string> = {
   bullish: '看多',

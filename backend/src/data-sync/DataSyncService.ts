@@ -1,15 +1,17 @@
 /**
- * 数据同步模块 - 将 data-collector 与 backend 集成
+ * 后端行情同步模块，供本地定时任务和采集 CLI 共用
  * 实现定时从腾讯API获取数据并存入数据库
  */
 
-import { Knex } from 'knex';
+import { LOCAL_PG_QUERY, requireLocalPostgres } from '../db/localPostgres';
+import { normalizeVolumeToLots, parseExDividend, type ExDividendInfo } from './quoteUnits';
+export type { ExDividendInfo } from './quoteUnits';
 import axios from 'axios';
 import * as iconv from 'iconv-lite';
 import { db } from '../db/dbFactory';
 import { getInMemoryDb } from '../db/InMemoryDatabase';
 import { wsService } from '../websocket/server';
-import { isTradingDay } from '../utils/tradingCalendar';
+import { calendarPrecisionOfYear, dateInMarketTz, isTradingDay } from '../utils/tradingCalendar';
 import { WAN_TO_YUAN } from '../utils/turnoverUnit';
 // 诚实词表单一真源：real | partial | stale | demo | unavailable（不得自创新词）。
 // 仅类型导入，编译期擦除，不引入运行时依赖。
@@ -17,6 +19,8 @@ import type { HonestDataSource } from '../utils/apiResponse';
 
 export interface SyncResult {
   success: boolean;
+  auditWritten?: boolean;
+  unchanged?: number;
   stocksCreated: number;
   quotesSaved: number;
   errors: string[];
@@ -56,7 +60,7 @@ export interface SyncResult {
 export type CollectionAuditStatus = 'success' | 'partial' | 'stale' | 'failed' | 'skipped';
 
 function deriveCollectionAuditStatus(
-  result: Pick<SyncResult, 'dataSource' | 'quotesSaved' | 'errors'>,
+  result: Pick<SyncResult, 'dataSource' | 'quotesSaved' | 'errors' | 'unchanged'>,
 ): CollectionAuditStatus {
   if (result.dataSource === 'stale') return 'stale';
   if (result.dataSource === 'unavailable') return 'failed';
@@ -64,6 +68,7 @@ function deriveCollectionAuditStatus(
   // dataSource === 'real'
   if (result.quotesSaved > 0 && result.errors.length === 0) return 'success';
   if (result.quotesSaved > 0) return 'partial';
+  if (result.unchanged && !result.errors.length) return 'skipped';
   return 'failed';
 }
 
@@ -185,26 +190,6 @@ function sessionDateToLocalNoon(dateStr: string): Date {
 }
 
 /**
- * 成交量单位归一（P1-E）：写侧**统一存「手」**。
- *
- * ## 背景（成交量单位分裂）
- * 腾讯接口（实时 `parts[6]` 与 K 线 `idx5` 同源）对科创板（688/689）返回的成交量单位是
- * 「股」，其余板块（60/00/30/8/4）返回的是「手」。实测库内
- * 68 前缀 `median(turnover / (volume × close)) ≈ 1`，主板/创业板 ≈ 100。
- * 而所有读侧（选股器阈值、前端 `formatVolumeLots`、worker volumeScore）都按「手」消费，
- * 于是 688 的量能被放大 100 倍：选股 TOP20 全是 688、行业量能打分偏移。
- *
- * ## 修法
- * **写侧归一**：68 前缀 ÷100 四舍五入为「手」入库；其余板块原样不动。读侧一行不改。
- * 存量由 `scripts/data/normalize-volume-sci688.cjs` 一次性回填。
- * 注意：`daily_quotes_hist.volume_shares` 本身就是「股」且单位统一，**不**经过本函数。
- */
-function normalizeVolumeToLots(volume: number, symbol: string): number {
-  const code = symbol.replace(/\.(SZ|SH|BJ)$/i, '').replace(/^(sh|sz|bj)/i, '');
-  return code.startsWith('68') ? Math.round(volume / 100) : volume;
-}
-
-/**
  * K 线端点候选（按优先级降级，P0-QFQ）。
  *
  * ## 为什么必须是 `newfqkline` 而不是老的 `fqkline`
@@ -227,72 +212,12 @@ const KLINE_ENDPOINTS = [
 ] as const;
 
 /**
- * 上游给��的除权除息信息（腾讯 `newfqkline` 的 `item[6]`）。
- *
- * 形状实测（仅在**除权日**有内容，其余交易日是 `{}`）：
- * ```json
- * {"nd":"2026","fh_sh":"0.6374","djr":"2026-09-30","cqr":"2026-10-08","FHcontent":"10派0.6374元"}
- * {"nd":"2026","fh_sh":"0",    "djr":"2026-09-29","cqr":"2026-09-30","FHcontent":"10转4股"}
- * {"nd":"2026","fh_sh":"0",    "djr":"2026-09-28","cqr":"2026-09-29","FHcontent":"10转4.8股"}
- * ```
- */
-export interface ExDividendInfo {
-  /** 每股派息（元）。`fh_sh` 是「10 派 X 元」，故除以 10；送转股时为 0。 */
-  cashPerShare: number;
-  /** 每股送转比例（无送转时 0）。「10 转 4 股」→ 0.4。 */
-  shareRatio: number;
-  /** 上游原始文案（如 `10转4.8股`），仅用于日志与排查。 */
-  raw: string;
-}
-
-/**
- * 解析 `item[6]` 的除权信息。
- *
- * ## 为什么必须解析它（除权日派生字段的根因）
- * 除权除息日的「前收盘」在交易所口径下是**除权参考价**，不是上一交易日收盘：
- *
- * ```
- * 参考价 = (上一交易日收盘 − 每股派息) ÷ (1 + 每股送转比例)
- * ```
- *
- * 漏掉这一步会算出**假腰斩**（实测真实样本）：
- * - 601390@10-08「10派0.6374」：错算 −1.15%，正确 **+0.23%**
- * - 300980@09-30「10转4股」：错算 **−30.22%**，正确 **−2.32%**
- * - 688808@09-29「10转4.8股」：错算 **−31.22%**，正确 **+1.80%**
- *
- * 送转是**除法**不是减法，且比例可以是小数（4.8 股），故不能按整数解析。
- * `FHcontent` 只作辅助——优先用结构化推导，避免依赖文案格式。
- *
- * @returns 非除权日或字段缺失时返回 null（调用方据此判断「这是普通交易日」）
- */
-function parseExDividend(raw: unknown): ExDividendInfo | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const obj = raw as Record<string, unknown>;
-  const text = typeof obj.FHcontent === 'string' ? obj.FHcontent : '';
-  const fhStr = typeof obj.fh_sh === 'string' ? obj.fh_sh : typeof obj.fh_sh === 'number' ? String(obj.fh_sh) : '';
-  if (!fhStr && !text) return null;
-
-  const fh = parseFloat(fhStr);
-  const cashPerShare = Number.isFinite(fh) ? fh / 10 : 0;
-
-  // 送转比例：只从文案里取「10 转/送 X 股」的 X，支持小数（4.8）
-  let shareRatio = 0;
-  const m = /(?:10\s*[转送]\s*)([0-9]+(?:\.[0-9]+)?)/.exec(text);
-  if (m) {
-    const r = parseFloat(m[1]);
-    if (Number.isFinite(r)) shareRatio = r / 10;
-  }
-
-  // 无派息也无送转 → 不是除权日
-  if (cashPerShare === 0 && shareRatio === 0) return null;
-  return { cashPerShare, shareRatio, raw: text };
-}
-
-/**
  * 数据同步服务
  */
 export class DataSyncService {
   private isRunning: boolean = false;
+  private initialTimer: ReturnType<typeof setTimeout> | null = null;
+  private closeCheckAfter = 0;
   private syncTimer: ReturnType<typeof setInterval> | null = null;
   private syncState: SyncState = {
     running: false,
@@ -343,12 +268,12 @@ export class DataSyncService {
    * 启动定时同步 (默认每5分钟)
    */
   startScheduledSync(intervalSeconds: number = 300): void {
-    if (this.syncTimer) return;
+    if (this.syncTimer || process.env.CLAIR_SYNC_MODE === 'off') return;
     this.syncState.intervalSeconds = intervalSeconds;
     console.log(`[DataSync] 定时同步已启动，间隔 ${intervalSeconds}s`);
 
     // 延迟 10s 首次执行
-    setTimeout(() => this.runScheduledSync(), 10000);
+    this.initialTimer = setTimeout(() => this.runScheduledSync(), 10000);
 
     this.syncTimer = setInterval(() => {
       this.runScheduledSync();
@@ -359,6 +284,8 @@ export class DataSyncService {
    * 停止定时同步
    */
   stopScheduledSync(): void {
+    if (this.initialTimer) clearTimeout(this.initialTimer);
+    this.initialTimer = null;
     if (this.syncTimer) {
       clearInterval(this.syncTimer);
       this.syncTimer = null;
@@ -370,16 +297,29 @@ export class DataSyncService {
    * 获取同步状态
    */
   getSyncState(): SyncState {
-    return { ...this.syncState, running: this.isRunning };
+    return { ...this.syncState, running: this.isRunning || this.syncState.running };
   }
 
   private async runScheduledSync(): Promise<void> {
+    if (this.syncState.running || this.isRunning || process.env.CLAIR_SYNC_MODE === 'off') return;
     try {
       this.syncState.running = true;
+      if (process.env.CLAIR_SYNC_MODE === 'full') {
+        const { rows } = await db.connection.raw(LOCAL_PG_QUERY);
+        requireLocalPostgres(rows[0]);
+      }
       const result = await this.syncRealtimeQuotes();
       this.syncState.lastSyncAt = new Date().toISOString();
       this.syncState.lastSyncCount = result.quotesSaved;
       this.syncState.lastSyncError = result.errors.length > 0 ? result.errors[0] : null;
+      if (result.auditWritten === false) this.syncState.lastSyncError = '行情已尝试，采集审计未写入';
+      if (process.env.CLAIR_SYNC_MODE === 'full' && Date.now() >= this.closeCheckAfter) {
+        // 故障时限频，不在每次五分钟轮询中重复下载全市场。
+        this.closeCheckAfter = Date.now() + 60 * 60 * 1000;
+        const { ensureClose } = await import('./ensureClose');
+        await ensureClose(db.connection);
+        this.closeCheckAfter = Date.now() + 15 * 60 * 1000;
+      }
       this.syncState.totalSyncs++;
       this.syncState.nextSyncAt = Date.now() + this.syncState.intervalSeconds * 1000;
       console.log(`[DataSync] 定时同步完成: ${result.quotesSaved} 条, ${result.errors.length} 错误`);
@@ -395,6 +335,7 @@ export class DataSyncService {
    * 从腾讯API获取实时行情并同步到数据库
    */
   async syncRealtimeQuotes(symbols?: string[]): Promise<SyncResult> {
+    if (process.env.CLAIR_SYNC_MODE === 'off') throw Error('行情写入已关闭');
     if (this.isRunning) {
       const busyResult: SyncResult = {
         success: false,
@@ -407,7 +348,7 @@ export class DataSyncService {
         staleSkipped: 0,
       };
       // 提前返回路径也必须记账（跳过 ≠ 没发生），写审计失败不阻塞返回
-      await this.writeCollectionAudit('skipped', busyResult);
+      busyResult.auditWritten = await this.writeCollectionAudit('skipped', busyResult);
       return busyResult;
     }
 
@@ -425,11 +366,12 @@ export class DataSyncService {
     };
 
     /** 批次级来源统计：用于汇总出诚实的 dataSource 口径 */
+    result.unchanged = 0;
     let realBatches = 0;
     let staleBatches = 0;
 
     try {
-      const targetSymbols = symbols || this.getDefaultSymbols();
+      const targetSymbols = symbols || await this.getDefaultSymbols();
       const batchSize = 200;
       const batches = this.chunk(targetSymbols, batchSize);
 
@@ -465,6 +407,7 @@ export class DataSyncService {
           const sessionDates = [...new Set(quotes.map((x) => x.sessionDate))];
           const tradingSessions = sessionDates.filter((d) => isTradingDay(d));
           if (tradingSessions.length === 0) {
+            result.errors.push('无有效交易日，本页不写入');
             console.warn(
               `[DataSync] 批次无真实交易日数据（session=${sessionDates.join(',') || '无'}），跳过写入`,
             );
@@ -472,12 +415,30 @@ export class DataSyncService {
           }
           if (sessionDates.length > 1) {
             console.warn(
-              `[DataSync] 批次内session 日期不一致（${sessionDates.join(',')}），仅写入交易日 ${tradingSessions[0]}`,
+              `[DataSync] 批次内session 日期不一致（${sessionDates.join(',')}），本页不写入`,
             );
+          }
+          if (sessionDates.length !== tradingSessions.length || tradingSessions.length !== 1) {
+            result.errors.push('行情页交易日混杂，拒绝本页写入');
+            continue;
           }
           const sessionDate = tradingSessions[0];
           const quotesToSave = quotes.filter((x) => x.sessionDate === sessionDate);
           const tradeDate = sessionDateToLocalNoon(sessionDate);
+          if (db.connection?.client?.config?.client === 'pg') {
+            if (sessionDate > dateInMarketTz(new Date()) ||
+                calendarPrecisionOfYear(Number(sessionDate.slice(0, 4))) !== 'official') {
+              throw Error('实时行情日期未确认或晚于上海当前日期');
+            }
+            const { rows } = await db.connection.raw(`SELECT 1 FROM collection_logs l
+              WHERE source='tencent_close' AND status='success'
+              AND to_jsonb(l)->'details'->'window' @> jsonb_build_array(?::text) LIMIT 1`, [sessionDate]);
+            if (rows.length) {
+              result.unchanged += quotesToSave.length;
+              if (batches.length > 1) await this.delay(500);
+              continue;
+            }
+          }
 
           for (const quote of quotesToSave) {
             try {
@@ -501,7 +462,7 @@ export class DataSyncService {
                 // 保存日行情
                 // tradeDate 用上游 session 日期，**不用 new Date()**：
                 // 那样会在非交易日把上一交易日快照写成当天的行情（P0-SMEARED 根因）。
-                await db.createDailyQuote({
+                const saved = await db.createDailyQuote({
                   stockId: stock.id,
                   tradeDate,
                   openPrice: quote.openPrice,
@@ -519,6 +480,7 @@ export class DataSyncService {
                   pbRatio: quote.pbRatio,
                 });
 
+              if (saved === null) { result.unchanged++; continue; }
               result.quotesSaved++;
 
               // 推送到 WebSocket 实时行情
@@ -549,12 +511,12 @@ export class DataSyncService {
         }
       }
 
-      result.success = result.quotesSaved > 0;
+      result.success = (result.quotesSaved + result.unchanged) > 0 && result.errors.length === 0;
 
       // ── 汇总诚实口径：真实批次 / 降级批次 / 全无 ──
       // 注意：stale 批次一行都没写库，因此 quotesSaved 天然为 0，
       // lastSyncCount 也不会被旧数据污染。
-      if (realBatches > 0 && staleBatches > 0) {
+      if (realBatches > 0 && (staleBatches > 0 || result.errors.length > 0)) {
         result.dataSource = 'partial';
       } else if (realBatches > 0) {
         result.dataSource = 'real';
@@ -578,7 +540,7 @@ export class DataSyncService {
 
       // D3 采集审计：真实采集路径每次运行后向 collection_logs 写一行。
       // 放在 finally 里保证任何返回路径都记账；写失败只 warn，不阻塞主流程。
-      await this.writeCollectionAudit(deriveCollectionAuditStatus(result), result);
+      result.auditWritten = await this.writeCollectionAudit(deriveCollectionAuditStatus(result), result);
     }
 
     return result;
@@ -593,7 +555,7 @@ export class DataSyncService {
   private async writeCollectionAudit(
     status: CollectionAuditStatus,
     result: Pick<SyncResult, 'dataSource' | 'quotesSaved' | 'errors' | 'duration'>,
-  ): Promise<void> {
+  ): Promise<boolean> {
     try {
       let errorMessage =
         result.errors.length > 0 ? result.errors.join('; ').slice(0, 2000) : null;
@@ -607,11 +569,13 @@ export class DataSyncService {
         error_message: errorMessage,
         duration_ms: result.duration,
       });
+      return true;
     } catch (error) {
       console.warn(
         '[DataSync] 采集审计写入 collection_logs 失败（不阻塞主流程）:',
         (error as Error).message,
       );
+      return false;
     }
   }
 
@@ -619,6 +583,7 @@ export class DataSyncService {
    * 从腾讯API获取K线数据并同步到数据库
    */
   async syncKLineData(symbol: string, days: number = 120): Promise<SyncResult> {
+    if (process.env.CLAIR_SYNC_MODE === 'off') throw Error('行情写入已关闭');
     const startTime = Date.now();
     const result: SyncResult = {
       success: false,
@@ -657,6 +622,12 @@ export class DataSyncService {
             continue;
           }
 
+          if (db.connection?.client?.config?.client === 'pg' &&
+              (kline.tradeDate > dateInMarketTz(new Date()) ||
+               calendarPrecisionOfYear(Number(kline.tradeDate.slice(0, 4))) !== 'official')) {
+            skippedBadDate++;
+            continue;
+          }
           let tradeDate: Date;
           try {
             // 复用 syncRealtimeQuotes 路径的同一helper：
@@ -695,7 +666,7 @@ export class DataSyncService {
             skippedNoPrevClose++;
           }
 
-          await db.createDailyQuote({
+          const saved = await db.createDailyQuote({
             stockId: stock.id,
             tradeDate,
             openPrice: kline.openPrice,
@@ -712,10 +683,11 @@ export class DataSyncService {
             marketCap: null,
             peRatio: null,
             pbRatio: null,
-          });
+          }, true);
 
           prevClose = kline.closePrice;
-          result.quotesSaved++;
+          if (saved === null) result.unchanged = (result.unchanged ?? 0) + 1;
+          else result.quotesSaved++;
         } catch (error) {
           // 忽略重复数据错误
           if (!(error as Error).message?.includes('duplicate')) {
@@ -738,9 +710,9 @@ export class DataSyncService {
         );
       }
 
-      result.success = result.quotesSaved > 0;
-      // K线数据全部来自真实上游端点（无缓存回放路径）
-      result.dataSource = result.quotesSaved > 0 ? 'real' : 'unavailable';
+      const received = result.quotesSaved + (result.unchanged ?? 0);
+      result.success = received > 0 && result.errors.length === 0;
+      result.dataSource = !received ? 'unavailable' : result.errors.length ? 'partial' : 'real';
     } catch (error) {
       result.errors.push(`K线同步失败: ${(error as Error).message}`);
     } finally {
@@ -920,7 +892,7 @@ export class DataSyncService {
     }
     this.lastTencentAttemptAt = Date.now();
 
-    const symbolStr = symbols.join(',');
+    const symbolStr = symbols.map(s => this.toTencentSymbol(s)).join(',');
     const url = `https://qt.gtimg.cn/q=${symbolStr}`;
 
     try {
@@ -939,6 +911,15 @@ export class DataSyncService {
       // 腾讯行情 API 返回 GBK 编码，需手动转 UTF-8
       const rawText = iconv.decode(Buffer.from(response.data), 'gbk');
       const quotes = this.parseTencentResponse(rawText);
+      // 停牌及退市行虽不落行情表，仍应在原始响应中出现。缺页不能报整批成功。
+      const received = new Set(Array.from(rawText.matchAll(/v_((?:sh|sz|bj)\d{6})=/g), m => this.toCanonicalSymbol(m[1])));
+      if (quotes.length && symbols.some(k => !received.has(this.toCanonicalSymbol(k)))) {
+        throw Error('行情页缺证券，拒绝不完整响应');
+      }
+      if (quotes.some(q => !symbolSet.has(this.toCanonicalSymbol(q.symbol))) ||
+          new Set(quotes.map(q => q.symbol)).size !== quotes.length) {
+        throw Error('行情页含未请求或重复的证券');
+      }
 
       // 成功：重置失败计数，缓存数据，清除降级标记
       this.tencentFailureCount = 0;
@@ -1078,6 +1059,9 @@ export class DataSyncService {
         if (parts.length < 45) continue;
 
         rawSymbol = parts[2];
+        if (/^(sh|sz|bj)\d{6}$/.test(respSymbol) && respSymbol.slice(2) !== rawSymbol) {
+          throw Error('交易所响应标识和证券代码不一致');
+        }
         // 交易所归属优先取响应 key 前缀（sh/sz/bj），仅当 key 无前缀时才退回数字推断
         const market = this.marketFromResponseKey(respSymbol) ?? this.getMarketFromSymbol(rawSymbol);
         if (market === 'UNKNOWN') continue;
@@ -1193,11 +1177,7 @@ export class DataSyncService {
     try {
       //响应 key 用腾讯原样给的带市场前缀形式（`sh601390`）。刻意**不**查 `qfq${symbol}`：
       // 那是前复权响应的 key，本库存不复权，查它等于把两种口径混在一起（正是 P0-QFQ 根因）。
-      const stockData =
-        data?.data?.[symbol] ||
-        data?.data?.[`sh${symbol.slice(0, 6)}`] ||
-        data?.data?.[`sz${symbol.slice(0, 6)}`] ||
-        data?.data?.[`bj${symbol.slice(0, 6)}`];
+      const stockData = data?.data?.[this.toTencentSymbol(symbol)] || data?.data?.[symbol];
       // 只认不复权的 `day`。**刻意不接受 `qfqday`**：
       // 上游一旦返回前复权（key 为 qfqday），宁可当解析失败降级到别的口径，也不静默混库。
       const dayData = stockData?.day;
@@ -1274,6 +1254,9 @@ export class DataSyncService {
   }
 
   private toTencentSymbol(symbol: string): string {
+    const canonical = /^(\d{6})\.(SZ|SH|BJ)$/i.exec(symbol);
+    if(canonical)return canonical[2].toLowerCase() + canonical[1];
+    if(/^(sh|sz|bj)\d{6}$/i.test(symbol))return symbol.toLowerCase();
     const code = symbol.replace(/\.(SZ|SH|BJ)$/i, '');
     if (code.startsWith('6') || code.startsWith('9')) {
       return `sh${code}`;
@@ -1360,7 +1343,11 @@ export class DataSyncService {
     'sh600703', 'sh601012', 'sh601919', 'sh600588', 'sz002241', 'sz000725', 'sz002466',
   ];
 
-  private getDefaultSymbols(): string[] {
+  private async getDefaultSymbols(): Promise<string[]> {
+    if (db.connection?.client?.config?.client === 'pg') {
+      const {equities} = await import('./closeStore');
+      return (await equities(db.connection)).map(stock => stock.key);
+    }
     // 尝试从数据库获取所有活跃股票
     try {
       const memDb = getInMemoryDb();

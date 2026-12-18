@@ -1,3 +1,6 @@
+import { accountId } from '../utils/authToken';
+import { withLocalWrite } from '../utils/accountStore';
+import { watchlistKey } from '../hooks/useWatchlistGroups';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   Table,
@@ -109,7 +112,7 @@ interface StatsResult {
 /* ------------------------------------------------------------------ */
 const readWatchlistSymbols = (): { symbol: string }[] => {
   try {
-    const raw = localStorage.getItem('astock_watchlist_v2');
+    const raw = localStorage.getItem(watchlistKey());
     if (!raw) return [];
     const data = JSON.parse(raw);
     
@@ -234,6 +237,7 @@ const SectionTitle: React.FC<{ children: React.ReactNode; icon?: React.ReactNode
 /* ------------------------------------------------------------------ */
 
 const ReviewPage: React.FC = () => {
+  const owner = accountId();
   const navigate = useNavigate();
   const [dateRange, setDateRange] = useState<string>('30days');
   const [aiAnalysis, setAiAnalysis] = useState<string>('');
@@ -485,27 +489,32 @@ const ReviewPage: React.FC = () => {
       // 基准点位：优先用已缓存的实时点位，没有则现取一次；仍取不到则置 null（不编造）。
       let benchmark = snapshotBenchmark;
       if (!benchmark) benchmark = await fetchBenchmarkLevel();
-      createSnapshot({
-        symbol: recordTarget.symbol,
-        name: recordTarget.name,
+      const target = recordTarget;
+      await withLocalWrite(owner, () => createSnapshot({
+        symbol: target.symbol,
+        name: target.name,
         priceAtSnapshot: price,
         changePctAtSnapshot: recordTarget.rangeChangePct ?? recordTarget.changePct ?? null,
         thesis: thesisInput.trim(),
         benchmark,
         expectedDirection: expectedDir,
-      });
+      }, owner));
+      if (owner !== accountId()) return;
       handleCancelRecord();
       await loadLookback();
       message.success(
         '已记录该判断，满 ' + LOOKBACK_MIN_AGE_DAYS + ' 天后可回看是否兑现'
       );
+    } catch {
+      message.warning('存储不可用或账号已变化，原稿保留，请核对后再试');
     } finally {
       setSavingSnapshot(false);
     }
   };
 
-  const handleRemoveSnapshot = (id: string) => {
-    setSnapshots(removeSnapshot(id));
+  const handleRemoveSnapshot = async (id: string) => {
+    try { setSnapshots(await withLocalWrite(owner, () => removeSnapshot(id, owner))); }
+    catch { message.warning('未能删除，请刷新核对'); }
   };
 
   /* --- Table columns ---------------------------------------------- */

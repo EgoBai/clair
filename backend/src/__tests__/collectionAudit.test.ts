@@ -191,8 +191,58 @@ describe('采集审计：syncRealtimeQuotes 写 collection_logs', () => {
 
     expect(result.success).toBe(true);
     expect(result.quotesSaved).toBe(1);
+    expect(result.auditWritten).toBe(false);
     expect(insertMock).toHaveBeenCalledTimes(1);
     expect(warnSpy).toHaveBeenCalled();
     warnSpy.mockRestore();
+  });
+
+  it('第二页超时，第一页写入不构成整批成功', async () => {
+    axiosGetMock.mockResolvedValueOnce(okResponse()).mockRejectedValueOnce(new Error('timeout'));
+    const delay = vi.spyOn(service as unknown as { delay(n: number): Promise<void> }, 'delay')
+      .mockResolvedValue(undefined);
+    try {
+      const rows = Array.from({ length: 200 }, () => '600000.SH').concat('000001.SZ');
+      const result = await service.syncRealtimeQuotes(rows);
+      expect(axiosGetMock).toHaveBeenCalledTimes(2);
+      expect(result).toMatchObject({ quotesSaved: 1, dataSource: 'partial', auditWritten: true, success: false });
+      expect(lastAuditRow()).toMatchObject({ status: 'partial', records_count: 1 });
+    } finally { delay.mockRestore(); }
+  });
+
+  it('同一页漏了一只，不能把另外一条记作完整采集', async () => {
+    axiosGetMock.mockResolvedValueOnce(okResponse());
+    const result = await service.syncRealtimeQuotes(['600000.SH', '000001.SZ']);
+    expect(result.success).toBe(false);
+    expect(result.quotesSaved).toBe(0);
+    expect(lastAuditRow().error_message).toContain('行情页缺证券');
+  });
+
+  it('已有收盘回执的行保持原值，跳过不计新增', async () => {
+    axiosGetMock.mockResolvedValueOnce(okResponse());
+    vi.mocked(db.createDailyQuote).mockResolvedValueOnce(null);
+    const result = await service.syncRealtimeQuotes(['600000.SH']);
+    expect(result).toMatchObject({ unchanged: 1, quotesSaved: 0, success: true });
+    expect(lastAuditRow()).toMatchObject({ records_count: 0, status: 'skipped' });
+  });
+
+  it('停止定时器后首轮不会迟到，禁写模式也不访问行情', async () => {
+    vi.useFakeTimers();
+    try {
+      service.startScheduledSync();
+      service.stopScheduledSync();
+      await vi.advanceTimersByTimeAsync(12000);
+      vi.stubEnv('CLAIR_SYNC_MODE', 'off');
+      service.startScheduledSync();
+      await vi.advanceTimersByTimeAsync(301000);
+      await expect(service.syncRealtimeQuotes()).rejects.toThrow('关闭');
+      await expect(service.syncKLineData('600000.SH')).rejects.toThrow('关闭');
+      expect(insertMock).not.toHaveBeenCalled();
+      expect(axiosGetMock).not.toHaveBeenCalled();
+    } finally {
+      service.stopScheduledSync();
+      vi.unstubAllEnvs();
+      vi.useRealTimers();
+    }
   });
 });

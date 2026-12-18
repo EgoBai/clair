@@ -10,7 +10,44 @@ import { asyncHandler, sendHonest, sendValidationError, sendNotFound } from '../
 import { authMiddleware } from '../middleware/auth';
 import { getServerUserId } from '../utils/serverIdentity';
 
+import { revision, requireRevision } from '../utils/assetRevision';
 const router = Router();
+
+function view(t: StrategyTemplate) {
+  // 使用次数不属于编辑内容。仅比较用户可修改的字段和归属。
+  const fields = [t.id, t.is_system, t.name, t.name_en, t.description, t.icon,
+    t.category, t.conditions, t.logic, t.sort_by, t.sort_order, t.secondary_sort, t.updated_at];
+  return { ...t, revision: revision('strategy', t.user_id ?? '', fields) };
+}
+
+async function mutate(req: Request, res: Response, patch?: Record<string, unknown>) {
+  const owner = getServerUserId(req);
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id)) return sendNotFound(res, '策略模板');
+  try {
+    const outcome = await db.connection.transaction(async (tx: Knex.Transaction) => {
+      const current = await tx('strategy_templates').where('id', id).forUpdate().first();
+      if (!current || !isVisibleTo(current, owner)) return { status: 'missing' } as const;
+      if (current.is_system) return { status: 'system' } as const;
+      if (!requireRevision(req, res, view(current).revision)) return { status: 'conflict' } as const;
+      const target = tx('strategy_templates').where('id', id).where('user_id', owner).where('is_system', false);
+      if (!patch) {
+        if (await target.delete() !== 1) throw Error('未删除');
+        return { status: 'deleted' } as const;
+      }
+      const [saved] = await target.update(patch).returning('*');
+      if (!saved) throw Error('未保存');
+      return { status: 'updated', saved } as const;
+    });
+    if (outcome.status === 'conflict') return;
+    if (outcome.status === 'missing') return sendNotFound(res, '策略模板');
+    if (outcome.status === 'system') return sendValidationError(res, '系统预设模板不可修改或删除');
+    if (outcome.status === 'deleted') return sendHonest(res, 'real', { deleted: true });
+    return sendHonest(res, 'real', { template: view(outcome.saved) });
+  } catch {
+    if (!res.headersSent) res.status(503).json({ success: false, message: '策略未能保存，请重新读取后核对' });
+  }
+}
 
 // 鉴权口径（S4 强制鉴权）：本路由所有端点先过 authMiddleware，无/无效 Bearer token
 // 一律 401；路由内一律用 getServerUserId(req) 取服务端身份，
@@ -100,7 +137,7 @@ router.get('/strategy-templates', asyncHandler(async (req: Request, res: Respons
   // （实测本仓 strategy_templates 表在不少环境直接不存在）。保守标 unavailable，
   // 但 message 如实说明「查询成功、结果为空」，不伪造结论也不谎报不可用。
   sendHonest(res, templates.length > 0 ? 'real' : 'unavailable', {
-    templates,
+    templates: templates.map(view),
     note: '策略模板为静态策略配置（预设选股条件目录），非实时行情数据',
     ...(templates.length > 0 ? {} : { message: '已成功查询但结果为空（当前库中没有任何策略模板）' }),
   });
@@ -133,7 +170,7 @@ router.get('/strategy-templates/:id', asyncHandler(async (req: Request, res: Res
     return;
   }
 
-  sendHonest(res, 'real', { template });
+  sendHonest(res, 'real', { template: view(template) });
 }));
 
 // ==================== 创建模板 ====================
@@ -197,14 +234,12 @@ router.post('/strategy-templates', asyncHandler(async (req: Request, res: Respon
     return;
   }
 
-  sendHonest(res, 'real', { template });
+  sendHonest(res, 'real', { template: view(template) });
 }));
 
 // ==================== 更新模板 ====================
 
 router.put('/strategy-templates/:id', asyncHandler(async (req: Request, res: Response) => {
-  const id = parseInt(req.params.id, 10);
-  const serverUserId = getServerUserId(req);
   const {
     name,
     name_en,
@@ -217,36 +252,6 @@ router.put('/strategy-templates/:id', asyncHandler(async (req: Request, res: Res
     sort_order,
     secondary_sort
   } = req.body;
-  
-  // 检查模板是否存在
-  let existing: any = null;
-  try {
-    existing = await db.connection('strategy_templates')
-      .where('id', id)
-      .first();
-  } catch (e) {
-    console.warn('[StrategyTemplates] 查询待更新模板失败:', e);
-    sendHonest(res, 'unavailable', {
-      message: 'strategy_templates 表查询失败（部署环境可能未建表），未做任何修改',
-    });
-    return;
-  }
-
-  if (!existing) {
-    sendNotFound(res, '策略模板');
-    return;
-  }
-
-  // 系统模板不允许修改
-  if (existing.is_system) {
-    return sendValidationError(res, '系统预设模板不允许修改');
-  }
-
-  // 归属校验：非系统模板只有归属者本人可改；无权与不存在同响应（404），不泄露存在性
-  if (existing.user_id !== serverUserId) {
-    sendNotFound(res, '策略模板');
-    return;
-  }
   
   // 构建更新对象
   const updates: Record<string, unknown> = {
@@ -266,87 +271,26 @@ router.put('/strategy-templates/:id', asyncHandler(async (req: Request, res: Res
     updates.secondary_sort = secondary_sort ? JSON.stringify(secondary_sort) : null;
   }
   
-  let updated: any = null;
-  try {
-    [updated] = await db.connection('strategy_templates')
-      .where('id', id)
-      .update(updates)
-      .returning('*');
-  } catch (e) {
-    console.warn('[StrategyTemplates] 更新模板失败:', e);
-    sendHonest(res, 'unavailable', {
-      message: 'strategy_templates 表写入失败（部署环境可能未建表），未做任何修改',
-    });
-    return;
-  }
-
-  sendHonest(res, 'real', { template: updated });
+  await mutate(req, res, updates);
 }));
-
-// ==================== 删除模板 ====================
 
 router.delete('/strategy-templates/:id', asyncHandler(async (req: Request, res: Response) => {
-  const id = parseInt(req.params.id, 10);
-  const serverUserId = getServerUserId(req);
-  
-  // 检查模板是否存在
-  let existing: any = null;
-  try {
-    existing = await db.connection('strategy_templates')
-      .where('id', id)
-      .first();
-  } catch (e) {
-    console.warn('[StrategyTemplates] 查询待删除模板失败:', e);
-    sendHonest(res, 'unavailable', {
-      message: 'strategy_templates 表查询失败（部署环境可能未建表），未做任何删除',
-    });
-    return;
-  }
-
-  if (!existing) {
-    sendNotFound(res, '策略模板');
-    return;
-  }
-
-  // 系统模板不允许删除
-  if (existing.is_system) {
-    return sendValidationError(res, '系统预设模板不允许删除');
-  }
-
-  // 归属校验：非系统模板只有归属者本人可删；无权与不存在同响应（404），不泄露存在性
-  if (existing.user_id !== serverUserId) {
-    sendNotFound(res, '策略模板');
-    return;
-  }
-
-  try {
-    await db.connection('strategy_templates')
-      .where('id', id)
-      .delete();
-  } catch (e) {
-    console.warn('[StrategyTemplates] 删除模板失败:', e);
-    sendHonest(res, 'unavailable', {
-      message: 'strategy_templates 表写入失败（部署环境可能未建表），未做任何删除',
-    });
-    return;
-  }
-
-  sendHonest(res, 'real', { deleted: true });
+  await mutate(req, res);
 }));
 
-// ==================== 记录模板使用 ====================
-
 router.post('/strategy-templates/:id/use', asyncHandler(async (req: Request, res: Response) => {
-  // 仅递增 usage_count / last_used_at 计数，不读写模板内容，不涉及归属敏感数据（未按归属过滤，保持原行为）
-  const id = parseInt(req.params.id, 10);
-  
+  const id = Number(req.params.id);
+  const owner = getServerUserId(req);
+  if (!Number.isSafeInteger(id)) return sendNotFound(res, '策略模板');
   try {
-    await db.connection('strategy_templates')
+    const changed = await db.connection('strategy_templates')
       .where('id', id)
+      .where(function (this: Knex.QueryBuilder) {
+        this.where('is_system', true).orWhere('user_id', owner);
+      })
       .increment('usage_count', 1)
-      .update({
-        last_used_at: db.connection.fn.now()
-      });
+      .update({ last_used_at: db.connection.fn.now() });
+    if (!changed) return sendNotFound(res, '策略模板');
   } catch (e) {
     console.warn('[StrategyTemplates] 记录使用次数失败:', e);
     sendHonest(res, 'unavailable', {
@@ -414,7 +358,7 @@ router.post('/strategy-templates/:id/clone', asyncHandler(async (req: Request, r
     return;
   }
 
-  sendHonest(res, 'real', { template: clone });
+  sendHonest(res, 'real', { template: view(clone) });
 }));
 
 // ==================== 获取分类统计 ====================

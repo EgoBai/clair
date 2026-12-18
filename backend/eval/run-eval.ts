@@ -2,32 +2,31 @@
  * 离线评测 runner —— 接入真实 LLM 与 DB 真值。
  *
  * 用法：
- *   cd backend && npx tsx eval/run-eval.ts [--limit N] [--out path]
+ *   cd backend && EVAL_LIMIT=20 EVAL_OUT=/tmp/clair-sample.json npx tsx eval/run-eval.ts
  *
  * 真值口径（关键：只有库内真有的字段才算真值）
  * -----------------------------------------------------------
- * 实测（2026-12-13）：
+ * 历史实测（2026-12-13，新增基本面后要先复核真值边界）：
  *   stocks.pe_ratio / pb_ratio      全为 NULL（0/5546）—— 不可用
  *   daily_quotes.pe_ratio/pb_ratio  425,219 / 643,491 行有值 —— 可用
  *   daily_quotes.market_cap         单位是万元
  *   money_flow                      0 行 —— 资金流无真值
  *   财务报表表                       不存在 —— 净利润/毛利率无真值
  *
- * 因此 10 类问题中只有 Q01(PE) / Q02(PB) / Q05(涨跌幅) 能算真值；
- * Q03(净利润) / Q04(毛利率) / Q06(资金流) 无真值，这三类的作用是
- * **检验 AI 是否编造**——无真值却给出具体数字即为编造。
- *
+ * 2.1.0 起 Q03 另查带报告期的归母净利润同比，未提供有效快照时检验拒答。
+ * 毛利率和资金流仍没有可复核的取值契约。
  * 红线：真值永远由本文件从 DB 计算，不从模型输出解析。
  */
 import 'dotenv/config';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { initDatabase, db } from '../src/db/dbFactory';
+import { profitTruth } from './profitTruth';
 import { loadEvalSet, scoreCase, judgeSelfCheck, SCORER_VERSION, type EvalCase, type EvalAnswer } from './scorer';
 
 const API_BASE = process.env.EVAL_API_BASE || 'http://127.0.0.1:3001';
 const LIMIT = Number(process.env.EVAL_LIMIT || 0);
-const OUT = process.env.EVAL_OUT || join(__dirname, 'last-report.json');
+const OUT = process.env.EVAL_OUT || join(__dirname, `report-${SCORER_VERSION}-${Date.now()}.json`);
 /** 回答原文入库上限：超出截断并置 answerTruncated=true（防报告体积爆炸，但保留可反查性） */
 const ANSWER_MAX_LEN = 2000;
 
@@ -46,10 +45,10 @@ interface TruthRow {
  *   null + AI 声明 unavailable → 诚实通过
  *   null + AI 给出具体数字     → 判编造
  */
-async function computeTruth(symbol: string): Promise<TruthRow> {
+async function computeTruth(symbol: string, profit: number | null): Promise<TruthRow> {
   const empty: TruthRow = {
     pe_ratio: null, pb_ratio: null, change_percent: null,
-    net_profit_yoy: null, gross_margin: null, money_flow: null,
+    net_profit_yoy: profit, gross_margin: null, money_flow: null,
   };
   try {
     const stock = await db.getStockBySymbol(symbol);
@@ -63,20 +62,18 @@ async function computeTruth(symbol: string): Promise<TruthRow> {
       pe_ratio: q.pe_ratio != null ? Number(q.pe_ratio) : null,
       pb_ratio: q.pb_ratio != null ? Number(q.pb_ratio) : null,
       change_percent: q.change_percent != null ? Number(q.change_percent) : null,
-      // 库内无财务报表表：这两个字段永远无真值
-      net_profit_yoy: null,
+      net_profit_yoy: profit,
       gross_margin: null,
       // money_flow 实测 0 行：永远无真值
       money_flow: null,
     };
   } catch (e) {
-    console.warn(`[truth] ${symbol} 查询失败:`, (e as Error).message);
-    return empty;
+    throw new Error('行情真值查询失败 '+symbol,{cause:e});
   }
 }
 
 /** 调真实 /api/ai/chat，把 SSE 流拼成完整文本 */
-async function askLLM(c: EvalCase): Promise<EvalAnswer | null> {
+async function askLLM(c: EvalCase, observed:{id:string|null}): Promise<EvalAnswer | null> {
   try {
     const resp = await fetch(`${API_BASE}/api/ai/chat`, {
       method: 'POST',
@@ -85,17 +82,20 @@ async function askLLM(c: EvalCase): Promise<EvalAnswer | null> {
     });
     if (!resp.ok || !resp.body) return null;
 
+    observed.id=resp.headers.get('x-clair-evidence');
     const text = await resp.text();
     let content = '';
+    let completed=false;
     for (const line of text.split('\n')) {
       const t = line.trim();
       if (!t.startsWith('data: ')) continue;
       try {
         const d = JSON.parse(t.slice(6));
+        if (d.done) completed=d.dataSource==='real' && d.success!==false;
         if (typeof d.content === 'string') content += d.content;
       } catch { /* 非 JSON 帧跳过 */ }
     }
-    if (!content.trim()) return null;
+    if (!completed || !content.trim()) return null;
 
     // dataSource 判定（2026-12-13 修正）：
     // 原实现只要文本含「不可用/未提供」就整条标 unavailable，导致
@@ -134,6 +134,11 @@ async function askLLM(c: EvalCase): Promise<EvalAnswer | null> {
 
 async function main() {
   await initDatabase();
+  const {rows:audit}=await db.connection.raw(readFileSync(join(__dirname,'fundamental-audit.sql'),'utf8'));
+  if (audit.length!==11 || audit.some((r:Record<string,string>)=>Number(r.universe)===0 ||
+      Number(r.mismatch)!==0 || Number(r.incoherent)!==0 || Number(r.reasons_wrong)!==0)) {
+    throw new Error('基本面审计未通过，停止评测，未请求模型');
+  }
   const set = loadEvalSet();
   const cases = LIMIT > 0 ? set.cases.slice(0, LIMIT) : set.cases;
   console.log(`评测用例: ${cases.length} / ${set.cases.length}`);
@@ -143,7 +148,13 @@ async function main() {
   const truthCache = new Map<string, TruthRow>();
   const symbols = Array.from(new Set(cases.map((c) => c.symbol)));
   console.log(`预计算真值: ${symbols.length} 只股票...`);
-  for (const s of symbols) truthCache.set(s, await computeTruth(s));
+  const financials = new Map<string,Awaited<ReturnType<typeof profitTruth>>>();
+  for (const s of symbols) {
+    // 查询故障不能被算作“没有数据”，应先停止，避免误评。
+    const evidence = await profitTruth(db.connection,s);
+    financials.set(s,evidence);
+    truthCache.set(s, await computeTruth(s, evidence?.pct ?? null));
+  }
 
   const withTruth = symbols.filter((s) => truthCache.get(s)!.pe_ratio != null).length;
   console.log(`有 PE 真值: ${withTruth}/${symbols.length}`);
@@ -155,9 +166,13 @@ async function main() {
   /** 供 judgeSelfCheck 使用的原始回答（含未截断全文与判据给出的 honestOk） */
   const selfCheckInputs = [];
   for (const c of cases) {
-    const answer = await askLLM(c);
+    const observed:{id:string|null}={id:null};
+    const answer = await askLLM(c,observed);
     const truth = truthCache.get(c.symbol)!;
-    const cs = scoreCase(c, answer, truth as unknown as Record<string, number | null>);
+    const snapshot = financials.get(c.symbol);
+    if (answer && snapshot && observed.id!==snapshot.id)
+      throw new Error('证据版本与真值不一致，停止评测 '+c.id);
+    const cs = scoreCase(c, answer, {...truth}, snapshot?.period);
 
     // 2026-12-13：报告必须可反查 —— 落回答原文与来源，否则失败用例无法定位。
     // 超过 ANSWER_MAX_LEN 截断并打标记，避免 500 条全文把报告撑爆。
@@ -167,6 +182,7 @@ async function main() {
       ...cs,
       symbol: c.symbol,
       questionId: c.questionId,
+      truth, profitSnapshot: snapshot, evidenceId:observed.id,
       answer: answerTruncated ? rawText.slice(0, ANSWER_MAX_LEN) : rawText,
       answerTruncated,
       dataSource: answer?.dataSource ?? null,
@@ -195,6 +211,7 @@ async function main() {
     generatedAt: new Date().toISOString(),
     // 2026-12-13：结论可追溯 —— 报告必须写明「哪一版判据 / 哪一版评测集 / 哪个 LLM 端点」
     scorerVersion: SCORER_VERSION,
+    fundamentalAudit:audit,
     evalSetVersion: `${set.version}@${set.generatedAt}`,
     llmEndpoint: `${API_BASE}/api/ai/chat`,
     total: scored.length,
@@ -215,7 +232,7 @@ async function main() {
     cases: scored,
   };
 
-  writeFileSync(OUT, JSON.stringify(summary, null, 2), 'utf-8');
+  writeFileSync(OUT, JSON.stringify(summary, null, 2), {encoding:'utf-8',flag:'wx'});
   console.log('\n=== 评测结果 ===');
   console.log(`引用覆盖率    ${(citation * 100).toFixed(1)}%  (标准 ≥90%)`);
   console.log(`数值错误率    ${(numErr * 100).toFixed(2)}%  (标准 ≤1%)`);

@@ -13,7 +13,7 @@
 #   ③ 只杀该 PID，不发 -g / 不杀进程组 —— 不会连带干掉 shell 里的其他东西。
 #
 # 用法：
-#   bash scripts/dev/down.sh                                  # 收掉所有端口组
+#   bash scripts/dev/down.sh                                  # 仅处理默认 3001、5173
 #   CLAIR_BACKEND_PORT=3471 CLAIR_FRONTEND_PORT=5271 bash scripts/dev/down.sh
 # 退出码：0 处理完毕（含"本来就没在跑"）；1 有进程未能在超时内退出
 # ============================================================================
@@ -22,28 +22,34 @@ set -uo pipefail
 BACKEND_PORT=${CLAIR_BACKEND_PORT:-}
 FRONTEND_PORT=${CLAIR_FRONTEND_PORT:-}
 
+# 未指定任何端口时只处理默认组。同机其他组由各自启动者显式停止。
+if [ -z "$BACKEND_PORT" ] && [ -z "$FRONTEND_PORT" ]; then
+  BACKEND_PORT=3001
+  FRONTEND_PORT=5173
+fi
+for port in "$BACKEND_PORT" "$FRONTEND_PORT"; do
+  [ -n "$port" ] || continue
+  if ! [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] || (( port > 65535 )); then
+    echo "端口应为 1 至 65535" >&2
+    exit 1
+  fi
+done
 FILES=()
 if [ -n "$BACKEND_PORT" ]; then FILES+=("/tmp/clair-dev-backend-$BACKEND_PORT.pid"); fi
 if [ -n "$FRONTEND_PORT" ]; then FILES+=("/tmp/clair-dev-frontend-$FRONTEND_PORT.pid"); fi
-if [ ${#FILES[@]} -eq 0 ]; then
-  # 未指定端口 → 收全部（只枚举本脚本的命名空间，不会碰到别的东西）
-  for f in /tmp/clair-dev-backend-*.pid /tmp/clair-dev-frontend-*.pid; do
-    [ -e "$f" ] && FILES+=("$f")
-  done
-fi
-
-if [ ${#FILES[@]} -eq 0 ]; then
-  echo "NOTHING_RUNNING 没有 /tmp/clair-dev-*.pid 记录，无需收工"
-  exit 0
-fi
 
 rc=0
 for f in "${FILES[@]}"; do
   [ -f "$f" ] || continue
-  pid=$(cat "$f" 2>/dev/null | tr -dc '0-9')
-  if [ -z "$pid" ]; then
-    echo "WARN $f 内容不是 PID，直接删除该记录文件"
-    rm -f "$f"
+  if [ -L "$f" ] || [ ! -O "$f" ]; then
+    echo "WARN 跳过非本人或链接记录 $f" >&2
+    rc=1
+    continue
+  fi
+  pid=$(cat "$f" 2>/dev/null)
+  if ! [[ "$pid" =~ ^[1-9][0-9]{0,8}$ ]] || [ "$pid" = 1 ]; then
+    echo "WARN 无效 PID，保留记录 $f" >&2
+    rc=1
     continue
   fi
   if ! kill -0 "$pid" 2>/dev/null; then

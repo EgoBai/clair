@@ -1,3 +1,4 @@
+import { watchlistKey } from '../../hooks/useWatchlistGroups';
 /**
  * FloatingChat — 浮动AI对话入口（上下文感知版 v2）
  * 
@@ -20,6 +21,7 @@ interface PageContext {
   page: string;
   pageName: string;
   symbol?: string;
+  evidenceId?: string;
   stockName?: string;
   systemHint: string;
   symbols?: string[];
@@ -120,7 +122,7 @@ const getSuggestedQuestions = (page: string, stockName?: string): SuggestedQuest
   ];
 };
 
-const STOCK_DETAIL_PATTERN = /^\/stocks\/(\d{6})/;
+const STOCK_DETAIL_PATTERN = /^\/stocks\/(\d{6}(?:\.(?:SH|SZ|BJ))?)\/?$/i;
 
 // 多维景气摘要格式化 (单板块 -> 单行文本)
 function buildMultidimSummary(industry: string, data: MultidimData): string {
@@ -267,6 +269,7 @@ const FloatingChat: React.FC = () => {
       const symbol = stockMatch[1];
       return {
         page: 'stock-detail', pageName: '个股详情', symbol,
+        evidenceId:new URLSearchParams(location.search).get('evidence') ?? undefined,
         systemHint: `用户正在查看股票 ${symbol} 的详情页。你可以提供：技术面分析、基本面解读、估值判断、风险提示。引用页面数据回答。`,
       };
     }
@@ -274,7 +277,7 @@ const FloatingChat: React.FC = () => {
       page: 'other', pageName: '其他',
       systemHint: '用户正在浏览澄观。根据用户问题提供专业的A股投资研究分析。',
     };
-  }, [location.pathname]);
+  }, [location.pathname,location.search]);
 
   // 订阅当前页的数据可用性（由页面写入，离开页面清空）
   const pageDataSource = useSyncExternalStore(subscribePageDataSource, getPageDataSource, getPageDataSource);
@@ -292,7 +295,7 @@ const FloatingChat: React.FC = () => {
 
     // 注入自选股
     try {
-      const raw = localStorage.getItem('astock_watchlist_v2');
+      const raw = localStorage.getItem(watchlistKey());
       if (raw) {
         const groups = JSON.parse(raw);
         const allStocks = groups.flatMap((g: any) => g.stocks || []);
@@ -329,11 +332,11 @@ const FloatingChat: React.FC = () => {
     <>
       {/* 浮动按钮 */}
       {!open && (
-        <div
+        <button type="button" aria-label="打开 AI 助手"
           onClick={() => setOpen(true)}
           title="AI助手 — 随时提问"
           style={{
-            position: 'fixed', bottom: 72, right: 24, zIndex: 1001,
+            border:0,position: 'fixed', bottom: 72, right: 24, zIndex: 990, // 应低于 Ant Design 对话框遮罩，避免盖住手机上的保存按钮
             width: 52, height: 52, borderRadius: 26,
             background: 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)',
             display: 'flex', alignItems: 'center', justifyContent: 'center',
@@ -344,13 +347,13 @@ const FloatingChat: React.FC = () => {
           onMouseLeave={e => { e.currentTarget.style.transform = 'scale(1)'; }}
         >
           <MessageOutlined style={{ color: '#fff', fontSize: 24 }} />
-        </div>
+        </button>
       )}
 
       {/* 对话面板 */}
       {open && (
         <div style={{
-          position: 'fixed', bottom: 20, right: 20, zIndex: 1002,
+          position: 'fixed', bottom: 20, right: 20, zIndex: 991,
           width: 420, height: 600, maxHeight: 'calc(100vh - 100px)',
           borderRadius: 16, overflow: 'hidden',
           background: 'var(--bg-elevated, #1a2332)',
@@ -392,6 +395,7 @@ const FloatingChat: React.FC = () => {
           {/* ChatPanel */}
           <div style={{ flex: 1, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
             <ChatPanel
+              key={JSON.stringify([pageContext.page,pageContext.symbol,pageContext.evidenceId])}
               pageContext={enrichedContext}
               suggestedQuestions={suggestedQuestions}
               prefilledQuestion={prefilledQuestion}

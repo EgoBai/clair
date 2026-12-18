@@ -1,3 +1,4 @@
+import type { Response as TestResponse } from 'supertest';
 /**
  * API 路由覆盖测试 —— **纯路由 / 契约测试**
  *
@@ -21,7 +22,7 @@
  */
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import request from 'supertest';
+import request from './helpers/localRequest';
 import { app } from '../app';
 import { initDatabase } from '../db/dbFactory';
 import {
@@ -48,7 +49,7 @@ afterAll(() => {
 const HONEST_DATA_SOURCES = ['real', 'unavailable'];
 
 /** 断言 dataSource 诚实契约：顶层与 data 内同值，且取值合法。 */
-function expectHonestDataSource(res: request.Response) {
+function expectHonestDataSource(res: TestResponse) {
   expect(HONEST_DATA_SOURCES).toContain(res.body.dataSource);
   expect(res.body.data.dataSource).toBe(res.body.dataSource);
 }

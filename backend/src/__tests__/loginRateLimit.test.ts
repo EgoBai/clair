@@ -16,8 +16,9 @@
  * 该取值生效的前提是 app.set('trust proxy', 1)（与 app.ts:181 同契约）。
  */
 
-import { describe, it, expect } from 'vitest';
-import request from 'supertest';
+import { describe, it, expect, vi, onTestFinished } from 'vitest';
+import bcrypt from 'bcryptjs';
+import request from './helpers/localRequest';
 import express from 'express';
 import userRouter from '../api/user';
 import { apiRateLimit } from '../middleware/rateLimit';
@@ -50,6 +51,10 @@ function makeApp(withGlobalApiLimit = false) {
 describe('登录限流：POST /api/user/login', () => {
   it('同一 IP 第 11 次请求返回 429（前 10 次放行到业务 handler）', async () => {
     const app = makeApp();
+    // 仅此接线用例固定不存在用户的密码比对结果。真实 bcrypt 与登录结果由 userPersistence 独立覆盖。
+    // 并发构建时十一次串行的密码计算曾超过 5 秒。保留原时限，同时核对拦截位置。
+    const comparisons = vi.spyOn(bcrypt,'compare').mockImplementation(async () => false);
+    onTestFinished(() => { comparisons.mockRestore(); });
     const ip = '203.0.113.10';
     const statuses: number[] = [];
 
@@ -79,6 +84,7 @@ describe('登录限流：POST /api/user/login', () => {
     expect(eleventh.body.retryAfter).toBeGreaterThan(0);
     expect(eleventh.headers['retry-after']).toBeDefined();
     expect(eleventh.headers['x-ratelimit-limit']).toBe('10');
+    expect(comparisons).toHaveBeenCalledTimes(10);
 
     // 另一个 IP 不受影响
     const otherIp = await request(app)
@@ -86,6 +92,7 @@ describe('登录限流：POST /api/user/login', () => {
       .set('X-Forwarded-For', '203.0.113.20')
       .send(LOGIN_BODY);
     expect(otherIp.status).toBe(401);
+    expect(comparisons).toHaveBeenCalledTimes(11);
   });
 });
 

@@ -39,8 +39,7 @@
  * - quotesToKlines：全仓无该导出（grep 仅测试命中）；
  * - isValidIndicator：无运行时校验导出，SubIndicator 类型只在未导出的
  *   components/Charts/KLineChart.tsx:34-45 里，且页面 useState 无 'none'；
- * - parseSymbol：前端无导出；相似规则在其它包（backend/src/services/multiSignalEngine.ts:35-37、
- *   data-collector/src/collectors/base.ts:161-163），包边界与语义不同。
+ * - parseSymbol：前端无导出；相似规则在其它包（backend/src/services/multiSignalEngine.ts:35-37），包边界与语义不同。
  *
  * 生产缺口/分叉候选（只报告，不改生产）：
  * - formatVolume/formatTurnover 无 null/undefined 入参守卫；formatTurnover(undefined) 会抛
@@ -208,7 +207,7 @@ describe('股票详情页逻辑', () => {
 
   describe('股票代码解析', () => {
     // 未迁移：前端无 parseSymbol 导出；相似规则在 backend/src/services/multiSignalEngine.ts:35-37
-    // 与 data-collector/src/collectors/base.ts:161-163（跨包、口径不同），不跨包绑定。
+    // 跨包口径不同，不跨包绑定。
     function parseSymbol(symbol: string): { market: string; code: string } {
       if (symbol.startsWith('6')) return { market: 'SH', code: symbol };
       if (symbol.startsWith('0') || symbol.startsWith('3')) return { market: 'SZ', code: symbol };

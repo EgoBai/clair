@@ -481,6 +481,10 @@ app.post('/api/sync/realtime', syncRateLimit, asyncHandler(async (_req, res) => 
     return sendConflict(res, '同步任务正在运行中');
   }
   const result = await dataSyncService.syncRealtimeQuotes();
+  if (!result.success || result.auditWritten === false) {
+    res.status(503).json({ success: false, data: result, message: '实时行情或采集审计不完整' });
+    return;
+  }
   sendSuccess(res, result);
 }));
 

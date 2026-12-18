@@ -1,3 +1,5 @@
+> 历史记忆只用于溯源。自动化、部署、任务和命令以当前实测与根目录 AGENTS.md、PLAN.md 为准。勿从旧记忆恢复已暂停的任务。
+
 # 澄观 Clair 项目记忆（a-stock-website）
 
 > 仓库：~/.openclaw/workspace/a-stock-website/ （GitHub: EgoBai/clair）

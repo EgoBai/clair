@@ -14,7 +14,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import request from 'supertest';
+import request from './helpers/localRequest';
 import { app } from '../app';
 
 const INVALID_REFRESH_BODY = { refreshToken: 'invalid-refresh-token-for-test' };

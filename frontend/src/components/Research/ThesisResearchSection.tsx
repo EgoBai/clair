@@ -1,3 +1,5 @@
+import { accountId } from '../../utils/authToken';
+import { withLocalWrite } from '../../utils/accountStore';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
@@ -16,6 +18,14 @@ import {
 } from '../../store/useThesisStore';
 
 const { Text } = Typography;
+
+async function editLinks(owner: string | null, change: () => void) {
+  try {
+    await withLocalWrite(owner, change);
+  } catch {
+    message.warning('资料已变化或保存失败，请刷新核对关联');
+  }
+}
 
 interface BackendReport {
   id?: string;
@@ -151,7 +161,11 @@ const NotePickerModal: React.FC<PickerProps> = ({ open, onCancel, symbol, existi
     });
   }, [linkedIds, notes, query]);
 
-  const save = () => {
+  const owner = accountId();
+  const save = () => editLinks(owner, () => {
+    const current = getEntries();
+    if (selected.some(id => !current.some(n => n.id === id &&
+      JSON.stringify(n) === JSON.stringify(notes.find(note => note.id === id))))) throw Error('笔记已更新');
     let count = 0;
     for (const id of selected) {
       const entry = notes.find((item) => item.id === id);
@@ -167,7 +181,7 @@ const NotePickerModal: React.FC<PickerProps> = ({ open, onCancel, symbol, existi
     onLinked(count);
     if (count > 0) message.success(`已关联 ${count} 条笔记`);
     onCancel();
-  };
+  });
 
   return (
     <Modal
@@ -272,7 +286,8 @@ const ReportPickerModal: React.FC<PickerProps> = ({ open, onCancel, symbol, exis
     return id && !linkedIds.has(id);
   });
 
-  const save = () => {
+  const owner = accountId();
+  const save = () => editLinks(owner, () => {
     let count = 0;
     for (const id of selected) {
       const report = reports.find((item) => String(item.id ?? '') === id);
@@ -289,7 +304,7 @@ const ReportPickerModal: React.FC<PickerProps> = ({ open, onCancel, symbol, exis
     onLinked(count);
     if (count > 0) message.success(`已沉淀 ${count} 篇研报`);
     onCancel();
-  };
+  });
 
   return (
     <Modal
@@ -355,6 +370,7 @@ const ReportPickerModal: React.FC<PickerProps> = ({ open, onCancel, symbol, exis
 
 /** 个股页「我的观点」里的研究档案区：展示 + 关联笔记 + 沉淀研报。 */
 export const ThesisResearchSection: React.FC<{ card: ThesisCard }> = ({ card }) => {
+  const owner = accountId();
   const unlinkResearch = useThesisStore((state) => state.unlinkResearch);
   const [picker, setPicker] = useState<ThesisResearchKind | null>(null);
 
@@ -374,7 +390,7 @@ export const ThesisResearchSection: React.FC<{ card: ThesisCard }> = ({ card }) 
       <div style={{ marginTop: 10 }}>
         <ThesisResearchLinks
           links={card.research}
-          onRemove={(link) => unlinkResearch(card.symbol, link.kind, link.id)}
+          onRemove={(link) => editLinks(owner, () => unlinkResearch(card.symbol, link.kind, link.id))}
         />
       </div>
       <NotePickerModal

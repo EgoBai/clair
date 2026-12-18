@@ -1,3 +1,4 @@
+import { accountStorageKey } from './authToken';
 /**
  * aiMetrics — AI 响应时延埋点（F12 / A-07）
  *
@@ -63,13 +64,15 @@ export const SLA_P95_MS = 8000;
 // ============================================================
 
 let buffer: AiMetricSample[] = [];
-let loaded = false;
+let loadedKey: string | undefined;
 
 function load(): void {
-  if (loaded) return;
-  loaded = true;
+  const key = accountStorageKey(STORAGE_KEY);
+  if (loadedKey === key) return;
+  loadedKey = key;
+  buffer = [];
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(key);
     if (!raw) return;
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed)) {
@@ -90,7 +93,7 @@ function load(): void {
 
 function persist(): void {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(buffer));
+    localStorage.setItem(accountStorageKey(STORAGE_KEY), JSON.stringify(buffer));
   } catch {
     // 隐私模式 / 配额满：仅内存统计，静默降级
   }
@@ -128,6 +131,7 @@ export function recordAiMetric(sample: Omit<AiMetricSample, 'at'> & { at?: numbe
  *   ... 失败/降级：          t.end(false);
  */
 export function startAiTimer(endpoint: string) {
+  const origin = accountStorageKey(STORAGE_KEY);
   const startedAt = now();
   let ttfbMs: number | null = null;
   let settled = false;
@@ -139,7 +143,7 @@ export function startAiTimer(endpoint: string) {
     },
     /** 结束计时并落样本；重复调用忽略 */
     end(ok: boolean): void {
-      if (settled) return;
+      if (settled || origin !== accountStorageKey(STORAGE_KEY)) return;
       settled = true;
       recordAiMetric({ endpoint, ttfbMs, totalMs: now() - startedAt, ok });
     },
@@ -212,9 +216,9 @@ export function getAiMetricSamples(): AiMetricSample[] {
 /** 清空采集数据 */
 export function clearAiMetrics(): void {
   buffer = [];
-  loaded = true;
+  loadedKey = accountStorageKey(STORAGE_KEY);
   try {
-    localStorage.removeItem(STORAGE_KEY);
+    localStorage.removeItem(loadedKey);
   } catch {
     // 忽略
   }

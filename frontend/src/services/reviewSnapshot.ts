@@ -1,3 +1,5 @@
+import { accountId, accountStorageKey } from '../utils/authToken';
+import { requireOwner } from '../utils/accountStore';
 /**
  * R0'-6 回头看（Look-back）快照服务
  * ============================================================================
@@ -290,7 +292,7 @@ export function loadSnapshots(): ReviewSnapshot[] {
   if (typeof localStorage === 'undefined') return [];
   let raw: string | null = null;
   try {
-    raw = localStorage.getItem(SNAPSHOT_STORAGE_KEY);
+    raw = localStorage.getItem(accountStorageKey(SNAPSHOT_STORAGE_KEY));
   } catch {
     return [];
   }
@@ -322,7 +324,7 @@ export function saveSnapshots(list: ReviewSnapshot[]): boolean {
   if (typeof localStorage === 'undefined') return false;
   try {
     const file: SnapshotFile = { version: SNAPSHOT_SCHEMA_VERSION, snapshots: list };
-    localStorage.setItem(SNAPSHOT_STORAGE_KEY, JSON.stringify(file));
+    localStorage.setItem(accountStorageKey(SNAPSHOT_STORAGE_KEY), JSON.stringify(file));
     return true;
   } catch {
     return false;
@@ -360,7 +362,17 @@ export interface CreateSnapshotInput {
 }
 
 /** 新建一条快照并落盘，返回新快照（最新在前）。 */
-export function createSnapshot(input: CreateSnapshotInput): ReviewSnapshot {
+function commitSnapshots(owner: string | null, list: ReviewSnapshot[]) {
+  requireOwner(owner);
+  const raw = localStorage.getItem(accountStorageKey(SNAPSHOT_STORAGE_KEY));
+  if (raw !== null) {
+    const existing = JSON.parse(raw);
+    if (existing?.version !== SNAPSHOT_SCHEMA_VERSION || !Array.isArray(existing.snapshots)
+      || existing.snapshots.some((s: unknown) => !sanitizeSnapshot(s))) throw Error('原快照损坏，已保留原件');
+  }
+  if (!saveSnapshots(list)) throw Error('本机存储不可用');
+}
+export function createSnapshot(input: CreateSnapshotInput, owner = accountId()): ReviewSnapshot {
   const snapshot: ReviewSnapshot = {
     id: makeSnapshotId(),
     symbol: input.symbol,
@@ -374,14 +386,14 @@ export function createSnapshot(input: CreateSnapshotInput): ReviewSnapshot {
   };
   const list = loadSnapshots();
   list.unshift(snapshot);
-  saveSnapshots(list);
+  commitSnapshots(owner, list);
   return snapshot;
 }
 
 /** 删除指定快照。 */
-export function removeSnapshot(id: string): ReviewSnapshot[] {
+export function removeSnapshot(id: string, owner = accountId()): ReviewSnapshot[] {
   const list = loadSnapshots().filter((s) => s.id !== id);
-  saveSnapshots(list);
+  commitSnapshots(owner, list);
   return list;
 }
 

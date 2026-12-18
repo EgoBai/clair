@@ -7,7 +7,7 @@
  * - 用户主数据：PostgreSQL `users` 表（见 db/migrations/006_users.sql）为唯一真源；
  * - 内存库降级态（isMemoryMode() === true，含未初始化 DB 的测试环境）：
  *   退回进程内 `users` Map（与改造前行为一致），响应 storageNote 如实说明未落库；
- * - 登录令牌（legacy token / JWT refreshToken 存储）、操作历史仍为进程内存易失态，
+ * - 登录令牌仍在进程内，操作历史在本机账号存储启用后持久化，
  *   重启后需重新登录（JWT accessToken 本身无状态，可校验签名直接使用）。
  */
 
@@ -21,6 +21,8 @@ import {
   verifyAccessToken,
   revokeToken,
 } from '../middleware/auth';
+import { assetStorage, readAsset, saveAssets } from '../db/accountAssets';
+import { revision, requireRevision } from '../utils/assetRevision';
 import { validateBody, validateQuery, schemas } from '../middleware/validation';
 import { loginRateLimit, registerRateLimit } from '../middleware/rateLimit';
 import { db, isMemoryMode } from '../db/dbFactory';
@@ -79,7 +81,8 @@ const STORAGE_NOTE_DB =
   '用户数据已持久化到 PostgreSQL users 表（服务重启不丢失）；登录令牌与操作历史仍存于服务进程内存，重启后需重新登录';
 
 function storageNote(): string {
-  return isMemoryMode() ? STORAGE_NOTE_MEMORY : STORAGE_NOTE_DB;
+  return isMemoryMode() ? STORAGE_NOTE_MEMORY :
+    assetStorage(STORAGE_NOTE_DB, '用户设置与操作历史存于本机 PostgreSQL，登录令牌重启后可能失效');
 }
 
 /**
@@ -309,13 +312,19 @@ interface LoginAttempt {
  * 进程内易失态：
  * - `users`: **仅**内存降级模式下的用户存储（PG 模式下不读写；保留导出以兼容旧引用方）
  * - `tokens`: legacy 随机 token → userId（登录令牌不做落库，重启失效）
- * - `actionHistory`: 操作历史（易失，本轮不落库；响应 storageNote 已如实说明）
+ * - `actionHistory`: 操作历史（无库模式的临时副本）
  * - `loginAttempts`: 仅类型/常量保留（实际限流由 middleware/rateLimit 按 IP 计数）
  */
 const users = new Map<string, User>();
 const tokens = new Map<string, string>();
 const sessions = new Map<string, Session>();
 const actionHistory = new Map<string, UserAction[]>();
+async function loadActivity(userId: string) {
+  const asset = await readAsset(userId,'activity');
+  const history = (asset.persistent ? asset.payload ?? [] : actionHistory.get(userId) ?? []) as UserAction[];
+  if (!Array.isArray(history) || history.some(a=>a.userId !== userId)) throw Error('历史归属异常');
+  return {asset,history};
+}
 const loginAttempts = new Map<string, LoginAttempt>();
 
 // 配置常量
@@ -648,6 +657,7 @@ router.get('/user/profile', authMiddleware, async (req: Request, res: Response) 
       return sendUnavailable(res, 404, '用户不存在');
     }
     // 脱敏投影：绝不外泄 passwordHash / mfaSecret 等内部字段
+    res.setHeader('ETag', '"' + revision('settings', userId, user.settings) + '"');
     sendHonest(res, 'real', publicUser(user), 200, { storageNote: storageNote() });
   } catch (error) {
     console.error('获取用户信息失败:', error);
@@ -663,16 +673,18 @@ router.put('/user/settings', authMiddleware, async (req: Request, res: Response)
   const userId = (req as AuthenticatedRequest).userId;
   try {
     let user: User | undefined;
+    let original: unknown;
     if (useMemoryUserStore()) {
       user = users.get(userId);
     } else {
       const row = await db.connection('users').where('id', userId).first();
-      if (row) user = rowToUser(row as UserRow);
+      if (row) { original = row.settings; user = rowToUser(row as UserRow); }
     }
     if (!user) {
       return sendUnavailable(res, 404, '用户不存在');
     }
 
+    if (!requireRevision(req, res, revision('settings', userId, user.settings))) return;
     const { theme, language, notifications, display } = req.body;
     const nextSettings: UserSettings = {
       ...user.settings,
@@ -687,11 +699,12 @@ router.put('/user/settings', authMiddleware, async (req: Request, res: Response)
     if (useMemoryUserStore()) {
       user.settings = nextSettings;
     } else {
-      await db.connection('users').where('id', userId).update({
-        settings: JSON.stringify(nextSettings),
-      });
+      // PostgreSQL JSONB 等值比较在同一条 UPDATE 内完成，避免读写之间的并发覆盖。
+      const changed = await db.connection('users').where('id', userId)
+        .where('settings', original).update({ settings: JSON.stringify(nextSettings) });
+      if (!changed) return sendUnavailable(res, 412, '设置已更新，请重新核对');
     }
-
+    res.setHeader('ETag', '"' + revision('settings', userId, nextSettings) + '"');
     sendHonest(res, 'real', nextSettings as unknown as Record<string, unknown>, 200, {
       storageNote: storageNote(),
     });
@@ -705,10 +718,9 @@ router.put('/user/settings', authMiddleware, async (req: Request, res: Response)
  * 记录操作历史
  * POST /api/user/history
  *
- * 注：操作历史仍存于进程内存（易失，重启丢失），本轮不落库；
- * 响应 storageNote 已如实说明用户数据落库而历史仍为内存态。
+ * 本机账号库使用独立分区，写入冲突时保留较新记录。
  */
-router.post('/user/history', authMiddleware, (req: Request, res: Response) => {
+router.post('/user/history', authMiddleware, async (req: Request, res: Response) => {
   const userId = (req as AuthenticatedRequest).userId;
   const { type, target, detail } = req.body;
 
@@ -725,11 +737,15 @@ router.post('/user/history', authMiddleware, (req: Request, res: Response) => {
     timestamp: new Date().toISOString(),
   };
 
-  const history = actionHistory.get(userId) || [];
+  const source = await loadActivity(userId).catch(() => null);
+  if (!source) return sendUnavailable(res,503,'历史读取失败');
+  const {asset, history} = source;
   history.unshift(action);
   // 保留最近500条
   if (history.length > 500) history.length = 500;
-  actionHistory.set(userId, history);
+  if (asset.persistent) {
+    if (!await saveAssets(res,[{...asset,payload:history}])) return;
+  } else actionHistory.set(userId, history);
 
   sendHonest(res, 'real', action as unknown as Record<string, unknown>, 200, {
     storageNote: storageNote(),
@@ -740,15 +756,17 @@ router.post('/user/history', authMiddleware, (req: Request, res: Response) => {
  * 获取操作历史
  * GET /api/user/history?type=stock_view&page=1&pageSize=20
  *
- * 注：与 POST /api/user/history 同源，操作历史当前为进程内存态（易失）。
+ * 与 POST /api/user/history 使用相同的账号分区。
  */
-router.get('/user/history', authMiddleware, (req: Request, res: Response) => {
+router.get('/user/history', authMiddleware, async (req: Request, res: Response) => {
   const userId = (req as AuthenticatedRequest).userId;
   const type = req.query.type as string;
   const page = parseInt(req.query.page as string) || 1;
   const pageSize = Math.min(parseInt(req.query.pageSize as string) || 20, 100);
 
-  let history = actionHistory.get(userId) || [];
+  const source = await loadActivity(userId).catch(() => null);
+  if (!source) return sendUnavailable(res,503,'历史读取失败');
+  let {history} = source;
   if (type) {
     history = history.filter(a => a.type === type);
   }

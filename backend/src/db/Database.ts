@@ -421,7 +421,7 @@ export class Database {
   /**
    * 创建日行情
    */
-  async createDailyQuote(quote: DailyQuoteInput): Promise<DailyQuote> {
+  async createDailyQuote(quote: DailyQuoteInput, onlyMissing = false): Promise<DailyQuote | null> {
     const insertData: Record<string, unknown> = {
       stock_id: quote.stockId,
       trade_date: quote.tradeDate,
@@ -444,13 +444,16 @@ export class Database {
       pb_ratio: quote.pbRatio ?? null,
       created_at: new Date(),
     };
-    const [created] = await this.knexInstance<DailyQuote>('daily_quotes')
+    const write = this.knexInstance<DailyQuote>('daily_quotes')
       .insert(insertData)
-      .onConflict(['stock_id', 'trade_date'])
-      .merge()
-      .returning('*');
-
-    return created;
+      .onConflict(['stock_id', 'trade_date']);
+    // 历史端点只补缺。实时页到达与收盘提交可能竞态，冲突更新时再检查一次。
+    const guarded = onlyMissing ? write.ignore() : write.merge().whereRaw(`NOT EXISTS (
+      SELECT 1 FROM collection_logs l WHERE l.source='tencent_close' AND l.status='success'
+        AND to_jsonb(l)->'details'->'window' @> jsonb_build_array(excluded.trade_date::text)
+    )`);
+    const [created] = await guarded.returning('*');
+    return created ?? null;
   }
 
   /**
@@ -924,7 +927,7 @@ export class Database {
    *   - 按 industry 筛选活跃股票；industry==='其他' 时归集无行业归类的股票
    *   - 仅保留有最新行情的个股
    *   - 按 changePercent 降序排序
-   * 陷阱(MULTI-AGENT.md): PostgreSQL numeric 列返回字符串，算术/排序前需 parseFloat。
+   * 类型提示: PostgreSQL numeric 列返回字符串，算术/排序前需 parseFloat。
    */
   async getSectorStocks(industry: string): Promise<StockWithQuotes[]> {
     // 1. 按行业筛选活跃股票

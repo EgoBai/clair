@@ -21,19 +21,21 @@
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import express from 'express';
-import request from 'supertest';
+import request from './helpers/localRequest';
 
 vi.mock('../db/dbFactory', () => ({
   db: {},
   isMemoryMode: () => true,
 }));
 
+import { signAccessToken } from '../middleware/auth';
+import advanced from '../api/advanced-screener';
 import screenerRouter from '../api/screener';
 
 function makeApp() {
   const app = express();
   app.use(express.json());
-  app.use('/api', screenerRouter);
+  app.use('/api', screenerRouter, advanced);
   return app;
 }
 
@@ -98,14 +100,44 @@ describe('GET /api/screener/fields（字段元数据目录）', () => {
   });
 });
 
+
+const auth = (sub:string) => ({Authorization: 'Bearer ' + signAccessToken({sub,email:'sample@local.test',roles:['user']})});
+describe.each([false,true])('筛选模板账号隔离 advanced=%s', (advanced) => {
+  const app = makeApp();
+  const endpoint = '/api/screener/' + (advanced ? 'advanced-templates' : 'templates');
+  const catalog = advanced ? '/api/screener/advanced-presets' : endpoint;
+  const body = advanced ? {name:'本人', groups:[{logic:'and',conditions:VALID_TEMPLATE.conditions}]} : VALID_TEMPLATE;
+  it('匿名只能看到预设，不能保存或删除', async () => {
+    await request(app).post(endpoint).send(body).expect(401);
+    await request(app).delete(endpoint+'/any').expect(401);
+  });
+  it('仅允许本人列出、运行和携带原版本删除', async () => {
+    const a=auth('007'), b=auth('7');
+    const created = await request(app).post(endpoint).set(a).send(body).expect(201);
+    const {id,revision} = created.body.data;
+    const item = endpoint+'/'+id;
+    expect((await request(app).get(catalog).set(a)).body.data.customs.map((x:any)=>x.id)).toContain(id);
+    expect((await request(app).get(catalog).set(b)).body.data.customs).toEqual([]);
+    expect((await request(app).get(catalog)).body.data.customs).toEqual([]);
+    if (!advanced) {
+      await request(app).post(item+'/run').send({}).expect(401);
+      await request(app).post(item+'/run').set(b).send({}).expect(404);
+    }
+    await request(app).delete(item).set(b).set('If-Match','"'+revision+'"').expect(404);
+    await request(app).delete(item).set(a).expect(428);
+    await request(app).delete(item).set(a).set('If-Match','"old"').expect(412);
+    await request(app).delete(item).set(a).set('If-Match','"'+revision+'"').expect(200);
+  });
+});
+
 describe('自定义模板增删（内存态）', () => {
   it('创建 → 出现在列表 → 删除 → 从列表消失', async () => {
     const app = makeApp();
-    const before = await request(app).get('/api/screener/templates');
+    const before = await request(app).get('/api/screener/templates').set(auth('tester'));
 
-    const created = await request(app).post('/api/screener/templates').send(VALID_TEMPLATE);
+    const created = await request(app).post('/api/screener/templates').set(auth('tester')).send(VALID_TEMPLATE);
     expect(created.status).toBe(201);
-    expect(created.body.data.id).toMatch(/^custom_\d+$/);
+    expect(created.body.data.id).toMatch(/^custom_[a-f0-9-]+$/);
     expect(created.body.data).toMatchObject({
       name: '我的低估值',
       category: 'custom',
@@ -113,22 +145,22 @@ describe('自定义模板增删（内存态）', () => {
       sortOrder: 'desc',
     });
 
-    const afterCreate = await request(app).get('/api/screener/templates');
+    const afterCreate = await request(app).get('/api/screener/templates').set(auth('tester'));
     expect(afterCreate.body.data.customs.length).toBe(before.body.data.customs.length + 1);
     expect(afterCreate.body.data.total).toBe(before.body.data.total + 1);
 
-    const removed = await request(app).delete(`/api/screener/templates/${created.body.data.id}`);
+    const removed = await request(app).delete(`/api/screener/templates/${created.body.data.id}`).set(auth('tester')).set('If-Match', JSON.stringify(created.body.data.revision));
     expect(removed.status).toBe(200);
     expect(removed.body.data).toEqual({ deleted: true, id: created.body.data.id });
 
-    const afterDelete = await request(app).get('/api/screener/templates');
+    const afterDelete = await request(app).get('/api/screener/templates').set(auth('tester'));
     expect(afterDelete.body.data.customs.length).toBe(before.body.data.customs.length);
   });
 
   it('不支持的筛选字段 → 400（由 Joi 白名单拦截，并给出字段名）', async () => {
     const app = makeApp();
     const res = await request(app)
-      .post('/api/screener/templates')
+      .post('/api/screener/templates').set(auth('tester'))
       .send({ ...VALID_TEMPLATE, conditions: [{ field: 'hacker_field', operator: 'gt', value: 1 }] });
     expect(res.status).toBe(400);
     expect(res.body.success).toBe(false);
@@ -138,20 +170,20 @@ describe('自定义模板增删（内存态）', () => {
 
   it('缺少 name → 400 请求体验证失败（不落库、不创建）', async () => {
     const app = makeApp();
-    const before = await request(app).get('/api/screener/templates');
-    const res = await request(app).post('/api/screener/templates').send({ conditions: VALID_TEMPLATE.conditions });
+    const before = await request(app).get('/api/screener/templates').set(auth('tester'));
+    const res = await request(app).post('/api/screener/templates').set(auth('tester')).send({ conditions: VALID_TEMPLATE.conditions });
     expect(res.status).toBe(400);
     expect(res.body.error).toBe('请求体验证失败');
-    const after = await request(app).get('/api/screener/templates');
+    const after = await request(app).get('/api/screener/templates').set(auth('tester'));
     expect(after.body.data.customs.length).toBe(before.body.data.customs.length);
   });
 
   it('删除不存在的模板 → 404，且不误删预设模板', async () => {
     const app = makeApp();
-    const res = await request(app).delete('/api/screener/templates/value_stocks');
+    const res = await request(app).delete('/api/screener/templates/value_stocks').set(auth('tester'));
     expect(res.status).toBe(404);
     expect(res.body.error).toContain('模板不存在');
-    const list = await request(app).get('/api/screener/templates');
+    const list = await request(app).get('/api/screener/templates').set(auth('tester'));
     expect(list.body.data.presets.map((t: any) => t.id)).toContain('value_stocks');
   });
 });

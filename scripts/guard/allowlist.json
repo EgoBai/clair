@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-10-04",
+  "updatedAt": "2026-12-16",
   "entries": [
     {
       "id": "AL-001",
@@ -21,15 +21,6 @@
       "expiresAt": "2027-03-20"
     },
     {
-      "id": "AL-003",
-      "path": "backend/src/services/alertEngine.ts",
-      "match": "alert_${now}_",
-      "category": "id-generation",
-      "reason": "告警事件 ID 生成，非供数数值",
-      "clearingTicket": null,
-      "expiresAt": "2027-03-20"
-    },
-    {
       "id": "AL-004",
       "path": "backend/src/services/logger.ts",
       "match": "req_${Date.now()}_",
@@ -39,83 +30,11 @@
       "expiresAt": "2027-03-20"
     },
     {
-      "id": "AL-005",
-      "path": "backend/src/services/notification/coordinator.ts",
-      "match": "task_${channel}_",
-      "category": "id-generation",
-      "reason": "通知任务 ID 生成，非供数数值",
-      "clearingTicket": null,
-      "expiresAt": "2027-03-20"
-    },
-    {
-      "id": "AL-006",
-      "path": "backend/src/services/notification/emailTemplateEngine.ts",
-      "match": "email_${Date.now()}_",
-      "category": "id-generation",
-      "reason": "邮件任务 ID 生成，非供数数值",
-      "clearingTicket": null,
-      "expiresAt": "2027-03-20"
-    },
-    {
       "id": "AL-007",
       "path": "backend/src/services/notification/service.ts",
       "match": "notif_${Date.now()}_",
       "category": "id-generation",
       "reason": "通知记录 ID 生成，非供数数值",
-      "clearingTicket": null,
-      "expiresAt": "2027-03-20"
-    },
-    {
-      "id": "AL-008",
-      "path": "backend/src/services/notification/subscriptionManager.ts",
-      "match": "rule_${Date.now()}_",
-      "category": "id-generation",
-      "reason": "订阅规则 ID 生成，非供数数值",
-      "clearingTicket": null,
-      "expiresAt": "2027-03-20"
-    },
-    {
-      "id": "AL-009",
-      "path": "backend/src/services/riskBudgetEngine.ts",
-      "match": "const u1 = Math.random();",
-      "category": "stochastic-algorithm",
-      "reason": "蒙特卡洛 VaR（Box-Muller 正态抽样）第一分量；随机是算法本体，输入 returns 为真实数据。改进项：应可播种",
-      "clearingTicket": null,
-      "expiresAt": "2027-03-20"
-    },
-    {
-      "id": "AL-010",
-      "path": "backend/src/services/riskBudgetEngine.ts",
-      "match": "const u2 = Math.random();",
-      "category": "stochastic-algorithm",
-      "reason": "蒙特卡洛 VaR（Box-Muller 正态抽样）第二分量；同上，应可播种",
-      "clearingTicket": null,
-      "expiresAt": "2027-03-20"
-    },
-    {
-      "id": "AL-011",
-      "path": "backend/src/services/crossAssetCorrelationEngine.ts",
-      "match": "Array(n).fill(0).map(() => Math.random())",
-      "category": "stochastic-algorithm",
-      "reason": "幂迭代求特征向量的随机初值；随机是算法本体。改进项：应可播种（参照 fundFlowProviders 的 FNV-1a+LCG）",
-      "clearingTicket": null,
-      "expiresAt": "2027-03-20"
-    },
-    {
-      "id": "AL-012",
-      "path": "backend/src/services/notification/emailTemplateEngine.ts",
-      "match": "if (Math.random() > 0.1)",
-      "category": "unwired-module",
-      "reason": "模拟 90% 投递成功率的随机分支；经实测该模块在 backend/src 内除测试外零调用点（不可达），非供数",
-      "clearingTicket": null,
-      "expiresAt": "2027-03-20"
-    },
-    {
-      "id": "AL-013",
-      "path": "backend/src/services/notification/rateLimitEngine.ts",
-      "match": "priority === 'low' && Math.random()",
-      "category": "unwired-module",
-      "reason": "高负载下随机拒绝低优先级任务（行为性限流，非供数）；经实测该模块在 backend/src 内除测试外零调用点",
       "clearingTicket": null,
       "expiresAt": "2027-03-20"
     }

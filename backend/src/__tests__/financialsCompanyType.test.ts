@@ -119,7 +119,7 @@ function stubEastmoney(opts: StubOpts = {}) {
     const ct = ctMatch ? Number(ctMatch[1]) : -1;
     const allowed = opts.anyCompanyType === true || opts.onlyCompanyType === undefined || ct === opts.onlyCompanyType;
     if (!allowed) return jsonResponse({ $type: '1' });
-    if (u.includes('zcfzbAjaxNew')) return jsonResponse({ data: [BANK_BALANCE_ROW] });
+    if (u.includes('zcfzbAjaxNew')) return jsonResponse({ data: [{...BANK_BALANCE_ROW,REPORT_DATE:new URL(u).searchParams.get('dates')}] });
     if (u.includes('lrbAjaxNew')) return jsonResponse({ data: [opts.incomeRow ?? BANK_INCOME_ROW] });
     if (u.includes('xjllbAjaxNew')) return jsonResponse({ data: [CASH_ROW] });
     throw new Error(`unexpected url: ${u}`);
@@ -253,7 +253,7 @@ describe('financialsDataService 毛利率 / ROE 口径', () => {
     const rows = await getIncomeStatement('600000', 1);
 
     expect(rows).toHaveLength(1);
-    expect(rows[0].operatingCost).toBe(0);
+    expect(rows[0].operatingCost).toBeNull();
     expect(rows[0].grossMargin).toBeNull();
     expect(rows[0].grossProfit).toBeNull();
   });

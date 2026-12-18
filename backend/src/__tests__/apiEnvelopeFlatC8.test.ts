@@ -18,7 +18,7 @@
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import express from 'express';
-import request from 'supertest';
+import request from './helpers/localRequest';
 
 // ---------- ai-market-pulse 上游 mock ----------
 vi.mock('../services/aiService', () => ({

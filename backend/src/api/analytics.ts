@@ -5,9 +5,15 @@
 
 import { Router, Request, Response } from 'express';
 import { asyncHandler, sendHonest } from '../utils/apiResponse';
+import { authMiddleware } from '../middleware/auth';
+import { getServerUserId } from '../utils/serverIdentity';
 import { createLogger } from '../utils/logger';
 
 const router = Router();
+router.use('/analytics', authMiddleware, (_req, res, next) => {
+  res.set('Cache-Control','private, no-store');
+  next();
+});
 
 const log = createLogger('AnalyticsAPI');
 
@@ -19,11 +25,9 @@ interface AnalyticsEvent {
   timestamp: number;
   userId?: string;
   sessionId?: string;
-  ip?: string;
-  userAgent?: string;
 }
 
-const events: AnalyticsEvent[] = [];
+const buffer: AnalyticsEvent[] = [];
 const MAX_EVENTS = 100000;
 
 // ==================== API 端点 ====================
@@ -32,7 +36,8 @@ const MAX_EVENTS = 100000;
  * 接收前端埋点数据
  */
 router.post('/analytics', asyncHandler(async (req: Request, res: Response) => {
-  const { events: batchEvents, sessionId, userId } = req.body;
+  const { events: batchEvents, sessionId } = req.body;
+  const userId = getServerUserId(req);
 
   if (!Array.isArray(batchEvents)) {
     res.status(400).json({
@@ -44,26 +49,24 @@ router.post('/analytics', asyncHandler(async (req: Request, res: Response) => {
     return;
   }
 
-  const ip = req.ip || req.socket.remoteAddress;
-  const userAgent = req.get('user-agent');
-
-  // 存储事件
-  for (const event of batchEvents) {
-    events.push({
-      ...event,
-      sessionId,
-      userId,
-      ip,
-      userAgent
-    });
+  // 事件白名单只保留统计所需字段，忽略原始 URL、UA、搜索词、笔记和外部传入的身份。
+  if (batchEvents.some(e => typeof e?.name !== 'string' || !Number.isFinite(e.timestamp))) {
+    res.status(400).json({success:false,error:'埋点记录不完整'});
+    return;
   }
-
-  // 限制存储大小
-  if (events.length > MAX_EVENTS) {
-    events.splice(0, events.length - MAX_EVENTS);
+  for (const { name, timestamp, properties } of batchEvents) {
+    const data: Record<string, unknown> = {};
+    if (name === 'page_view' && typeof properties?.path === 'string')
+      data.path = properties.path.split(/[?#]/,1)[0];
+    if (name === 'performance' && typeof properties?.metric === 'string' && Number.isFinite(properties.value)) {
+      data.metric = properties.metric;
+      data.value = properties.value;
+    }
+    buffer.push({ name, timestamp, properties: data, userId,
+      sessionId: typeof sessionId === 'string' ? sessionId : undefined });
   }
-
-  log.info(`Received ${batchEvents.length} analytics events`, { sessionId, userId });
+  if (buffer.length > MAX_EVENTS) buffer.splice(0, buffer.length - MAX_EVENTS);
+  log.info(`Received ${batchEvents.length} analytics events`);
 
   sendHonest(res, 'real', { received: batchEvents.length });
 }));
@@ -71,7 +74,8 @@ router.post('/analytics', asyncHandler(async (req: Request, res: Response) => {
 /**
  * 获取分析摘要
  */
-router.get('/analytics/summary', asyncHandler(async (_req: Request, res: Response) => {
+router.get('/analytics/summary', asyncHandler(async (req: Request, res: Response) => {
+  const events = buffer.filter(e => e.userId === getServerUserId(req));
   const now = Date.now();
   const last24h = events.filter(e => now - e.timestamp < 24 * 60 * 60 * 1000);
   const last7d = events.filter(e => now - e.timestamp < 7 * 24 * 60 * 60 * 1000);
@@ -125,6 +129,7 @@ router.get('/analytics/summary', asyncHandler(async (_req: Request, res: Respons
  * 获取实时事件流
  */
 router.get('/analytics/events', asyncHandler(async (req: Request, res: Response) => {
+  const events = buffer.filter(e => e.userId === getServerUserId(req));
   const { limit = 50, event_name, user_id } = req.query;
 
   let filtered = [...events];
@@ -138,12 +143,7 @@ router.get('/analytics/events', asyncHandler(async (req: Request, res: Response)
   }
 
   const limitNum = parseInt(limit as string, 10);
-  // 隐私收口：事件在内存中仍保留 ip / userAgent（内部留存用），但读接口只回传
-  // 脱敏投影 —— 此前 recent 是完整事件对象，任何调用者都能原样拿到客户端 IP/UA。
-  const recent = filtered.slice(-limitNum).reverse().map((e) => {
-    const { ip: _ip, userAgent: _ua, ...safe } = e;
-    return safe;
-  });
+  const recent = filtered.slice(-limitNum).reverse();
 
   sendHonest(res, recent.length > 0 ? 'real' : 'unavailable', {
     events: recent,
@@ -154,7 +154,8 @@ router.get('/analytics/events', asyncHandler(async (req: Request, res: Response)
 /**
  * 获取用户行为漏斗
  */
-router.get('/analytics/funnel', asyncHandler(async (_req: Request, res: Response) => {
+router.get('/analytics/funnel', asyncHandler(async (req: Request, res: Response) => {
+  const events = buffer.filter(e => e.userId === getServerUserId(req));
   const now = Date.now();
   const last24h = events.filter(e => now - e.timestamp < 24 * 60 * 60 * 1000);
 
@@ -193,7 +194,8 @@ router.get('/analytics/funnel', asyncHandler(async (_req: Request, res: Response
 /**
  * 获取性能指标
  */
-router.get('/analytics/performance', asyncHandler(async (_req: Request, res: Response) => {
+router.get('/analytics/performance', asyncHandler(async (req: Request, res: Response) => {
+  const events = buffer.filter(e => e.userId === getServerUserId(req));
   const perfEvents = events.filter(e => e.name === 'performance');
 
   const metrics: Record<string, number[]> = {};

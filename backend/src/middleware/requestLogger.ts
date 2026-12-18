@@ -59,9 +59,8 @@ function getTraceId(req: Request): string {
 
 // ==================== 字段脱敏 ====================
 
-function maskSensitiveValue(value: string): string {
-  if (value.length <= 4) return '****';
-  return value.slice(0, 2) + '****' + value.slice(-2);
+function maskSensitiveValue(): string {
+  return '****';
 }
 
 function sanitizeHeaders(
@@ -71,7 +70,7 @@ function sanitizeHeaders(
   const sanitized: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(headers)) {
     if (sensitiveKeys.includes(key.toLowerCase())) {
-      sanitized[key] = maskSensitiveValue(String(value));
+      sanitized[key] = maskSensitiveValue();
     } else {
       sanitized[key] = value;
     }
@@ -88,7 +87,7 @@ function sanitizeQuery(
   const sanitized: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(query)) {
     if (normalizedKeys.has(key.toLowerCase())) {
-      sanitized[key] = maskSensitiveValue(String(value));
+      sanitized[key] = maskSensitiveValue();
     } else {
       sanitized[key] = value;
     }

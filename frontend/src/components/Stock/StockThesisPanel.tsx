@@ -1,7 +1,11 @@
+import { accountId } from '../../utils/authToken';
+import { withLocalWrite } from '../../utils/accountStore';
 import React, { useCallback, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
+import { apiFetch } from '../../utils/api';
+import { fundamentalDates, fundamentalKeys, fundamentals, type FundamentalEvidence, type FundamentalKey } from '@shared/fundamentals';
 import {
-  Button, Card, Form, Input, InputNumber, Modal, Radio, Space, Tag, Typography, message,
+  Button, Card, Select, Form, Input, InputNumber, Modal, Radio, Space, Tag, Typography, message,
 } from 'antd';
 import { BulbOutlined, EditOutlined, HistoryOutlined } from '@ant-design/icons';
 import ThesisResearchSection from '../Research/ThesisResearchSection';
@@ -11,7 +15,7 @@ import {
   THESIS_STANCE_COLOR,
   THESIS_CONFIDENCE_LABEL,
   type ThesisConfidence,
-  type ThesisInput,
+  type ThesisEvidence, type ThesisInput,
   type ThesisStance,
 } from '../../store/useThesisStore';
 
@@ -24,6 +28,8 @@ interface StockThesisPanelProps {
 }
 
 interface ThesisFormValues {
+  field?:FundamentalKey;
+  reviewOn?:string;
   stance: ThesisStance;
   confidence: ThesisConfidence;
   thesis?: string;
@@ -63,12 +69,37 @@ const ThesisField: React.FC<{ label: string; value: string }> = ({ label, value 
  */
 const StockThesisPanel: React.FC<StockThesisPanelProps> = ({ symbol, name }) => {
   const card = useThesisStore((state) => state.cards.find((item) => item.symbol === symbol));
+  const owner = accountId();
   const upsert = useThesisStore((state) => state.upsert);
   const [open, setOpen] = useState(false);
   const [form] = Form.useForm<ThesisFormValues>();
 
+  const [params]=useSearchParams();
+  const version=params.get('evidence');
+  const [proof,setProof]=useState<FundamentalEvidence|null>(null);
+  const [pending,setPending]=useState(false);
+  React.useEffect(()=>{
+    setOpen(false);
+    setProof(null);
+    if (version) document.getElementById('stock-thesis')?.scrollIntoView?.({block:'start'});
+  },[version,symbol]);
+  React.useEffect(()=>{
+    if (!open) return;
+    let active=true;
+    setPending(true);
+    setProof(null);
+    const path='/api/screener/evidence/'+encodeURIComponent(symbol)+(version?'?version='+encodeURIComponent(version):'');
+    apiFetch(path).then(r=>r.json()).then(body=>{
+      const e=body?.data?.evidence;
+      if (active && e?.id && e?.values && (!version || version===e.id)) setProof(e);
+    }).catch(()=>{if(active)setProof(null);}).finally(()=>{if(active)setPending(false);});
+    return ()=>{active=false;};
+  },[symbol,version,open]);
+
   const openEditor = useCallback(() => {
+    setProof(null);
     form.setFieldsValue({
+      reviewOn:card?.reviewOn,field:undefined,
       stance: card?.stance ?? 'watch',
       confidence: card?.confidence ?? 'medium',
       thesis: card?.thesis ?? '',
@@ -84,6 +115,23 @@ const StockThesisPanel: React.FC<StockThesisPanelProps> = ({ symbol, name }) => 
 
   const handleSave = useCallback(async () => {
     const values = await form.validateFields();
+    const evidence:ThesisEvidence[]=[...(card?.evidence || [])];
+    const k=values.field;
+    if (k) {
+      const n=proof?.values[k];
+      if (n==null || !proof || (version && proof.id!==version)) {
+        message.warning('证据已变化，请重新选择'); return;
+      }
+      const [title,unit,,,source]=fundamentals[k];
+      if (!evidence.some(x=>x.evidenceId===proof.id && x.field===k)) {
+        evidence.push({
+          type:'data',field:k,evidenceId:proof.id,rawValue:n,unit,source,
+          inputs:proof.inputs?.[k],period:fundamentalDates(proof,k),tradeDate:proof.tradeDate,fetchedAt:proof.fetchedAt,
+          label:`${title} ${n}${unit} · ${proof.tradeDate} · ${proof.id.slice(0,10)}`,
+          url:`/stocks/${symbol}?evidence=${proof.id}#stock-thesis`,
+        });
+      }
+    }
     const input: ThesisInput = {
       symbol,
       name,
@@ -98,15 +146,17 @@ const StockThesisPanel: React.FC<StockThesisPanelProps> = ({ symbol, name }) => 
         fair: typeof values.fair === 'number' ? values.fair : null,
         sell: typeof values.sell === 'number' ? values.sell : null,
       },
-      evidence: [
-        { type: 'data', label: '本页行情与财务数据', url: `/stocks/${symbol}` },
-        { type: 'report', label: '该股研报列表', url: `/report-center?symbol=${symbol}` },
-      ],
+      evidence,
+      reviewOn:values.reviewOn || undefined,
     };
-    const result = upsert(input);
+    const result = await withLocalWrite(owner, () => upsert(input)).catch(() => null);
+    if (!result) {
+      message.warning('观点有其他版本或本机写入失败，请先复制草稿再刷新比较');
+      return;
+    }
     setOpen(false);
     message.success(result.created ? '观点卡已创建' : '观点卡已更新，并记录了本次变化');
-  }, [form, name, symbol, upsert]);
+  }, [form, name, symbol, upsert, owner, card, proof,version]);
 
   const valuation = card?.valuation;
   const hasValuation = !!valuation && [valuation.buy, valuation.fair, valuation.sell].some((v) => typeof v === 'number');
@@ -127,12 +177,12 @@ const StockThesisPanel: React.FC<StockThesisPanelProps> = ({ symbol, name }) => 
           {card ? '更新观点' : '写观点卡'}
         </Button>
       )}
-      style={{ marginBottom: 12, borderRadius: 8, border: '1px solid var(--border-subtle)' }}
+      style={{ scrollMarginTop:76, marginBottom: 12, borderRadius: 8, border: '1px solid var(--border-subtle)' }}
     >
       {!card ? (
         <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
           <Text type="secondary" style={{ fontSize: 13 }}>
-            还没有观点卡。先写下你的结论、催化、风险与证伪条件；可以只填结论，之后再补。
+            {version ? '已选中筛选快照。写观点时可选择引用的字段。' : '还没有观点卡。先写下你的判断、理由和证伪条件。'}
           </Text>
           <Link to="/knowledge?tab=theses" style={{ fontSize: 13 }}>查看全部观点卡</Link>
         </div>
@@ -143,7 +193,7 @@ const StockThesisPanel: React.FC<StockThesisPanelProps> = ({ symbol, name }) => 
             <Text type="secondary" style={{ fontSize: 12 }}>更新于 {formatTime(card.updatedAt)}</Text>
             <Text type="secondary" style={{ fontSize: 12 }}>
               <HistoryOutlined style={{ marginRight: 4 }} />
-              复盘 {card.revisions.length} 次
+              版本 {card.revisions.length} · {card.reviewOn ? `复查日 ${card.reviewOn}` : '未设复查日'}
             </Text>
           </div>
 
@@ -173,6 +223,7 @@ const StockThesisPanel: React.FC<StockThesisPanelProps> = ({ symbol, name }) => 
           <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
             <Space size={12} wrap>
               <Text type="secondary" style={{ fontSize: 12 }}>证据</Text>
+              {!card.evidence.length && <Text type="secondary">尚未引用可复查字段</Text>}
               {card.evidence.map((item) => (
                 item.url ? <Link key={item.label} to={item.url} style={{ fontSize: 12 }}>{item.label}</Link> : <Text key={item.label} type="secondary" style={{ fontSize: 12 }}>{item.label}</Text>
               ))}
@@ -180,6 +231,15 @@ const StockThesisPanel: React.FC<StockThesisPanelProps> = ({ symbol, name }) => 
             <Link to="/knowledge?tab=theses" style={{ fontSize: 12 }}>查看全部</Link>
           </div>
 
+          {card.evidence.filter(item=>item.evidenceId).map(item=>
+            <details key={item.label} style={{fontSize:12,overflowWrap:'anywhere'}}>
+              <summary style={{cursor:'pointer'}}>核对引用 · {item.label}</summary>
+              {item.period} · {item.source} · {item.inputs} · 获取于 {item.fetchedAt && formatTime(item.fetchedAt)} · 版本 {item.evidenceId}
+            </details>)}
+          {card.revisions.some(r=>r.previous) && <details>
+            <summary style={{cursor:'pointer'}}>历次判断</summary>
+            {card.revisions.filter(r=>r.previous).map(r=><p key={r.at}>{formatTime(r.at)} 修改前 · {r.previous?.thesis} · {r.previous?.invalidation} · {r.previous?.evidence.map(e=>e.label).join('、')}</p>)}
+          </details>}
           <ThesisResearchSection card={{ ...card, research: card.research ?? [] }} />
         </div>
       )}
@@ -192,11 +252,11 @@ const StockThesisPanel: React.FC<StockThesisPanelProps> = ({ symbol, name }) => 
         okText="保存观点"
         cancelText="取消"
         width={680}
-        destroyOnClose
+        destroyOnHidden
         styles={{ body: { maxHeight: '68vh', overflowY: 'auto', paddingRight: 8 } }}
       >
         <Form form={form} layout="vertical" initialValues={{ stance: 'watch', confidence: 'medium' }}>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(235px,100%),1fr))', gap: 12 }}>
             <Form.Item name="stance" label="结论">
               <Radio.Group optionType="button" buttonStyle="solid">
                 {(Object.keys(THESIS_STANCE_LABEL) as ThesisStance[]).map((key) => (
@@ -212,7 +272,15 @@ const StockThesisPanel: React.FC<StockThesisPanelProps> = ({ symbol, name }) => 
               </Radio.Group>
             </Form.Item>
           </div>
-          <Form.Item name="thesis" label="核心逻辑（三句话以内）">
+          <Form.Item name="field" label="引用基本面字段" extra={pending?'正在核对快照':proof ?
+            `行情日 ${proof.tradeDate} · 版本 ${proof.id.slice(0,12)}。空值不可引用。` : '快照不可用，仍可保存自己的判断。'}>
+            <Select allowClear placeholder="可选，保留原有证据" disabled={!proof} options={proof?fundamentalKeys.map(k=>({
+              value:k,disabled:proof.values[k]==null,label:fundamentals[k][0]+' '+(proof.values[k]==null?
+                '— '+proof.missing[k]:proof.values[k]+fundamentals[k][1]),
+            })):[]}/>
+          </Form.Item>
+          <Form.Item name="reviewOn" label="复查日"><Input type="date" /></Form.Item>
+          <Form.Item name="thesis"  label="核心逻辑（三句话以内）">
             <TextArea rows={3} maxLength={240} showCount placeholder="例如：高端酒需求稳定，直营占比提升带动利润率；当前估值低于三年中位。" />
           </Form.Item>
           <Form.Item name="catalysts" label="催化（未来 3–12 个月）">
@@ -236,7 +304,7 @@ const StockThesisPanel: React.FC<StockThesisPanelProps> = ({ symbol, name }) => 
             </Form.Item>
           </div>
           <Text type="secondary" style={{ fontSize: 12 }}>
-            保存后会自动关联本页数据与研报列表作为证据；数据只保存在本机浏览器。
+            仅保存你选择的引用和自己的判断。数据保存在本机浏览器。
           </Text>
         </Form>
       </Modal>

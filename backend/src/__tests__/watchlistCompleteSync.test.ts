@@ -13,15 +13,15 @@
  *   - PATCH /watchlist/:symbol：支持 notes/groupId/sortIndex；
  *   - DELETE /watchlist/groups/:id：把组内股票移到 default（接在 default 之后），
  *     不访问不存在的 user_watchlist 表；default 不可删 / 他人分组 404；
- *   - POST /watchlist/sync：groups 为「该用户全部自选的完整快照」→ 原子替换（事务可用时）
- *     或 diff 式降级写入（无事务时如实报告可能不完整）；空数组 = 清空；未知 symbol 计 failed；
- *     缺 groups 400（绝不当作「无需同步」）。
+ *   - POST /watchlist/sync 需要本人完整版本，只有事务中可替换。空快照可清空。
+ *     无事务、旧版本或未知股票均不写入。
  *
  * 只 mock 上游 db / queryCache，路由模块 import 真身（../api/watchlist）。
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import express from 'express';
 import request from 'supertest';
+import { localTestServer, shape } from './helpers/localTestServer';
 import { signAccessToken } from '../middleware/auth';
 
 interface StockRow { id: number; symbol: string; name: string; market: string; industry: string }
@@ -193,6 +193,7 @@ vi.mock('../db/dbFactory', () => {
   }
 
   const connection: any = (table: string) => makeQuery(table);
+  Object.assign(connection, { raw: async () => undefined });
   Object.defineProperty(connection, 'transaction', {
     configurable: true,
     get() {
@@ -227,7 +228,8 @@ vi.mock('../utils/queryCache', () => ({
 
 import watchlistRouter from '../api/watchlist';
 
-function makeApp() {
+const server = localTestServer(buildApp(), 'watchlist-snapshot');
+function buildApp() {
   const app = express();
   app.use(express.json());
   app.use('/api', watchlistRouter);
@@ -239,6 +241,14 @@ function tokenFor(sub: string): string {
 }
 const TOKEN_U1 = tokenFor('u1');
 const TOKEN_U2 = tokenFor('u2');
+
+async function revision(token: string) {
+  const response = await request(server).get('/api/watchlist').set('Authorization', `Bearer ${token}`);
+  expect(response.headers['x-clair-fixture'], shape(response)).toBe('watchlist-snapshot');
+  expect(response.status, shape(response)).toBe(200);
+  expect(response.body.data.revision).toMatch(/^[a-f0-9]{64}$/);
+  return '"' + response.body.data.revision + '"';
+}
 
 function seedBase() {
   h.stocks = [
@@ -272,7 +282,7 @@ beforeEach(() => {
 
 describe('GET /api/watchlist —— 行带 groupId/sortIndex + 分组列表', () => {
   it('返回每行 groupId/sortIndex，groups 按 sortIndex 排序，且不泄露他人数据', async () => {
-    const res = await request(makeApp()).get('/api/watchlist').set('Authorization', `Bearer ${TOKEN_U1}`);
+    const res = await request(server).get('/api/watchlist').set('Authorization', `Bearer ${TOKEN_U1}`);
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
     expect(res.body.data.dataSource).toBe('real');
@@ -293,7 +303,7 @@ describe('GET /api/watchlist —— 行带 groupId/sortIndex + 分组列表', ()
   it('分组表查询失败 → groups:null / groupsUnavailable:true / dataSource:unavailable，行仍如实返回', async () => {
     h.failGroupsRead = true;
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const res = await request(makeApp()).get('/api/watchlist').set('Authorization', `Bearer ${TOKEN_U1}`);
+    const res = await request(server).get('/api/watchlist').set('Authorization', `Bearer ${TOKEN_U1}`);
     errSpy.mockRestore();
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
@@ -305,7 +315,7 @@ describe('GET /api/watchlist —— 行带 groupId/sortIndex + 分组列表', ()
   });
 
   it('带 groupId → 行只返回该分组（组内按 sortIndex 升序），groups 仍返回用户全部组；无 groupId 行为不变', async () => {
-    const g1 = await request(makeApp()).get('/api/watchlist?groupId=g1').set('Authorization', `Bearer ${TOKEN_U1}`);
+    const g1 = await request(server).get('/api/watchlist?groupId=g1').set('Authorization', `Bearer ${TOKEN_U1}`);
     expect(g1.status).toBe(200);
     expect(g1.body.success).toBe(true);
     expect(g1.body.data.dataSource).toBe('real');
@@ -319,17 +329,17 @@ describe('GET /api/watchlist —— 行带 groupId/sortIndex + 分组列表', ()
       { id: 'g1', name: '核心持仓', sortIndex: 1 },
     ]);
 
-    const def = await request(makeApp()).get('/api/watchlist?groupId=default').set('Authorization', `Bearer ${TOKEN_U1}`);
+    const def = await request(server).get('/api/watchlist?groupId=default').set('Authorization', `Bearer ${TOKEN_U1}`);
     expect(def.status).toBe(200);
     expect((def.body.data.watchlist as any[]).map((r) => r.symbol)).toEqual(['300750']);
 
     // 不存在的分组 → 空行（不回落为全部）
-    const ghost = await request(makeApp()).get('/api/watchlist?groupId=ghost').set('Authorization', `Bearer ${TOKEN_U1}`);
+    const ghost = await request(server).get('/api/watchlist?groupId=ghost').set('Authorization', `Bearer ${TOKEN_U1}`);
     expect(ghost.status).toBe(200);
     expect(ghost.body.data.watchlist).toEqual([]);
 
     // 无 groupId → 仍返回该用户全部自选
-    const all = await request(makeApp()).get('/api/watchlist').set('Authorization', `Bearer ${TOKEN_U1}`);
+    const all = await request(server).get('/api/watchlist').set('Authorization', `Bearer ${TOKEN_U1}`);
     expect(all.status).toBe(200);
     expect((all.body.data.watchlist as any[]).map((r) => r.symbol)).toEqual(['300750', '000858', '600519']);
   });
@@ -337,7 +347,7 @@ describe('GET /api/watchlist —— 行带 groupId/sortIndex + 分组列表', ()
 
 describe('POST /api/watchlist —— 写 group_id 与组内 sort_index', () => {
   it('带 groupId=g1 → 落 group_id=g1 且 sort_index = 该组 max+1（现有 0/1 → 2）', async () => {
-    const res = await request(makeApp())
+    const res = await request(server)
       .post('/api/watchlist')
       .set('Authorization', `Bearer ${TOKEN_U1}`)
       .send({ symbol: '601318', notes: '险资', groupId: 'g1' });
@@ -352,7 +362,7 @@ describe('POST /api/watchlist —— 写 group_id 与组内 sort_index', () => {
   });
 
   it('不传 groupId → default 组从 0 起递增；default 为虚拟组无需已落库', async () => {
-    const app = makeApp();
+    const app = server;
     const token3 = tokenFor('u3');
     const r1 = await request(app).post('/api/watchlist').set('Authorization', `Bearer ${token3}`).send({ symbol: '600519' });
     expect(r1.status).toBe(201);
@@ -367,7 +377,7 @@ describe('POST /api/watchlist —— 写 group_id 与组内 sort_index', () => {
   });
 
   it('groupId 指向不存在的分组 → 400 且不写库；重复自选仍 409', async () => {
-    const app = makeApp();
+    const app = server;
     const bad = await request(app).post('/api/watchlist').set('Authorization', `Bearer ${TOKEN_U1}`).send({ symbol: '601318', groupId: 'ghost' });
     expect(bad.status).toBe(400);
     expect(String(bad.body.error)).toContain('分组不存在');
@@ -380,7 +390,7 @@ describe('POST /api/watchlist —— 写 group_id 与组内 sort_index', () => {
 
 describe('POST /api/watchlist/groups —— 排序接续与重名校验', () => {
   it('sort_index = 现有 max+1（不是 999）；同用户重名 409 不重复插入；空用户首个组为 1', async () => {
-    const app = makeApp();
+    const app = server;
     const r1 = await request(app).post('/api/watchlist/groups').set('Authorization', `Bearer ${TOKEN_U1}`).send({ name: '  观察仓  ' });
     expect(r1.status).toBe(201);
     expect(r1.body.success).toBe(true);
@@ -403,19 +413,43 @@ describe('POST /api/watchlist/groups —— 排序接续与重名校验', () => 
   });
 });
 
+async function currentVersion() {
+  const response = await request(server).get('/api/watchlist').set('Authorization', `Bearer ${TOKEN_U1}`);
+  expect(response.status).toBe(200);
+  return '"' + response.body.data.revision + '"';
+}
+
+it('分组修改后旧的单股写入必须重新核对', async () => {
+  const stale = await currentVersion();
+  const auth = `Bearer ${TOKEN_U1}`;
+  await request(server).post('/api/watchlist/groups').set('Authorization', auth).send({name:'版本测试'}).expect(201);
+  await request(server).patch('/api/watchlist/600519').set('Authorization', auth)
+    .set('If-Match', stale).send({notes:'旧页提交'}).expect(412);
+  await request(server).delete('/api/watchlist/600519').set('Authorization', auth).expect(428);
+  expect(h.watchlist.find(r => r.user_id==='u1' && r.stock_id===1)?.notes).toBe('长期持有');
+});
+
 describe('PUT /api/watchlist/reorder —— 真正写 sort_index/group_id 且不动 notes', () => {
+  it.each(['601318', '999999', '600519.SH'])('排序含其他清单、未知或重复代码 %s 时整批不动', async symbol => {
+    const before = await currentVersion();
+    await request(server).put('/api/watchlist/reorder')
+      .set('Authorization', `Bearer ${TOKEN_U1}`).set('If-Match', before)
+      .send({items:[{symbol:'600519',sortIndex:77},{symbol,sortIndex:42}]}).expect(422);
+    expect(await currentVersion()).toBe(before);
+  });
+
   it('写入排序与分组归属；不覆盖 notes；分组不存在 400 且不落库', async () => {
-    const app = makeApp();
+    const app = server;
     const bad = await request(app)
       .put('/api/watchlist/reorder')
-      .set('Authorization', `Bearer ${TOKEN_U1}`)
+      .set('Authorization', `Bearer ${TOKEN_U1}`).set('If-Match', await currentVersion())
       .send({ items: [{ symbol: '300750', sortIndex: 0, groupId: 'ghost' }] });
     expect(bad.status).toBe(400);
     expect(h.watchlist.find((r) => r.user_id === 'u1' && r.stock_id === 3)?.group_id).toBe('default');
 
     const res = await request(app)
       .put('/api/watchlist/reorder')
-      .set('Authorization', `Bearer ${TOKEN_U1}`)
+      .set('Authorization', `Bearer ${TOKEN_U1}`).set('If-Match', await currentVersion())
       .send({
         items: [
           { symbol: '600519', sortIndex: 0, groupId: 'default' },
@@ -435,13 +469,13 @@ describe('PUT /api/watchlist/reorder —— 真正写 sort_index/group_id 且不
 
 describe('PATCH /api/watchlist/:symbol —— notes/groupId/sortIndex 落库', () => {
   it('改 notes/groupId/sortIndex 全部生效；分组不存在 400', async () => {
-    const app = makeApp();
-    const bad = await request(app).patch('/api/watchlist/600519').set('Authorization', `Bearer ${TOKEN_U1}`).send({ groupId: 'nope' });
+    const app = server;
+    const bad = await request(app).patch('/api/watchlist/600519').set('Authorization', `Bearer ${TOKEN_U1}`).set('If-Match', await currentVersion()).send({ groupId: 'nope' });
     expect(bad.status).toBe(400);
 
     const res = await request(app)
       .patch('/api/watchlist/600519')
-      .set('Authorization', `Bearer ${TOKEN_U1}`)
+      .set('Authorization', `Bearer ${TOKEN_U1}`).set('If-Match', await currentVersion())
       .send({ groupId: 'default', sortIndex: 3, notes: '调仓' });
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
@@ -455,8 +489,8 @@ describe('PATCH /api/watchlist/:symbol —— notes/groupId/sortIndex 落库', (
 
 describe('DELETE /api/watchlist/groups/:id —— 组内股票移到 default（不再查 user_watchlist）', () => {
   it('删除 g1：组内股票按序接到 default 之后并删组；他人分组 404；default 不可删', async () => {
-    const app = makeApp();
-    const res = await request(app).delete('/api/watchlist/groups/g1').set('Authorization', `Bearer ${TOKEN_U1}`);
+    const app = server;
+    const res = await request(app).delete('/api/watchlist/groups/g1').set('Authorization', `Bearer ${TOKEN_U1}`).set('If-Match', await currentVersion());
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
     expect(h.groups.some((g) => g.user_id === 'u1' && g.id === 'g1')).toBe(false);
@@ -468,12 +502,12 @@ describe('DELETE /api/watchlist/groups/:id —— 组内股票移到 default（�
     expect(h.groups.some((g) => g.user_id === 'u2' && g.id === 'g-other')).toBe(true);
     expect(h.watchlist.find((r) => r.user_id === 'u2')).toMatchObject({ group_id: 'default', sort_index: 0 });
 
-    const forbidden = await request(app).delete('/api/watchlist/groups/g-other').set('Authorization', `Bearer ${TOKEN_U1}`);
+    const forbidden = await request(app).delete('/api/watchlist/groups/g-other').set('Authorization', `Bearer ${TOKEN_U1}`).set('If-Match', await currentVersion());
     expect(forbidden.status).toBe(404);
     expect(h.groups.some((g) => g.user_id === 'u2' && g.id === 'g-other')).toBe(true);
     expect(h.watchlist.find((r) => r.user_id === 'u2')).toMatchObject({ group_id: 'default', sort_index: 0 });
 
-    const def = await request(app).delete('/api/watchlist/groups/default').set('Authorization', `Bearer ${TOKEN_U1}`);
+    const def = await request(app).delete('/api/watchlist/groups/default').set('Authorization', `Bearer ${TOKEN_U1}`).set('If-Match', await currentVersion());
     expect(def.status).toBe(400);
   });
 });
@@ -483,9 +517,10 @@ describe('POST /api/watchlist/sync —— 完整快照语义（按本地快照�
     h.groups.push({ id: 'oldg', user_id: 'u1', name: '旧组', sort_index: 2, created_at: new Date() });
     h.watchlist.push({ id: 50, user_id: 'u1', stock_id: 4, notes: '将被移除', added_at: new Date(), group_id: 'oldg', sort_index: 0 });
 
-    const res = await request(makeApp())
+    const res = await request(server)
       .post('/api/watchlist/sync')
       .set('Authorization', `Bearer ${TOKEN_U1}`)
+      .set('If-Match', await revision(TOKEN_U1))
       .send({
         groups: [
           { id: 'default', name: '默认分组', isDefault: true, stocks: [{ symbol: '000858', name: '五粮液' }] },
@@ -519,22 +554,32 @@ describe('POST /api/watchlist/sync —— 完整快照语义（按本地快照�
     expect(h.watchlist.filter((r) => r.user_id === 'u2')).toHaveLength(1);
   });
 
-  it('未知 symbol 计入 failed 并跳过，其余仍落库；如实 success:false 且 message 含成功/失败数', async () => {
-    const res = await request(makeApp())
-      .post('/api/watchlist/sync')
-      .set('Authorization', `Bearer ${TOKEN_U1}`)
-      .send({ groups: [{ id: 'default', name: '默认分组', stocks: [{ symbol: '600519' }, { symbol: '999999' }] }] });
-    expect(res.status).toBe(200);
-    expect(res.body).toMatchObject({ success: false, synced: 1, failed: 1 });
-    expect(String(res.body.message)).toContain('1 只成功');
-    expect(String(res.body.message)).toContain('1 只失败');
-    expect(h.watchlist.filter((r) => r.user_id === 'u1').map((r) => r.stock_id)).toEqual([1]);
+  it('任何一只证券无法解析均不得触发删除', async () => {
+    const before = JSON.stringify([h.watchlist,h.groups]);
+    const res = await request(server).post('/api/watchlist/sync')
+      .set('Authorization', `Bearer ${TOKEN_U1}`).set('If-Match',await revision(TOKEN_U1))
+      .send({ groups: [{ id:'default', stocks:[{symbol:'600519'},{symbol:'999999'}] }] });
+    expect(res.status).toBe(422);
+    expect(res.body).toMatchObject({ success:false, synced:0, failed:1 });
+    expect(JSON.stringify([h.watchlist,h.groups])).toBe(before);
+  });
+
+  it('没有版本、他人的版本、旧版本均无法清空当前自选', async () => {
+    const post = () => request(server).post('/api/watchlist/sync').set('Authorization', `Bearer ${TOKEN_U1}`);
+    const old = await revision(TOKEN_U1);
+    expect((await post().send({groups:[]})).status).toBe(428);
+    expect((await post().set('If-Match',await revision(TOKEN_U2)).send({groups:[]})).status).toBe(412);
+    h.groups[0].name = '另一个标签页更新了分组';
+    expect((await post().set('If-Match',old).send({groups:[]})).status).toBe(412);
+    expect(h.watchlist).toHaveLength(4);
+    expect(h.groups[0].name).toBe('另一个标签页更新了分组');
   });
 
   it('空快照 groups:[] → 清空该用户全部自选与分组（success:true, synced:0, failed:0），不碰他人', async () => {
-    const res = await request(makeApp())
+    const res = await request(server)
       .post('/api/watchlist/sync')
       .set('Authorization', `Bearer ${TOKEN_U1}`)
+      .set('If-Match', await revision(TOKEN_U1))
       .send({ groups: [] });
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ success: true, synced: 0, failed: 0 });
@@ -549,9 +594,10 @@ describe('POST /api/watchlist/sync —— 完整快照语义（按本地快照�
     const beforeU2G = h.groups.filter((g) => g.user_id === 'u2').map((g) => ({ ...g }));
     h.failInsert = { table: 'watchlist', call: 2 };
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const res = await request(makeApp())
+    const res = await request(server)
       .post('/api/watchlist/sync')
       .set('Authorization', `Bearer ${TOKEN_U2}`)
+      .set('If-Match', await revision(TOKEN_U2))
       .send({ groups: [{ id: 'default', name: '默认分组', stocks: [{ symbol: '600519' }, { symbol: '000858' }] }] });
     errSpy.mockRestore();
     expect(res.status).toBe(200);
@@ -563,28 +609,22 @@ describe('POST /api/watchlist/sync —— 完整快照语义（按本地快照�
     expect(h.groups.filter((g) => g.user_id === 'u2').map((g) => ({ ...g }))).toEqual(beforeU2G);
   });
 
-  it('无事务环境降级：中途失败如实报「可能不完整」，已写入部分计 synced，旧数据不被提前清除', async () => {
+  it('无事务能力时拒绝整份替换，旧自选与分组不动', async () => {
     h.transactionMode = 'disabled';
-    h.failInsert = { table: 'watchlist', call: 2 };
-    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const res = await request(makeApp())
-      .post('/api/watchlist/sync')
-      .set('Authorization', `Bearer ${TOKEN_U2}`)
-      .send({ groups: [{ id: 'g-new', name: '新组', stocks: [{ symbol: '600519' }, { symbol: '000858' }] }] });
-    errSpy.mockRestore();
-    expect(res.status).toBe(200);
-    expect(res.body).toMatchObject({ success: false, synced: 1, failed: 1 });
-    expect(String(res.body.message)).toContain('事务');
-    expect(String(res.body.message)).toContain('可能不完整');
-    const u2Rows = h.watchlist.filter((r) => r.user_id === 'u2');
-    expect(u2Rows.some((r) => r.stock_id === 1 && r.group_id === 'g-new')).toBe(true);
-    expect(u2Rows.some((r) => r.stock_id === 4)).toBe(true); // 旧行未被提前清掉
+    const before = JSON.stringify([h.watchlist,h.groups]);
+    const res = await request(server).post('/api/watchlist/sync')
+      .set('Authorization', `Bearer ${TOKEN_U2}`).set('If-Match',await revision(TOKEN_U2))
+      .send({groups:[]});
+    expect(res.status).toBe(503);
+    expect(res.body).toMatchObject({ success:false,synced:0,code:'TRANSACTION_REQUIRED' });
+    expect(JSON.stringify([h.watchlist,h.groups])).toBe(before);
   });
 
   it('缺少/非法 groups → 400（绝不当作「无需同步」，也不清空数据）', async () => {
-    const res = await request(makeApp())
+    const res = await request(server)
       .post('/api/watchlist/sync')
       .set('Authorization', `Bearer ${TOKEN_U1}`)
+      .set('If-Match', await revision(TOKEN_U1))
       .send({});
     expect(res.status).toBe(400);
     expect(res.body.success).toBe(false);
@@ -593,9 +633,10 @@ describe('POST /api/watchlist/sync —— 完整快照语义（按本地快照�
   });
 
   it('快照内重复/非法分组 id 归一化为用户内唯一 id；与他组同 id 不冲突（用户内唯一主键）', async () => {
-    const res = await request(makeApp())
+    const res = await request(server)
       .post('/api/watchlist/sync')
       .set('Authorization', `Bearer ${TOKEN_U2}`)
+      .set('If-Match', await revision(TOKEN_U2))
       .send({
         groups: [
           { id: 'g1', name: '甲', stocks: [{ symbol: '600519' }] },

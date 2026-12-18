@@ -1,8 +1,4 @@
 // 策略回测相关类型定义（leaf 模块：不依赖 components / pages / utils）
-//
-// BacktestResult 原定义在 pages/BacktestPage.tsx，
-// 因 utils/backtestDemo.ts 需要复用该返回类型而产生 utils -> pages 越层 import，
-// 故搬迁至此层。原文件保留 re-export 以兼容既有消费方。
 
 /** 策略回测结果（字段与后端 /api/backtest/run 返回契约一致） */
 export interface BacktestResult {

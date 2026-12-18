@@ -10,7 +10,7 @@
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import express from 'express';
-import request from 'supertest';
+import request from './helpers/localRequest';
 import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
@@ -195,7 +195,8 @@ describe('financials 路由 (honest-data)', () => {
         { reportDate: '2025-12-31', dataYear: '2025', parentNetProfit: 82320067101.68, roe: 32.53, eps: 65.66, grossMargin: 91.18, netMargin: 47.84, revenueGrowth: -1.2, profitGrowth: -4.53 },
       ]);
       (getBalanceSheet as any).mockResolvedValue([
-        { totalAssets: 298944579918.7, currentRatio: 4.45, debtToAssetRatio: 19.04 },
+        { period: '2024-12-31', totalAssets: 1 },
+        { period: '2025-12-31', totalAssets: 298944579918.7, currentRatio: 4.45, debtToAssetRatio: 19.04 },
       ]);
       const res = await request(buildApp()).get('/api/financials/trends?symbol=600519&metric=roa');
       expect(res.body.data.dataSource).toBe('real');

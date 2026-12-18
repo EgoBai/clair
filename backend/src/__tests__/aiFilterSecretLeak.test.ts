@@ -22,7 +22,7 @@
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import express from 'express';
-import request from 'supertest';
+import request from './helpers/localRequest';
 
 /** audit 实测泄露时的上游 401 body 形态（DeepSeek 风格，含掩码后缀） */
 const LEAKY_401_MESSAGE =

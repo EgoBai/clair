@@ -1,3 +1,4 @@
+import { bindAccountStore } from '../utils/accountStore';
 /**
  * 增强全局状态管理 - Zustand Store
  * 支持持久化、URL状态同步、主题切换
@@ -149,7 +150,7 @@ interface AppStore {
   setMobileMenuOpen: (open: boolean) => void;
 }
 
-export const useAppStore = create<AppStore>()(
+const makeAppStore = (key: string) => create<AppStore>()(
   persist(
     (set, get) => ({
       // === UI偏好 ===
@@ -253,7 +254,7 @@ export const useAppStore = create<AppStore>()(
       setMobileMenuOpen: (open) => set({ mobileMenuOpen: open }),
     }),
     {
-      name: 'a-stock-app-store',
+      name: key,
       storage: createJSONStorage(() => localStorage),
       // 只持久化偏好设置
       partialize: (state) => ({
@@ -262,6 +263,9 @@ export const useAppStore = create<AppStore>()(
     }
   )
 );
+export let useAppStore = bindAccountStore('a-stock-app-store', makeAppStore,
+  store => { useAppStore = store; });
+
 
 // ==================== 选择器工具 ====================
 

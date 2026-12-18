@@ -11,7 +11,21 @@
 
 // ==================== 类型定义 ====================
 
+export interface AnnualEvidence {
+  source:'RPT_LICO_FN_CPD';
+  period:string;
+  notice:string;
+  revision:string|null;
+  quoteDate:string;
+  weightedRoePct:number;
+  revenueYoYPct:number;
+  parentProfitYoYPct:number;
+  peSource:string;
+  pbSource:string;
+}
+
 export interface StockScore {
+  annualEvidence?:AnnualEvidence;
   symbol: string;
   name: string;
   totalScore: number;          // 0-100 综合评分
@@ -75,6 +89,7 @@ export interface AIRecommendation {
  * 字段含义同原 MockStockData，但不再含任何模拟生成逻辑。
  */
 export interface StockData {
+  annualEvidence?:AnnualEvidence;
   symbol: string;
   name: string;
   industry: string;
@@ -251,18 +266,19 @@ export function analyzeStock(stock: StockData): StockScore {
     });
   }
 
+  const period = stock.annualEvidence ? stock.annualEvidence.period.slice(0,4)+' 年报 ' : '';
   // ROE 盈利能力
   if (stock.roe > 20) {
     fundamentalScore += 15;
     signals.push({
       type: 'bullish', indicator: 'ROE', value: stock.roe,
-      description: `ROE=${stock.roe}% 盈利能力优秀`, strength: 4,
+      description: `${period}加权 ROE=${stock.roe}% 盈利能力优秀`, strength: 4,
     });
   } else if (stock.roe < 10) {
     fundamentalScore -= 10;
     signals.push({
       type: 'bearish', indicator: 'ROE', value: stock.roe,
-      description: `ROE=${stock.roe}% 盈利能力偏弱`, strength: 2,
+      description: `${period}加权 ROE=${stock.roe}% 盈利能力偏弱`, strength: 2,
     });
   }
 
@@ -271,7 +287,7 @@ export function analyzeStock(stock: StockData): StockScore {
     fundamentalScore += 10;
     signals.push({
       type: 'bullish', indicator: 'Revenue', value: stock.revenueGrowth,
-      description: `营收增长${stock.revenueGrowth}%，成长性良好`, strength: 3,
+      description: `${period}营业总收入同比增长${stock.revenueGrowth}%，成长性良好`, strength: 3,
     });
   }
 
@@ -322,6 +338,7 @@ export function analyzeStock(stock: StockData): StockScore {
   return {
     symbol: stock.symbol,
     name: stock.name,
+    annualEvidence:stock.annualEvidence,
     totalScore,
     technicalScore: Math.round(technicalScore),
     fundamentalScore: Math.round(fundamentalScore),

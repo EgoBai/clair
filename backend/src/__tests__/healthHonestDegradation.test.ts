@@ -16,7 +16,7 @@
  * 注意：本测试**不 mock 数据库**——它就是要验证真实的降级路径。
  */
 import { describe, it, expect, beforeAll } from 'vitest';
-import request from 'supertest';
+import request from './helpers/localRequest';
 
 describe('/health 诚实降级暴露', () => {
   let app: unknown;

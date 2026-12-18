@@ -8,7 +8,7 @@
  * localStorage 键：
  *   - clair_auth_token    accessToken（JWT，15 分钟有效）
  *   - clair_auth_refresh  refreshToken（7 天有效，用于 /api/auth/refresh 换新）
- *   - clair_auth_user     登录/注册返回的脱敏 user（仅用于顶栏显示昵称/邮箱，非鉴权依据）
+ *   - clair_auth_user     登录/注册返回的脱敏 user（用于展示与本地分区，非服务端鉴权依据）
  *
  * 401 统一出口：
  *   `handleUnauthorized()` 清除本地令牌并调用由 main.tsx 注册的 handler。
@@ -73,7 +73,9 @@ export function getRefreshToken(): string | null {
  * - 不传（undefined）：保留现有 refreshToken。
  */
 export function setAuthTokens(accessToken: string, refreshToken?: string | null): void {
+  if (getAuthToken() !== accessToken) pendingKey = undefined;
   writeStorage(AUTH_TOKEN_KEY, accessToken);
+  notifySession();
   if (refreshToken === null) {
     removeStorage(AUTH_REFRESH_KEY);
   } else if (typeof refreshToken === 'string' && refreshToken) {
@@ -81,11 +83,21 @@ export function setAuthTokens(accessToken: string, refreshToken?: string | null)
   }
 }
 
+// 登录会同步写入 token 和用户信息，等两项都写完再切换客户端状态。
+export const AUTH_CHANGED = 'clair-session-change';
+function notifySession() {
+  if (typeof window !== 'undefined') {
+    queueMicrotask(() => window.dispatchEvent(new Event(AUTH_CHANGED)));
+  }
+}
+
 /** 清除全部认证信息（token / refresh / 用户缓存） */
 export function clearAuthTokens(): void {
+  pendingKey = undefined;
   removeStorage(AUTH_TOKEN_KEY);
   removeStorage(AUTH_REFRESH_KEY);
   removeStorage(AUTH_USER_KEY);
+  notifySession();
 }
 
 /** 是否存在本地 accessToken（仅本地判断，不代表后端一定认可） */
@@ -93,7 +105,7 @@ export function isLoggedIn(): boolean {
   return getAuthToken() !== null;
 }
 
-/** 读取缓存的脱敏用户信息（仅用于展示） */
+/** 读取缓存的脱敏用户信息（展示及本地分区） */
 export function getStoredUser(): StoredAuthUser | null {
   const raw = readStorage(AUTH_USER_KEY);
   if (!raw) return null;
@@ -105,13 +117,43 @@ export function getStoredUser(): StoredAuthUser | null {
   }
 }
 
-/** 写入脱敏用户信息（仅用于顶栏展示昵称/邮箱） */
+/** 写入脱敏用户信息（展示及本地分区） */
 export function setStoredUser(user: StoredAuthUser | null): void {
   if (!user) {
     removeStorage(AUTH_USER_KEY);
+    notifySession();
     return;
   }
   writeStorage(AUTH_USER_KEY, JSON.stringify(user));
+  notifySession();
+}
+
+// 未登录沿用原匿名空间。尚未拿到账号或缓存身份不一致时禁止关联匿名资料与云端。
+// JWT 在这里仅检查分区一致性，服务端必须独立验证签名及属主。
+export function accountId(): string | null {
+  const token = getAuthToken();
+  if (!token) return null;
+  const raw = getStoredUser()?.id;
+  const id = typeof raw === 'string' ? raw.trim() : '';
+  if (!id) return '';
+  const parts = token.split('.');
+  if (parts.length === 3) {
+    try {
+      const payload = JSON.parse(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')));
+      if (String(payload.sub) !== id) return '';
+    } catch { return ''; }
+  }
+  return id;
+}
+
+let pendingKey: string | undefined;
+export function accountStorageKey(base: string): string {
+  const id = accountId();
+  if (id === null) return base;
+  if (id) return `${base}:user:${encodeURIComponent(id)}`;
+  // 无稳定身份的登录过渡期不读取其他人的分区。
+  pendingKey ??= Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
+  return `${base}:pending:${pendingKey}`;
 }
 
 // ==================== 统一的 authToken 门面 ====================

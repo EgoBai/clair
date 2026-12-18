@@ -35,7 +35,7 @@
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import express from 'express';
-import request from 'supertest';
+import request from './helpers/localRequest';
 
 // mock 上游：LLM 本测试要断言「不被调用」，故需可观测。
 // vi.mock 工厂会被提升到文件顶部，故用 vi.hoisted 提前声明 chatMock。

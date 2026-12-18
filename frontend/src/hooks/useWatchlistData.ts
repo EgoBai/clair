@@ -1,3 +1,4 @@
+import { watchlistKey } from './useWatchlistGroups';
 /**
  * useWatchlistData — 共享自选股数据加载 hook
  * WatchlistHubPage 使用此 hook 加载一次数据，然后通过 Context 传递给
@@ -139,7 +140,7 @@ export interface WatchlistDataState {
 /*  Helpers                                                            */
 /* ------------------------------------------------------------------ */
 
-const STORAGE_KEY = 'astock_watchlist_v2';
+
 
 /**
  * 策略信号「未接入」统一说明（P0-DEADLINK）。
@@ -152,7 +153,7 @@ export const STRATEGY_SIGNALS_UNAVAILABLE_NOTICE =
 
 function readWatchlistGroups(): WatchlistGroup[] {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(watchlistKey());
     if (!raw) {
       // 诚实空态：localStorage 无自选股时返回空默认分组，绝不回填演示数据
       return [{ id: 'default', name: '默认分组', stocks: [], isDefault: true }];

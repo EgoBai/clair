@@ -4,13 +4,14 @@
  * S4 强制鉴权后：
  *   - 6 个私有数据路由已切 authMiddleware：无 token → 401，请求必须带有效 Bearer token；
  *   - 身份仍只从服务端取（JWT sub），绝不接受客户端传入的 userId（body/query/params）越权读/写：
- *     · alerts（数字域）→ getServerNumericUserId(req)：数字 sub 直接用，非数字 sub 稳定哈希
+ *     · alerts 使用 JWT sub 字符串
  *     · notifications（字符串域）→ getServerUserId(req) = JWT sub
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import express from 'express';
 import request from 'supertest';
+import { localTestServer, shape } from './helpers/localTestServer';
 import alertRouter, { getAlertRules, getAlertHistory } from '../api/alerts';
 import notificationRouter from '../api/notifications';
 import { notificationService } from '../services/notification/service';
@@ -23,10 +24,10 @@ vi.mock('../db/dbFactory', () => ({
   },
 }));
 
-/** alerts 数字域：JWT sub='7' → 数字身份 7 */
-const SELF_NUMERIC_ID = 7;
+/** alerts：JWT sub='7' */
+const SELF_RULE_OWNER = '7';
 /** 另一个数字用户（用于造「他人数据」） */
-const OTHER_NUMERIC_ID = 2;
+const OTHER_RULE_OWNER = '2';
 /** notifications 字符串域：JWT sub 即服务端身份 */
 const SELF_ID = 'user_test_1';
 const OTHER_ID = 'victim';
@@ -37,7 +38,7 @@ function tokenFor(sub: string, email = `${sub}@example.com`): string {
 
 const alertRules = getAlertRules();
 
-function seedAlert(id: number, userId: number) {
+function seedAlert(id: number, userId: string) {
   alertRules.set(id, {
     id,
     userId,
@@ -72,8 +73,8 @@ function buildNotificationsApp(): express.Express {
 // ==================== alerts ====================
 
 describe('IDOR · /api/alerts 只认服务端身份，忽略客户端 userId', () => {
-  const app = buildAlertsApp();
-  const selfToken = tokenFor(String(SELF_NUMERIC_ID));
+  const app = localTestServer(buildAlertsApp(), 'alert-list');
+  const selfToken = tokenFor(String(SELF_RULE_OWNER));
 
   beforeEach(() => {
     alertRules.clear();
@@ -91,8 +92,8 @@ describe('IDOR · /api/alerts 只认服务端身份，忽略客户端 userId', (
   });
 
   it('GET /api/alerts?userId=2 不包含 userId=2 的数据，且查询参数被忽略', async () => {
-    seedAlert(9001, OTHER_NUMERIC_ID); // 他人数据
-    seedAlert(9002, SELF_NUMERIC_ID); // 当前 JWT 用户数据
+    seedAlert(9001, OTHER_RULE_OWNER); // 他人数据
+    seedAlert(9002, SELF_RULE_OWNER); // 当前 JWT 用户数据
 
     const withParam = await request(app)
       .get('/api/alerts?userId=2')
@@ -102,20 +103,25 @@ describe('IDOR · /api/alerts 只认服务端身份，忽略客户端 userId', (
       .set('Authorization', `Bearer ${selfToken}`);
 
     expect(withParam.status).toBe(200);
+    for (const response of [withParam, withoutParam]) {
+      expect(response.headers['x-clair-fixture'], shape(response)).toBe('alert-list');
+      expect(response.status, shape(response)).toBe(200);
+      expect(Array.isArray(response.body.data?.alerts), shape(response)).toBe(true);
+    }
     const ids = withParam.body.data.alerts.map((a: { id: number }) => a.id);
     expect(ids).not.toContain(9001);
     expect(ids).toContain(9002);
     for (const a of withParam.body.data.alerts) {
-      expect(a.userId).toBe(SELF_NUMERIC_ID);
+      expect(a.userId).toBe(SELF_RULE_OWNER);
     }
     // 查询参数被完全忽略：带不带 userId=2 结果一致
     expect(ids).toEqual(withoutParam.body.data.alerts.map((a: { id: number }) => a.id));
   });
 
   it('GET /api/alerts/stats?userId=2 与不带参数结果一致', async () => {
-    seedAlert(9101, OTHER_NUMERIC_ID);
-    seedAlert(9102, OTHER_NUMERIC_ID);
-    seedAlert(9103, SELF_NUMERIC_ID);
+    seedAlert(9101, OTHER_RULE_OWNER);
+    seedAlert(9102, OTHER_RULE_OWNER);
+    seedAlert(9103, SELF_RULE_OWNER);
 
     const withParam = await request(app)
       .get('/api/alerts/stats?userId=2')
@@ -136,7 +142,7 @@ describe('IDOR · /api/alerts 只认服务端身份，忽略客户端 userId', (
       .send({ symbol: '600519.SH', alertType: 'price_above', threshold: 1800, userId: 2 });
 
     expect(created.status).toBe(201);
-    expect(created.body.data.userId).toBe(SELF_NUMERIC_ID);
+    expect(created.body.data.userId).toBe(SELF_RULE_OWNER);
 
     const list = await request(app)
       .get('/api/alerts?userId=2')
@@ -144,13 +150,13 @@ describe('IDOR · /api/alerts 只认服务端身份，忽略客户端 userId', (
     const ids = list.body.data.alerts.map((a: { id: number }) => a.id);
     expect(ids).toContain(created.body.data.id);
     for (const a of list.body.data.alerts) {
-      expect(a.userId).toBe(SELF_NUMERIC_ID);
+      expect(a.userId).toBe(SELF_RULE_OWNER);
     }
   });
 
   it('有 JWT 时用 JWT sub（数字）作为身份，仍忽略 query.userId', async () => {
-    seedAlert(9201, OTHER_NUMERIC_ID);
-    seedAlert(9202, SELF_NUMERIC_ID);
+    seedAlert(9201, OTHER_RULE_OWNER);
+    seedAlert(9202, SELF_RULE_OWNER);
 
     const res = await request(app)
       .get('/api/alerts?userId=2')
@@ -164,7 +170,7 @@ describe('IDOR · /api/alerts 只认服务端身份，忽略客户端 userId', (
 // ==================== notifications ====================
 
 describe('IDOR · /api/notifications 只认服务端身份，忽略路径/请求体 userId', () => {
-  const app = buildNotificationsApp();
+  const app = localTestServer(buildNotificationsApp(), 'notification-list');
   const selfToken = tokenFor(SELF_ID);
   const auth = `Bearer ${selfToken}`;
 
@@ -199,6 +205,7 @@ describe('IDOR · /api/notifications 只认服务端身份，忽略路径/请求
 
     const res = await request(app)
       .patch('/api/notifications/user/victim/read-all')
+      .set('If-Match', (await request(app).get('/api/notifications/user/victim').set('Authorization', auth)).headers.etag)
       .set('Authorization', auth);
 
     expect(res.status).toBe(200);
@@ -213,6 +220,7 @@ describe('IDOR · /api/notifications 只认服务端身份，忽略路径/请求
 
     const res = await request(app)
       .delete('/api/notifications/user/victim/clear')
+      .set('If-Match', (await request(app).get('/api/notifications/user/victim').set('Authorization', auth)).headers.etag)
       .set('Authorization', auth);
 
     expect(res.status).toBe(200);
@@ -245,6 +253,7 @@ describe('IDOR · /api/notifications 只认服务端身份，忽略路径/请求
 
     const putRes = await request(app)
       .put('/api/notifications/user/victim/preferences')
+      .set('If-Match', (await request(app).get('/api/notifications/user/victim/preferences').set('Authorization', auth)).headers.etag)
       .set('Authorization', auth)
       .send({ ...getRes.body.data, pushEnabled: false, emailEnabled: true });
 

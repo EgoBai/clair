@@ -8,6 +8,7 @@
  *  - AI 建议/总结不可用时自动生成规则化替代内容
  */
 
+import { WatchlistCompare } from '../components/WatchlistCompare';
 import React, { useState, useCallback, useEffect, useRef, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -21,7 +22,7 @@ import {
   DeleteOutlined, BellOutlined, AlertOutlined, RobotOutlined, ArrowUpOutlined, ArrowDownOutlined, MinusOutlined,
   InfoCircleOutlined, ThunderboltOutlined, UpOutlined, DownOutlined,
 } from '@ant-design/icons';
-import { safeGetItem, safeSetItem } from '../utils/safeStorage';
+import { useWatchlistGroups } from '../hooks/useWatchlistGroups';
 import { toast } from '../components/ui/toast';
 import { apiFetch } from '../utils/api';
 import {
@@ -44,7 +45,6 @@ const TEXT_SEC = THEME.textSec;
 const COLOR_UP = THEME.up;
 const COLOR_DOWN = THEME.down;
 const ACCENT = THEME.accent;
-const STORAGE_KEY = 'astock_watchlist_v2';
 
 /**
  * 行情取数失败提示（P0 诚实红线）：
@@ -513,13 +513,7 @@ const WatchlistPage: React.FC = () => {
   const navigate = useNavigate();
 
   /* State */
-  const [groups, setGroups] = useState<WatchlistGroup[]>(() => {
-    try {
-      const saved = safeGetItem(STORAGE_KEY);
-      if (saved) return JSON.parse(saved);
-    } catch { /* ignore */ }
-    return getDefaultGroups();
-  });
+  const [groups, setGroups] = useWatchlistGroups(getDefaultGroups);
   const [activeGroup, setActiveGroup] = useState('default');
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [createGroupModalOpen, setCreateGroupModalOpen] = useState(false);
@@ -570,11 +564,6 @@ const WatchlistPage: React.FC = () => {
     const alertCount = alerts.reduce((s, a) => s + (a.alerts?.length || 0), 0);
     return { total: symbols.length, avgChange, changeSample: changeValues.length, alertCount };
   }, [quotes, alerts, symbols.length]);
-
-  /* ─── Persist groups ─── */
-  useEffect(() => {
-    safeSetItem(STORAGE_KEY, JSON.stringify(groups));
-  }, [groups]);
 
   /* ─── Fetch quotes ─── */
   const fetchQuotes = useCallback(async () => {
@@ -851,7 +840,7 @@ const handleManualRefresh = () => {
     }));
     setAddModalOpen(false);
     toast('已添加到自选股', { type: 'success' });
-  }, [activeGroup]);
+  }, [activeGroup, setGroups]);
 
   const handleRemoveStock = useCallback((symbol: string, stockName: string) => {
     setGroups(prev => prev.map(g => ({
@@ -862,7 +851,7 @@ const handleManualRefresh = () => {
     // P0-DEADLINK：原先这里还 setSignals(...) 清理缓存，
     // 但 signals 已是恒空常量、无 setter（死链删除后不再有信号缓存可清），故移除。
     toast('已从自选股移除', { type: 'info' });
-  }, []);
+  }, [setGroups]);
 
   const handleMoveStock = useCallback((symbol: string, direction: 'up' | 'down') => {
     setGroups(prev => prev.map(g => {
@@ -875,7 +864,7 @@ const handleManualRefresh = () => {
       [newStocks[idx], newStocks[newIdx]] = [newStocks[newIdx], newStocks[idx]];
       return { ...g, stocks: newStocks };
     }));
-  }, [activeGroup]);
+  }, [activeGroup, setGroups]);
 
   const handleMoveStockToGroup = useCallback((symbol: string, targetGroupId: string) => {
     setGroups(prev => {
@@ -891,7 +880,7 @@ const handleManualRefresh = () => {
       });
     });
     toast('已移动到新分组', { type: 'success' });
-  }, [activeGroup, groups]);
+  }, [activeGroup, setGroups]);
 
   /* ─── Navigation ─── */
   const goToDetail = (symbol: string) => navigate(`/stocks/${symbol}`);
@@ -1190,7 +1179,8 @@ const handleManualRefresh = () => {
               </Space>
             </Col>
             <Col>
-              <Space size={12}>
+              <Space size={12} wrap>
+                <WatchlistCompare />
                 <Button
                   icon={<ReloadOutlined spin={quotesLoading} />}
                   onClick={handleManualRefresh}
