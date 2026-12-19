@@ -24,7 +24,7 @@ fi
 
 cd "$ROOT" || exit 1
 {
-  echo "[$(date '+%Y-%m-%d %H:%M:%S %z')] 开始 data:catchup --database $DB_NAME（root=$ROOT node=$(command -v node)）"
+  echo "[$(date '+%Y-%m-%d %H:%M:%S %z')] 开始 data:catchup --database ${DB_NAME}（root=$ROOT node=$(command -v node)）"
   npm run data:catchup -- --database "$DB_NAME"
   code=$?
   echo "[$(date '+%Y-%m-%d %H:%M:%S %z')] 结束 exit=$code"
