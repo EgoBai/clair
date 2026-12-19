@@ -20,10 +20,27 @@ async function save(file: string, data: unknown) {
   await writeFile(file + '.pending', JSON.stringify(data), { mode: 0o600, flag: 'wx' });
   await rename(file + '.pending', file);
 }
+// 有界重试（N0-2）：11k+ 次请求任一网络抖动/超时/429/5xx 不再整批弃掉；
+// 每次仍限 20s、最多 3 次尝试，4xx（非 429/408）立即失败，不无限重试。
+const GET_ATTEMPTS = 3;
 async function get(url: string) {
-  const r = await fetch(url, { headers, signal: AbortSignal.timeout(20000), redirect: 'error' });
-  if (!r.ok) throw Error('上游 HTTP ' + r.status);
-  return r;
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= GET_ATTEMPTS; attempt++) {
+    let response: Response | null = null;
+    try {
+      response = await fetch(url, { headers, signal: AbortSignal.timeout(20000), redirect: 'error' });
+    } catch (error) {
+      lastError = error; // 网络失败/超时：可重试
+    }
+    if (response) {
+      if (response.ok) return response;
+      await response.body?.cancel().catch(() => {});
+      lastError = Error('上游 HTTP ' + response.status);
+      if (response.status < 500 && response.status !== 429 && response.status !== 408) throw lastError;
+    }
+    if (attempt < GET_ATTEMPTS) await sleep(400 * attempt);
+  }
+  throw lastError instanceof Error ? lastError : Error('上游请求失败');
 }
 
 // 每次抓取使用新目录。半途失败时留下已收回执，不能混用不同批次缓存。
