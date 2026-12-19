@@ -8,8 +8,8 @@
  *
  * 【怎么跑】node clair-worker/test/worker-contract.test.mjs
  *   - 零依赖，只用 node 内置能力
- *   - 需要能访问腾讯/新浪/东财行情接口（回测用例要真实 K 线）
- *   - 搜索用例只读 Worker 内置的静态股票清单，**完全离线可跑**
+ *   - 全程离线。使用合成的上游报文，保留 Worker 路由、解析、计算与降级逻辑。
+ *   - dataSource 断言验证这些输入对应的响应契约，不能据此判断上游当前是否可用。
  *
  * 【断言的关键点】
  *   1. /api/search 必须路由到 handleSearch（不是 404）
@@ -36,15 +36,144 @@ let failed = 0;
 const failures = [];
 
 async function test(name, fn) {
+  const originalFetch = globalThis.fetch;
+  let fixtureError;
+  // 用例串行执行，局部桩可覆盖默认桩。Worker 会捕获上游异常，漏配桩必须在此另行报错。
+  globalThis.fetch = async (input) => {
+    try {
+      return upstreamResponse(new URL(input.url ?? input));
+    } catch (error) {
+      fixtureError ??= error;
+      throw error;
+    }
+  };
   try {
     await fn();
+    if (fixtureError) throw fixtureError;
     passed++;
     console.log(`  ✓ ${name}`);
   } catch (e) {
     failed++;
-    failures.push({ name, error: e });
-    console.log(`  ✗ ${name}\n      ${e.message}`);
+    const error = fixtureError ?? e;
+    failures.push({ name, error });
+    console.log(`  ✗ ${name}\n      ${error.message}`);
+  } finally {
+    globalThis.fetch = originalFetch;
   }
+}
+
+// 固定工作日序列只供回测窗口和技术指标测试使用，覆盖预热期、截断日和完整区间。
+const dailyBars = [];
+for (let day = Date.UTC(2025, 9, 1); day <= Date.UTC(2026, 10, 4); day += 86400000) {
+  const date = new Date(day);
+  if ([0, 6].includes(date.getUTCDay())) continue;
+  const close = 98 + dailyBars.length % 5;
+  dailyBars.push([date.toISOString().slice(0, 10), close - 1, close, close + 1, close - 2, 1000].map(String));
+}
+
+// 同日两套独立报文。历史表 DEAL_AMT 单位百万元，kamt 的 buySellAmt 单位万元。
+const northRows = [
+  { TRADE_DATE: '2026-10-30 00:00:00', MUTUAL_TYPE: '001', DEAL_AMT: 131148.57, NET_DEAL_AMT: null },
+  { TRADE_DATE: '2026-10-30 00:00:00', MUTUAL_TYPE: '003', DEAL_AMT: 88851.43, NET_DEAL_AMT: null },
+];
+const connectLegs = {
+  hk2sh: { date2: '2026-10-30', dayAmtThreshold: 5200000, buySellAmt: 13114856.49, buyAmt: 0, sellAmt: 0, netBuyAmt: 0 },
+  hk2sz: { date2: '2026-10-30', dayAmtThreshold: 5200000, buySellAmt: 8885143.51, buyAmt: 0, sellAmt: 0, netBuyAmt: 0 },
+  sh2hk: { date2: '2026-10-30', dayAmtThreshold: 4200000, buySellAmt: 900000, buyAmt: 500000, sellAmt: 400000, netBuyAmt: 100000 },
+  sz2hk: { date2: '2026-10-30', dayAmtThreshold: 4200000, buySellAmt: 750000, buyAmt: 350000, sellAmt: 400000, netBuyAmt: -50000 },
+};
+
+function reportRows(params) {
+  const report = params.get('reportName');
+  const filter = params.get('filter') ?? '';
+  const TRADE_DATE = '2026-10-30 00:00:00';
+  switch (report) {
+    case 'RPT_MUTUAL_DEAL_HISTORY':
+      assert.equal(filter, '(MUTUAL_TYPE in ("001","003"))');
+      return northRows;
+    case 'RPT_DATA_BLOCKTRADE':
+      if (params.get('columns') === 'TRADE_DATE') return [{ TRADE_DATE }];
+      return Array.from({ length: 6 }, (_, i) => ({
+        TRADE_DATE, SECURITY_CODE: `60000${i}`, DEAL_PRICE: 9, CLOSE_PRICE: 10,
+        DEAL_VOLUME: 100000, DEAL_AMT: 900000, PREMIUM_RATIO: -0.1,
+      }));
+    case 'RPT_DAILYBILLBOARD_DETAILSNEW':
+      if (params.get('columns') === 'TRADE_DATE') return [{ TRADE_DATE }];
+      return [
+        { TRADE_DATE, SECURITY_CODE: '600000', BILLBOARD_BUY_AMT: 30000, BILLBOARD_SELL_AMT: 10000, BILLBOARD_NET_AMT: 20000 },
+        { TRADE_DATE, SECURITY_CODE: '600519', BILLBOARD_BUY_AMT: 10000, BILLBOARD_SELL_AMT: 50000, BILLBOARD_NET_AMT: -40000 },
+      ];
+    case 'RPT_BILLBOARD_DAILYDETAILSBUY': return [{ OPERATEDEPT_NAME: '机构专用', BUY: 30000 }];
+    case 'RPT_BILLBOARD_DAILYDETAILSSELL': return [{ OPERATEDEPT_NAME: '机构专用', SELL: 10000 }];
+    case 'RPT_LIFT_GD':
+    case 'RPT_LIFT_STAGE': {
+      const FREE_DATE = filter.match(/FREE_DATE>='(\d{4}-\d{2}-01)'/)?.[1];
+      assert.ok(FREE_DATE, `未提供解禁月份 ${filter}`);
+      const row = { SECURITY_CODE: '600000', FREE_DATE };
+      return report === 'RPT_LIFT_GD'
+        ? [{ ...row, LIMITED_HOLDER_NAME: '测试股东' }]
+        : [{ ...row, CURRENT_FREE_SHARES: 100, FREE_SHARES: 1000, LIFT_MARKET_CAP: 2000, FREE_RATIO: 0.1, NEW: 20 }];
+    }
+    case 'RPT_LICO_FN_CPD':
+      if (filter.includes('999999')) return [];
+      assert.equal(filter, '(SECUCODE="600519.SH")');
+      // 超过 10 期，确保能检出 periods 默认值及上限失效。
+      return Array.from({ length: 11 }, (_, i) => ({
+        REPORTDATE: `${2025 - i}-12-31`, DATEMMDD: '年报', BASIC_EPS: 6, BPS: 20,
+        WEIGHTAVG_ROE: 30, YSTZ: 10, SJLTZ: 12, XSMLL: 90,
+      }));
+    default: throw new Error(`未配置东财报表桩 ${report}`);
+  }
+}
+
+function upstreamResponse({ origin, pathname, searchParams: params }) {
+  if (origin === 'https://qt.gtimg.cn' && pathname.startsWith('/q=')) {
+    const text = pathname.slice(3).split(',').filter((sym) => !sym.endsWith('999999')).map((sym) =>
+      sym === 'bj430047' ? retiredQuoteLine(sym) : fakeQuoteLine(sym, sym.startsWith('sz')),
+    ).join('\n');
+    return new Response(Buffer.from(text, 'latin1'));
+  }
+  const endpoint = origin + pathname;
+  switch (endpoint) {
+    case 'https://web.ifzq.gtimg.cn/appstock/app/fqkline/get': {
+      const [sym, , , , limit] = params.get('param').split(',');
+      if (['bj833171', 'sh999999'].includes(sym)) return Response.json({ data: {} });
+      assert.ok(['sh600519', 'sz399006', 'bj430047'].includes(sym), `未配置日线 ${sym}`);
+      const bars = sym === 'bj430047' ? [['2025-09-30', '5.25', '5.29', '5.31', '5.20', '100']] : dailyBars;
+      return Response.json({ code: 0, data: { [sym]: { qfqday: bars.slice(-Number(limit)) } } });
+    }
+    case 'https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData':
+      return Response.json(params.get('symbol') === 'sh600519'
+        ? [{ day: '2024-12-31', close: '90' }, { day: '2025-12-31', close: '100' }] : []);
+    case 'https://push2his.eastmoney.com/api/qt/stock/kline/get':
+      if (params.get('secid') === '1.999999') return Response.json({ data: null });
+      assert.equal(params.get('secid'), '0.833171');
+      return Response.json({ data: { klines: ['2025-09-30,11,12,13,10,300,360000'] } });
+    case 'https://api.fund.eastmoney.com/f10/lsjz':
+      return Response.json({ Data: { LSJZList: [{ DWJZ: '99.50', FSRQ: '2026-11-04' }] } });
+    case 'https://datacenter-web.eastmoney.com/api/data/v1/get': {
+      const data = reportRows(params);
+      return Response.json({ success: true, result: { count: data.length, data } });
+    }
+    case 'https://push2.eastmoney.com/api/qt/kamt/get': return Response.json({ data: connectLegs });
+    case 'https://reportapi.eastmoney.com/report/list': return Response.json({ data: [] });
+  }
+  if (origin === 'https://emweb.securities.eastmoney.com' && pathname.startsWith('/PC_HSF10/NewFinanceAnalysis/')) {
+    assert.equal(params.get('code'), 'SH600519');
+    const REPORT_DATE = params.get('dates');
+    const fields = {
+      zcfzbAjaxNew: { TOTAL_ASSETS: REPORT_DATE === '2025-12-31' ? 303834844021.44 : 300000000000,
+        TOTAL_LIABILITIES: 60000000000, TOTAL_EQUITY: REPORT_DATE === '2025-12-31' ? 243834844021.44 : 240000000000,
+        TOTAL_CURRENT_ASSETS: 100000000000,
+        TOTAL_CURRENT_LIAB: 30000000000, INVENTORY: 20000000000, MONETARYFUNDS: 50000000000 },
+      lrbAjaxNew: { TOTAL_OPERATE_INCOME: 1200, OPERATE_INCOME: 1100, OPERATE_COST: 300, OPERATE_PROFIT: 500,
+        NETPROFIT: 400, PARENT_NETPROFIT: 390, BASIC_EPS: 6 },
+      xjllbAjaxNew: { NETCASH_OPERATE: 400, NETCASH_INVEST: -100, NETCASH_FINANCE: -50, BEGIN_CCE: 100, END_CCE: 350 },
+    }[pathname.split('/').at(-1)];
+    assert.ok(fields, `未配置财报桩 ${pathname}`);
+    return Response.json({ data: [{ REPORT_DATE, ...fields }] });
+  }
+  throw new Error(`未配置上游桩 ${endpoint}`);
 }
 
 function envStub() {
@@ -160,7 +289,7 @@ await test('旧代码 430047：dataSource=partial、交易日回退到最后成�
   assert.ok(typeof d.note === 'string' && d.note.includes('北交所旧代码'), 'note 应说明是北交所旧代码');
   const q = d.quote || {};
   assert.ok(typeof q.tradeDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(q.tradeDate), 'tradeDate 必须是具体交易日');
-  assert.ok(q.tradeDate < '2026-01-01', `旧代码的交易日不应是今天，实际 ${q.tradeDate}`);
+  assert.equal(q.tradeDate, '2025-09-30', '旧代码应取日线最后成交日');
   assert.ok(Number.isFinite(q.closePrice) && q.closePrice > 0, '最后成交价必须是真实数字');
   for (const k of ['openPrice', 'highPrice', 'lowPrice', 'volume', 'turnover', 'turnoverRate']) {
     assert.equal(q[k], null, `${k} 必须是 null（不是 0，也不该沿用停用快照）`);
@@ -209,12 +338,22 @@ function assertRangeFields(body) {
     `rangeNote 应说明覆盖情况，实际：${d.rangeNote}`);
 }
 
+async function runBacktest(startDate, endDate) {
+  const originalNow = Date.now;
+  Date.now = () => Date.parse('2026-11-04T08:00:00Z'); // 与行情桩同日，保持未来日期检查生效
+  try {
+    return await callWorker('https://clair-api.pages.dev/api/backtest/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ symbol: '600519', strategy: 'ma_cross', startDate, endDate, initialCapital: 1000000 }),
+    });
+  } finally {
+    Date.now = originalNow;
+  }
+}
+
 await test('截断场景：endDate 落在无K线的日期时，披露 requestedRange/actualRange/rangeNote', async () => {
-  const { status, body } = await callWorker('https://clair-api.pages.dev/api/backtest/run', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ symbol: '600519', strategy: 'ma_cross', startDate: '2026-06-01', endDate: '2026-10-24', initialCapital: 1000000 }),
-  });
+  const { status, body } = await runBacktest('2026-06-01', '2026-10-24');
   assert.equal(status, 200, `期望 200，实际 ${status}`);
   assert.equal(body.success, true);
   assertRangeFields(body);
@@ -227,33 +366,23 @@ await test('截断场景：endDate 落在无K线的日期时，披露 requestedR
   assert.ok(d.actualRange.start >= d.requestedRange.start, 'actualRange.start 不应早于请求起点');
   assert.ok(d.actualRange.end <= d.requestedRange.end, 'actualRange.end 不应晚于请求终点');
 
-  if (d.actualRange.end !== d.requestedRange.end || d.actualRange.start !== d.requestedRange.start) {
-    assert.equal(d.actualRange.truncated, true, '区间不一致时 truncated 应为 true');
-    assert.ok(Array.isArray(d.warnings) && d.warnings.length > 0, '截断时 warnings 必须非空');
-    assert.ok(d.warnings.some((w) => /不一致|后移|未/.test(w)),
-      `warnings 应含截断说明，实际：${JSON.stringify(d.warnings)}`);
-    assert.ok(d.rangeNote.includes('未被完整覆盖'), `截断时 rangeNote 应说明未被完整覆盖，实际：${d.rangeNote}`);
-  } else {
-    assert.equal(d.actualRange.truncated, false);
-    assert.ok(d.rangeNote.includes('完整覆盖'), '未截断时 rangeNote 应说明已完整覆盖');
-  }
+  assert.equal(d.actualRange.end, '2026-10-23', '周六应截断到周五');
+  assert.equal(d.actualRange.truncated, true, '区间不一致时 truncated 应为 true');
+  assert.ok(Array.isArray(d.warnings) && d.warnings.length > 0, '截断时 warnings 必须非空');
+  assert.ok(d.warnings.some((w) => /不一致|后移|未/.test(w)),
+    `warnings 应含截断说明，实际：${JSON.stringify(d.warnings)}`);
+  assert.ok(d.rangeNote.includes('未被完整覆盖'), `截断时 rangeNote 应说明未被完整覆盖，实际：${d.rangeNote}`);
 });
 
 await test('未截断场景：可用区间完整时 rangeNote 说明「完整覆盖」', async () => {
-  const { body } = await callWorker('https://clair-api.pages.dev/api/backtest/run', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    // 起止日都取上游确实有K线的交易日
-    body: JSON.stringify({ symbol: '600519', strategy: 'ma_cross', startDate: '2026-06-02', endDate: '2026-10-23', initialCapital: 1000000 }),
-  });
+  const { body } = await runBacktest('2026-06-02', '2026-10-23');
   assert.equal(body.success, true);
   assertRangeFields(body);
   const d = body.data;
-  if (d.actualRange.truncated === false) {
-    assert.equal(d.actualRange.start, d.requestedRange.start);
-    assert.equal(d.actualRange.end, d.requestedRange.end);
-    assert.ok(d.rangeNote.includes('完整覆盖'), `未截断时 rangeNote 应说明已完整覆盖，实际：${d.rangeNote}`);
-  }
+  assert.equal(d.actualRange.truncated, false);
+  assert.equal(d.actualRange.start, d.requestedRange.start);
+  assert.equal(d.actualRange.end, d.requestedRange.end);
+  assert.ok(d.rangeNote.includes('完整覆盖'), `未截断时 rangeNote 应说明已完整覆盖，实际：${d.rangeNote}`);
 });
 
 // ============================================================
@@ -317,7 +446,7 @@ await test('个股K线：默认日线 → 250 根、字段名 open/close/high/lo
   assert.equal(d.dataSource, body.dataSource, 'data.dataSource 必须与顶层同值');
   assert.equal(d.period, 'daily');
   assert.ok(Array.isArray(d.quotes) && d.quotes.length > 0, 'quotes 应为非空数组');
-  assert.ok(d.quotes.length <= 250, `默认 limit 应为 250，实际 ${d.quotes.length}`);
+  assert.equal(d.quotes.length, 250, '默认 limit 应为 250');
   assert.equal(d.count, d.quotes.length, 'count 应等于 quotes 长度');
   const bar = d.quotes[d.quotes.length - 1];
   // StockDetailPage.tsx:209-217 读 q.open/q.close/q.high/q.low；
@@ -662,7 +791,12 @@ await test('north-bound/overview：净买额恒 null（停披露）、成交额�
   const { body } = await callWorker('https://clair-api.pages.dev/api/north-bound/overview?days=5');
   assert.equal(body.dataSource, 'real');
   const d = body.data;
-  assert.ok(Array.isArray(d.dealFlows) && d.dealFlows.length > 0, '应有真实成交额记录');
+  assert.ok(Array.isArray(d.dealFlows));
+  assert.equal(d.dealFlows.length, 2);
+  assert.equal(d.latestTradeDate, '2026-10-30');
+  assert.equal(d.byDate.length, 1);
+  assert.equal(d.byDate[0].shDealAmount, 13114857, '沪股通应将百万元换算成万元');
+  assert.equal(d.byDate[0].szDealAmount, 8885143, '深股通应将百万元换算成万元');
   for (const r of d.dealFlows) {
     assert.equal(r.netDealAmount, null, '净买额自 2024-08-19 起停披露，必须 null（严禁倒算）');
     assert.ok(r.dealAmount > 0, `成交额应为正数，实际 ${r.dealAmount}`);
@@ -682,12 +816,10 @@ await test('north-bound/overview：净买额恒 null（停披露）、成交额�
   assert.equal(body.netInflowDisclosure.disclosed, false);
   // 单位换算证：成交额应与同日港股通 kamt 的 dealAmount 同量级（亿元），不得少报 100 倍
   const hk = await callWorker('https://clair-api.pages.dev/api/hk-connect/summary');
-  if (hk.body.dataSource === 'real') {
-    const nbYi = d.byDate[d.byDate.length - 1].totalDealAmount / 10000;
-    const hkYi = hk.body.data.data.northbound.dealAmount;
-    assert.ok(Math.abs(nbYi - hkYi) / hkYi < 0.1,
-      `北向成交额 ${nbYi.toFixed(1)} 亿应与港股通源 ${hkYi} 亿同量级（差 100 倍即单位换算错误）`);
-  }
+  assert.equal(hk.body.dataSource, 'real');
+  assert.equal(hk.body.data.data.date, d.latestTradeDate);
+  assert.equal(hk.body.data.data.northbound.dealAmount, 2200, 'kamt 的万元应换算成亿元');
+  assert.equal(d.byDate[0].totalDealAmount / 10000, hk.body.data.data.northbound.dealAmount);
 });
 
 await test('hk-connect/summary：北向拆分口径停披露 → buyIn/sellOut/dayNetIn 全 null、remain 恒 null', async () => {
@@ -705,12 +837,10 @@ await test('hk-connect/summary：北向拆分口径停披露 → buyIn/sellOut/d
   // 南北向额度余额均不可得
   assert.equal(s.northbound.remain, null);
   assert.equal(s.southbound.remain, null);
-  // 南向若仍披露，则净买额必须等于买-卖的自洽值
-  if (s.southbound.netFlowDisclosed) {
-    const implied = +(s.southbound.buyIn - s.southbound.sellOut).toFixed(2);
-    assert.ok(Math.abs(s.southbound.dayNetIn - implied) <= Math.max(0.05, Math.abs(implied) * 0.01),
-      `南向净买额 ${s.southbound.dayNetIn} 应≈买(${s.southbound.buyIn})-卖(${s.southbound.sellOut})=${implied}`);
-  }
+  // 南向样本披露了买卖拆分及净买额。
+  assert.equal(s.southbound.netFlowDisclosed, true);
+  assert.equal(s.southbound.dayNetIn, 5);
+  assert.equal(s.southbound.dayNetIn, s.southbound.buyIn - s.southbound.sellOut);
 });
 
 await test('market/summary：与 breadth/current 共用同一份聚合（只数/成交额/涨跌家数三者必须相等）', async () => {
@@ -796,19 +926,40 @@ await test('market-insight：成交额/涨跌停/涨跌家数与 market/summary 
     `insight.totalStocks=${i.totalStocks} 超过清单标的数 ${s.requestedSymbols}，疑似指数行串入`);
 });
 
-await test('north-bound/overview：有真实成交额 → dataSource 至少 partial，且净买额仍恒 null', async () => {
+await test('north-bound/overview：两通道均有成交额 → dataSource 为 real，且净买额恒 null', async () => {
   const { body } = await callWorker('https://clair-api.pages.dev/api/north-bound/overview?days=10');
-  assert.ok(['real', 'partial'].includes(body.dataSource),
-    `有成交额却整体标 unavailable 会让前端整页判不可用，实际 ${body.dataSource}`);
   const flows = body.data.dealFlows;
   assert.ok(flows.length > 0, '应有真实成交额行');
   const withAmount = flows.filter((r) => r.dealAmount !== null).length;
   assert.equal(body.data.dealAmountCoverage, `${withAmount}/${flows.length}`,
     'dealAmountCoverage 应如实披露有值行数');
-  if (withAmount > 0) assert.equal(body.dataSource, 'real');
+  assert.equal(withAmount, 2);
+  assert.equal(body.dataSource, 'real');
   for (const r of flows) assert.equal(r.netDealAmount, null, '净买额恒 null（停披露，严禁倒算）');
   assert.equal(body.netInflowDisclosed, false);
 });
+
+for (const amount of [null, 0]) {
+  await test(`north-bound/overview：成交额为 ${amount} 时保留原值及覆盖率`, async () => {
+    const original = globalThis.fetch;
+    globalThis.fetch = async (input) => {
+      const url = new URL(input.url ?? input);
+      if (url.searchParams.get('reportName') !== 'RPT_MUTUAL_DEAL_HISTORY') return original(input);
+      const data = northRows.map((row) => ({ ...row, DEAL_AMT: amount }));
+      return Response.json({ success: true, result: { count: data.length, data } });
+    };
+    const { body } = await callWorker('https://clair-api.pages.dev/api/north-bound/overview?days=5');
+    assert.equal(body.dataSource, amount === null ? 'partial' : 'real');
+    assert.equal(body.data.dataSource, body.dataSource);
+    assert.equal(body.data.dealAmountCoverage, amount === null ? '0/2' : '2/2');
+    assert.equal(body.data.byDate[0].totalDealAmount, amount);
+    for (const r of body.data.dealFlows) {
+      assert.equal(r.dealAmount, amount);
+      assert.equal(r.netDealAmount, null);
+    }
+    assert.equal(body.netInflowDisclosed, false);
+  });
+}
 
 await test('静态配置：strategy-templates 15 条与 presets 5 条，且绝不标 real', async () => {
   const t = await callWorker('https://clair-api.pages.dev/api/strategy-templates');
@@ -1548,16 +1699,9 @@ for (const s of FIN_STATEMENTS) {
   await test(`${s.path} → 真实期数与字段（real 时 periods 非空、字段齐、无 0 值周期）`, async () => {
     const { body } = await callWorker(
       'https://clair-api.pages.dev' + s.path + '?symbol=600519&periods=2');
-    if (body.dataSource !== 'real') {
-      // 上游在测试环境不可达时允许诚实降级，但必须说清原因且不给任何数值
-      assert.deepEqual(body.data.periods, [], '不可用时 periods 必须为空数组');
-      assert.ok(typeof body.message === 'string' && /[\u4e00-\u9fa5]/.test(body.message),
-        '不可用时必须给中文原因');
-      return;
-    }
+    assert.equal(body.dataSource, 'real');
     const periods = body.data.periods;
-    assert.ok(periods.length > 0, 'real 态 periods 不应为空');
-    assert.ok(periods.length <= 2, `periods=2 时应最多 2 期，实际 ${periods.length}`);
+    assert.equal(periods.length, 2, '有足够年报时应按 periods 取两期');
     for (const p of periods) {
       assert.match(p.period, /^\d{4}-12-31$/, `报告期应为年报 YYYY-12-31，实际 ${p.period}`);
       for (const k of s.required) {
@@ -1569,15 +1713,21 @@ for (const s of FIN_STATEMENTS) {
       }
     }
     // 报告期倒序（与后端 sortTypes=-1 一致）
-    if (periods.length > 1) {
-      assert.ok(periods[0].period > periods[1].period, '多期应按报告期倒序');
-    }
+    assert.ok(periods[0].period > periods[1].period, '多期应按报告期倒序');
+  });
+
+  await test(`${s.path} → 上游不可达时不返回金额并说明原因`, async () => {
+    globalThis.fetch = async () => { throw new Error('上游不可达（桩）'); };
+    const { body } = await callWorker('https://clair-api.pages.dev' + s.path + '?symbol=600519&periods=2');
+    assert.equal(body.dataSource, 'unavailable');
+    assert.deepEqual(body.data.periods, [], '不可用时 periods 必须为空数组');
+    assert.match(body.message, /[\u4e00-\u9fa5]/, '不可用时必须给中文原因');
   });
 }
 
-await test('三表如实披露来源：真实值可回溯到上游（茅台 2025 年总资产 = 303,834,844,021.44 元）', async () => {
+await test('资产负债表映射保留既有 2025 年总资产样本 303,834,844,021.44 元', async () => {
   const { body } = await callWorker('https://clair-api.pages.dev/api/financials/balance-sheet?symbol=600519&periods=1');
-  if (body.dataSource !== 'real') return; // 上游不可达时不判失败
+  assert.equal(body.dataSource, 'real');
   const first = body.data.periods[0];
   assert.equal(first.period, '2025-12-31');
   // 该值来自 emweb zcfzbAjaxNew 的 TOTAL_ASSETS 字段，非任何估算/随机
@@ -1588,15 +1738,14 @@ await test('三表如实披露来源：真实值可回溯到上游（茅台 2025
 await test('缺参数取后端同一默认值：symbol=600519、periods=4', async () => {
   const { body } = await callWorker('https://clair-api.pages.dev/api/financials/balance-sheet');
   assert.equal(body.data.symbol, '600519', '默认标的应与后端一致为 600519');
-  if (body.dataSource === 'real') {
-    assert.ok(body.data.periods.length <= 4, `默认 periods=4，实际 ${body.data.periods.length}`);
-  }
+  assert.equal(body.dataSource, 'real');
+  assert.equal(body.data.periods.length, 4, '默认 periods=4');
 });
 
 await test('periods 上限 10：传 99 最多返回 10 期（与后端 Math.min(periods,10) 一致）', async () => {
   const { body } = await callWorker('https://clair-api.pages.dev/api/financials/balance-sheet?symbol=600519&periods=99');
-  if (body.dataSource !== 'real') return;
-  assert.ok(body.data.periods.length <= 10, `不应超过 10 期，实际 ${body.data.periods.length}`);
+  assert.equal(body.dataSource, 'real');
+  assert.equal(body.data.periods.length, 10, '有 11 期年报时，periods=99 应截到 10 期');
 });
 
 await test('上游无该标的 → 200 + unavailable + periods:[] + 中文原因（不 404、不给 0 周期）', async () => {
@@ -1615,7 +1764,8 @@ await test('summary 与三表自洽：summary.balanceSheet.totalAssets 与 balan
     callWorker('https://clair-api.pages.dev/api/financials/summary?symbol=600519'),
     callWorker('https://clair-api.pages.dev/api/financials/balance-sheet?symbol=600519&periods=1'),
   ]);
-  if (summary.body.dataSource !== 'real' || bs.body.dataSource !== 'real') return;
+  assert.equal(summary.body.dataSource, 'real');
+  assert.equal(bs.body.dataSource, 'real');
   assert.equal(summary.body.data.balanceSheet.totalAssets, bs.body.data.periods[0].totalAssets,
     '同一标的同一报告期，摘要与报表端点必须给出同一数值（两处取值源应同为 emweb F10）');
   for (const k of ['balanceSheet', 'incomeStatement', 'cashFlow', 'indicators']) {
@@ -1644,19 +1794,13 @@ await test('factor-series → 200（不再是 404）+ real 时四因子齐全、
     'https://clair-api.pages.dev/api/financials/factor-series?symbol=600519&periods=4');
   assert.equal(status, 200, `期望 200，实际 ${status}（404 会让因子实验室恒显示「财务因子未接入」）`);
   assert.notEqual(body.error, 'Not found', '不得再返回路由未命中的 404 体');
-  assert.ok(['real', 'unavailable'].includes(body.dataSource),
-    `dataSource 应为 real/unavailable，实际 ${body.dataSource}`);
+  assert.equal(body.dataSource, 'real');
   assert.equal(body.data.dataSource, body.dataSource, '顶层与 data 内 dataSource 必须一致');
   assert.equal(body.data.symbol, '600519');
   assert.ok(Array.isArray(body.data.periods), 'data.periods 必须是数组');
-  if (body.dataSource !== 'real') {
-    assert.equal(body.data.periods.length, 0, '不可用时 periods 必须为空（不塞 0 值周期）');
-    assert.ok(/[\u4e00-\u9fa5]/.test(body.message || ''), '不可用时必须给中文原因');
-    return;
-  }
   const periods = body.data.periods;
-  assert.ok(periods.length > 0, 'real 态 periods 不应为空');
-  assert.ok(periods.length <= 4, `periods=4 时应最多 4 期，实际 ${periods.length}`);
+  assert.equal(periods.length, 2, '仅有两期年报有对应收盘价');
+  assert.deepEqual(periods.map((p) => p.date), ['2024-12-31', '2025-12-31']);
   for (const p of periods) {
     assert.match(p.date, /^\d{4}-12-31$/, `报告期应为年报 YYYY-12-31，实际 ${p.date}`);
     for (const k of ['ep', 'bp', 'roe', 'revenueGrowth', 'profitGrowth']) {
@@ -1699,19 +1843,19 @@ async function callWorkerWithEnv(url, init, env) {
   return { status: res.status, body };
 }
 
-// 确定性腾讯行情桩：每只票价格 100 / 昨收 99 / 涨幅 +1.01% / PE 20 / PB 2.00。
-function fakeQuoteLine(sym) {
+// 腾讯 GBK 快照。测试名称用原始字节，调用方以 latin1 写回，交给 Worker 解码。
+function fakeQuoteLine(sym, falling = false) {
   const digits = sym.slice(2);
   const p = new Array(50).fill('0');
   p[0] = '1';
-  p[1] = '测试' + digits;
+  p[1] = '\xb2\xe2\xca\xd4' + digits; // 测试
   p[2] = digits;
-  p[3] = '100.00';
+  p[3] = falling ? '98.00' : '100.00';
   p[4] = '99.00';
   p[5] = '99.50';
   p[6] = '123456';
   p[30] = '20261104150000';
-  p[32] = '1.01';
+  p[32] = falling ? '-1.01' : '1.01';
   p[33] = '101.00';
   p[34] = '98.00';
   p[37] = '12345.6';
@@ -1732,7 +1876,7 @@ async function withStubbedMarketFetch(fn) {
     const u = String(input);
     if (u.startsWith('https://qt.gtimg.cn/q=')) {
       const syms = u.slice('https://qt.gtimg.cn/q='.length).split(',');
-      const text = syms.map(fakeQuoteLine).join('\n');
+      const text = syms.map((sym) => fakeQuoteLine(sym)).join('\n');
       return new Response(Buffer.from(text, 'latin1'), { status: 200 });
     }
     if (u.startsWith('https://web.ifzq.gtimg.cn/')) {
@@ -1885,7 +2029,7 @@ async function withStubbedTencentQuotes(lineFactory, fn) {
     const u = String(input);
     if (u.startsWith('https://qt.gtimg.cn/q=')) {
       const syms = u.slice('https://qt.gtimg.cn/q='.length).split(',').filter(Boolean);
-      const text = syms.map(lineFactory).filter((x) => x !== null && x !== undefined).join('\n');
+      const text = syms.map((sym) => lineFactory(sym)).filter((x) => x !== null && x !== undefined).join('\n');
       return new Response(Buffer.from(text, 'latin1'), { status: 200 });
     }
     return original(input, init);
@@ -1939,7 +2083,7 @@ function retiredQuoteLine(sym) {
   const digits = sym.slice(2);
   const p = new Array(50).fill('0');
   p[0] = '1';
-  p[1] = '退市' + digits;
+  p[1] = '\xcd\xcb\xca\xd0' + digits; // 退市（GBK）
   p[2] = digits;
   p[3] = '5.29';   // price == prevClose（定格）
   p[4] = '5.29';
@@ -2131,8 +2275,8 @@ await test('日 K：833171 走东财 secid 0.<code>，返回真实 K 线且标 s
   const { status, body } = await callWorker('https://clair-api.pages.dev/api/stocks/833171/kline?limit=20');
   assert.equal(status, 200);
   assert.ok(body.data.count > 0, `应有 K 线，实际 count=${body.data.count}`);
-  assert.ok(['eastmoney', 'sina', 'tencent'].includes(body.data.source), `source 应注明来源，实际 ${body.data.source}`);
-  assert.ok(body.data.quotes[0].tradeDate < '2026-11-04', '首根应早于今日，不是伪造');
+  assert.equal(body.data.source, 'eastmoney', '腾讯与新浪均为空，应回退到东财');
+  assert.equal(body.data.quotes[0].tradeDate, '2025-09-30');
 });
 
 await test('920 段新代码同样可解析（920002 万达轴承）', async () => {
@@ -2413,7 +2557,7 @@ async function withStubbedAiChatFetch(fn, opts = {}) {
     const u = String(input);
     if (u.startsWith('https://qt.gtimg.cn/q=')) {
       const syms = u.slice('https://qt.gtimg.cn/q='.length).split(',').filter(Boolean);
-      return new Response(Buffer.from(syms.map(fakeQuoteLine).join('\n'), 'latin1'), { status: 200 });
+      return new Response(Buffer.from(syms.map((sym) => fakeQuoteLine(sym)).join('\n'), 'latin1'), { status: 200 });
     }
     if (u.startsWith('https://api.deepseek.com/')) {
       const payload = JSON.parse(init.body);
