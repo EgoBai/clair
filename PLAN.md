@@ -92,7 +92,7 @@
 | N1-1 高级筛选器字段对齐 ✅ | 实测 L3 基线（543859398）已把 11 个基本面字段全对齐（f.*、ALLOWED、SELECT、NULLS LAST）；本轮补 28 例 E3 验证（advancedScreenerFundamentals 12→40） | 40/40 绿（临时删映射红 26 例→恢复绿 40）；tsc 0 / 门禁 0 |
 | N1-2 字段目录与旧模板诚实解释 | `/screener/indicator-conditions` 探活库；模板字段缺值/缺列在 UI 显示原因 | 对应 e2e/单测；无「可选必空」字段 |
 | N1-3 证据时点加强（M1 起步） | 证据含披露日/公告日/抓取时刻；按「当时可见」查询（未来披露不可穿越）；历史版本不可改写回归 | 跨报告期样本 as-of 查询正确；旧引用可读 |
-| N1-4 会话持久化 | refresh token/吊销 jti 落库（现进程内存，重启掉登录）；logout/refresh 语义不变 | 进程重启后 refresh 可用、旧 jti 仍拒；E3 |
+| N1-4 会话持久化 ✅ | 2026-12-19 完成（分支 `feat/n1-4-auth-session-persistence`，提交 a2e380b1c + b4fc15bc6，待主线集成）：刷新令牌只存 SHA-256 摘要、旧去新来同事务原子轮换；登出撤销 jti 先落库后写内存，重启回载未过期记录；存储故障返回 503。验证：契约测试 10 例；真实 PG + 真实进程三次重启（旧 accessToken 仍拒、旧 refresh 单次、链式 refresh 可用）与故障注入（登出/取旧行/写新行失败均可重试恢复）；后端全量 135 文件 2317 passed / 11 skipped，tsc 0；独立复验通过。残余：注册半成功、自动化未含真实 PG 契约、多实例共享库不支持 |
 | N1-5 数据健康可观测 | `data:validate` 结果接入 `/api/health` 或 data-freshness 端点（latestDate/lag/missingDays） | curl 可见字段；前端可读 |
 | N1-6 评测与 AI 引用（M3 准备） | 引用证据 ID 到回答；评分新版本并列旧口径；不追旧成绩 | 新报告落盘且旧 499/500 原样保留 |
 
