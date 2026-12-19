@@ -384,14 +384,16 @@ export class DataSyncService {
           // 修复前：这里拿到 fromCache() 的旧行情后照常写库并计入 quotesSaved，
           // 行情页因此显示旧数据，而接口与状态都看不出任何异常。
           // 判据取两处（结构上互为兜底）：meta 口径 + 每条数据自带的 stale 标记。
-          const isStaleBatch =
-            fetched.dataSource !== 'real' || quotes.some((q) => q.stale === true);
-          if (isStaleBatch) {
-            staleBatches++;
-            result.staleSkipped += quotes.length;
-            if (fetched.staleAsOf) result.staleAsOf = fetched.staleAsOf;
+          const isCacheReplay =
+            fetched.dataSource === 'stale' || quotes.some((q) => q.stale === true);
+          if (isCacheReplay || fetched.dataSource !== 'real') {
+            if (isCacheReplay) {
+              staleBatches++;
+              result.staleSkipped += quotes.length;
+              if (fetched.staleAsOf) result.staleAsOf = fetched.staleAsOf;
+            }
             result.errors.push(
-              fetched.dataSource === 'stale'
+              isCacheReplay
                 ? `降级态跳过写库：缓存快照 ${quotes.length} 条（asOf=${fetched.staleAsOf ?? '未知'}），未计入 quotesSaved`
                 : `上游未返回可用行情，跳过写库（${quotes.length} 条）`,
             );
