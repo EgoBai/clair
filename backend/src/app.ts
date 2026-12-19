@@ -70,7 +70,8 @@ import aiMarketPulseRouter from './api/ai-market-pulse';
 import factorRouter from './api/factors';
 import futureValueRouter from './routes/futureValue';
 import { wsService } from './websocket/server';
-import { dataSyncService } from './data-sync/DataSyncService';
+import { collectionError } from './data-sync/collectionError';
+import { dataSyncService, type SyncResult } from './data-sync/DataSyncService';
 import { apiRateLimit, syncRateLimit, tokenRefreshRateLimit } from './middleware/rateLimit';
 import { csrfTokenEndpoint } from './middleware/csrf';
 import { enhancedSecurityHeaders } from './middleware/securityHeaders';
@@ -476,23 +477,31 @@ app.get('/health', async (_req, res) => {
 });
 
 // ==================== 数据同步API（严格限流）====================
+async function sendSyncResult(res: import('express').Response, run: () => Promise<SyncResult>, realtime = false) {
+  try {
+    const result = await run();
+    if (!result.success || (realtime && result.auditWritten !== true)) {
+      const message = realtime ? '实时行情或采集审计不完整' : 'K 线同步未全部完成';
+      res.status(503).json({ success: false, dataSource: result.dataSource, data: result, message });
+      return;
+    }
+    sendSuccess(res, result);
+  } catch (error) {
+    res.status(503).json({ success: false, dataSource: 'unavailable', message: collectionError(error) });
+  }
+}
+
 app.post('/api/sync/realtime', syncRateLimit, asyncHandler(async (_req, res) => {
   if (dataSyncService.isSyncing()) {
     return sendConflict(res, '同步任务正在运行中');
   }
-  const result = await dataSyncService.syncRealtimeQuotes();
-  if (!result.success || result.auditWritten === false) {
-    res.status(503).json({ success: false, data: result, message: '实时行情或采集审计不完整' });
-    return;
-  }
-  sendSuccess(res, result);
+  await sendSyncResult(res, () => dataSyncService.syncRealtimeQuotes(), true);
 }));
 
 app.post('/api/sync/kline/:symbol', syncRateLimit, asyncHandler(async (req, res) => {
   const { symbol } = req.params;
   const days = parseInt(req.query.days as string) || 120;
-  const result = await dataSyncService.syncKLineData(symbol, days);
-  sendSuccess(res, result);
+  await sendSyncResult(res, () => dataSyncService.syncKLineData(symbol, days));
 }));
 
 // 同步状态查询

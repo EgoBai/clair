@@ -4,6 +4,7 @@
  */
 
 import { LOCAL_PG_QUERY, requireLocalPostgres } from '../db/localPostgres';
+import { collectionError } from './collectionError';
 import { normalizeVolumeToLots, parseExDividend, type ExDividendInfo } from './quoteUnits';
 export type { ExDividendInfo } from './quoteUnits';
 import axios from 'axios';
@@ -11,7 +12,7 @@ import * as iconv from 'iconv-lite';
 import { db } from '../db/dbFactory';
 import { getInMemoryDb } from '../db/InMemoryDatabase';
 import { wsService } from '../websocket/server';
-import { calendarPrecisionOfYear, dateInMarketTz, isTradingDay } from '../utils/tradingCalendar';
+import { calendarPrecisionOfYear, dateInMarketTz, isTradingDay, prevTradingDay } from '../utils/tradingCalendar';
 import { WAN_TO_YUAN } from '../utils/turnoverUnit';
 // 诚实词表单一真源：real | partial | stale | demo | unavailable（不得自创新词）。
 // 仅类型导入，编译期擦除，不引入运行时依赖。
@@ -75,7 +76,11 @@ function deriveCollectionAuditStatus(
 export interface SyncState {
   running: boolean;
   lastSyncAt: string | null;
-  lastSyncCount: number;
+  lastSyncCount: number | null;
+  /** 最近一次实际收盘核验的完成时间和结果。核验失败时新增量未知。 */
+  lastCloseAt: string | null;
+  lastCloseVerified: boolean | null;
+  lastCloseInserted: number | null;
   lastSyncError: string | null;
   totalSyncs: number;
   nextSyncAt: number | null;  // timestamp ms
@@ -142,6 +147,24 @@ export interface RawQuoteData {
    * 真实请求解析出的行情**不带**该字段。
    */
   stale?: boolean;
+}
+
+type KLineResult = SyncResult & { unchanged: number };
+type KLineBatch = { rows: RawKLineData[]; badDates: number; badFields: number; duplicates: number };
+
+function newKLineResult(): KLineResult {
+  return {
+    success: false, stocksCreated: 0, quotesSaved: 0, unchanged: 0, errors: [], duration: 0,
+    dataSource: 'unavailable', staleAsOf: null, staleSkipped: 0,
+  };
+}
+
+function finishKLine(result: KLineResult, start: number): KLineResult {
+  const received = result.quotesSaved + result.unchanged;
+  result.success = received > 0 && !result.errors.length;
+  result.dataSource = !received ? 'unavailable' : result.success ? 'real' : 'partial';
+  result.duration = Date.now() - start;
+  return result;
 }
 
 export interface RawKLineData {
@@ -218,11 +241,15 @@ export class DataSyncService {
   private isRunning: boolean = false;
   private initialTimer: ReturnType<typeof setTimeout> | null = null;
   private closeCheckAfter = 0;
+  private lastCloseError: string | null = null;
   private syncTimer: ReturnType<typeof setInterval> | null = null;
   private syncState: SyncState = {
     running: false,
     lastSyncAt: null,
-    lastSyncCount: 0,
+    lastSyncCount: null,
+    lastCloseAt: null,
+    lastCloseVerified: null,
+    lastCloseInserted: null,
     lastSyncError: null,
     totalSyncs: 0,
     nextSyncAt: null,
@@ -300,33 +327,73 @@ export class DataSyncService {
     return { ...this.syncState, running: this.isRunning || this.syncState.running };
   }
 
+  /** 仅在调用方已确认本机库后核验收盘。两路独立，保留实时写入量与各自的失败原因。 */
+  async runCollection(checkClose: boolean) {
+    if (process.env.CLAIR_SYNC_MODE === 'off') throw Error('行情写入已关闭');
+    let realtime: SyncResult | null = null;
+    const errors: string[] = [];
+    try {
+      realtime = await this.syncRealtimeQuotes();
+      if (!realtime.success) errors.push(realtime.errors[0] || '实时行情未完成');
+      if (realtime.auditWritten !== true) errors.push('实时采集审计未写入');
+    } catch (error) {
+      errors.push(`实时采集失败：${collectionError(error)}`);
+    }
+
+    let close: Awaited<ReturnType<typeof import('./ensureClose').ensureClose>> | null = null;
+    let closeError: string | null = null;
+    if (checkClose) {
+      try {
+        const { ensureClose } = await import('./ensureClose');
+        close = await ensureClose(db.connection);
+        if (!close.verified) throw Error('收盘复核失败');
+      } catch (error) {
+        closeError = `收盘核验失败：${collectionError(error)}`;
+      }
+    }
+    return { realtime, realtimeError: errors.join('；') || null, close, closeError };
+  }
+
+  // 写入前先核实数据库身份。失败时不得进入会写采集审计的异常处理路径。
+  private async requireLocalTarget(): Promise<void> {
+    const { rows } = await db.connection.raw(LOCAL_PG_QUERY);
+    requireLocalPostgres(rows?.[0]);
+  }
+
   private async runScheduledSync(): Promise<void> {
     if (this.syncState.running || this.isRunning || process.env.CLAIR_SYNC_MODE === 'off') return;
+    const full = process.env.CLAIR_SYNC_MODE === 'full';
+    this.syncState.running = true;
     try {
-      this.syncState.running = true;
-      if (process.env.CLAIR_SYNC_MODE === 'full') {
-        const { rows } = await db.connection.raw(LOCAL_PG_QUERY);
-        requireLocalPostgres(rows[0]);
+      await this.requireLocalTarget();
+      const checkClose = full && Date.now() >= this.closeCheckAfter;
+      const { realtime, realtimeError, close, closeError } = await this.runCollection(checkClose);
+      if (checkClose) {
+        // 限频从核验结束算起。退避期间实时成功不能清掉尚未复验的收盘故障。
+        this.lastCloseError = closeError;
+        this.syncState.lastCloseAt = new Date().toISOString();
+        this.syncState.lastCloseVerified = close?.verified === true;
+        this.syncState.lastCloseInserted = close?.verified ? close.inserted : null;
+        this.closeCheckAfter = Date.now() + (closeError ? 60 : 15) * 60 * 1000;
       }
-      const result = await this.syncRealtimeQuotes();
       this.syncState.lastSyncAt = new Date().toISOString();
-      this.syncState.lastSyncCount = result.quotesSaved;
-      this.syncState.lastSyncError = result.errors.length > 0 ? result.errors[0] : null;
-      if (result.auditWritten === false) this.syncState.lastSyncError = '行情已尝试，采集审计未写入';
-      if (process.env.CLAIR_SYNC_MODE === 'full' && Date.now() >= this.closeCheckAfter) {
-        // 故障时限频，不在每次五分钟轮询中重复下载全市场。
-        this.closeCheckAfter = Date.now() + 60 * 60 * 1000;
-        const { ensureClose } = await import('./ensureClose');
-        await ensureClose(db.connection);
-        this.closeCheckAfter = Date.now() + 15 * 60 * 1000;
-      }
+      this.syncState.lastSyncCount = realtime?.quotesSaved ?? null;
+      this.syncState.dataSource = realtime?.dataSource ?? 'unavailable';
+      this.syncState.staleAsOf = realtime?.staleAsOf ?? null;
+      this.syncState.lastSyncError = [realtimeError, full && this.lastCloseError]
+        .filter(Boolean).join('；') || null;
       this.syncState.totalSyncs++;
-      this.syncState.nextSyncAt = Date.now() + this.syncState.intervalSeconds * 1000;
-      console.log(`[DataSync] 定时同步完成: ${result.quotesSaved} 条, ${result.errors.length} 错误`);
+      const summary = {
+        quotesSaved: this.syncState.lastSyncCount,
+        ...(checkClose ? { inserted: this.syncState.lastCloseInserted, verified: this.syncState.lastCloseVerified } : {}),
+      };
+      if (this.syncState.lastSyncError) console.warn('[DataSync] 定时同步不完整', this.syncState.lastSyncError, summary);
+      else console.log('[DataSync] 定时同步完成', summary);
     } catch (error) {
-      this.syncState.lastSyncError = (error as Error).message;
-      console.error('[DataSync] 定时同步失败:', error);
+      this.syncState.lastSyncError = collectionError(error);
+      console.error('[DataSync] 定时同步失败:', this.syncState.lastSyncError);
     } finally {
+      this.syncState.nextSyncAt = Date.now() + this.syncState.intervalSeconds * 1000;
       this.syncState.running = false;
     }
   }
@@ -336,6 +403,7 @@ export class DataSyncService {
    */
   async syncRealtimeQuotes(symbols?: string[]): Promise<SyncResult> {
     if (process.env.CLAIR_SYNC_MODE === 'off') throw Error('行情写入已关闭');
+    await this.requireLocalTarget();
     if (this.isRunning) {
       const busyResult: SyncResult = {
         success: false,
@@ -346,6 +414,7 @@ export class DataSyncService {
         dataSource: this.syncState.dataSource,
         staleAsOf: this.syncState.staleAsOf,
         staleSkipped: 0,
+        unchanged: 0,
       };
       // 提前返回路径也必须记账（跳过 ≠ 没发生），写审计失败不阻塞返回
       busyResult.auditWritten = await this.writeCollectionAudit('skipped', busyResult);
@@ -369,6 +438,7 @@ export class DataSyncService {
     result.unchanged = 0;
     let realBatches = 0;
     let staleBatches = 0;
+    const observedDates = new Set<string>();
 
     try {
       const targetSymbols = symbols || await this.getDefaultSymbols();
@@ -379,19 +449,22 @@ export class DataSyncService {
         try {
           const fetched = await this.fetchTencentQuotesWithMeta(batch);
           const quotes = fetched.quotes;
+          for (const quote of quotes) observedDates.add(quote.sessionDate);
 
           // ── 诚实红线：降级/缓存回放的旧快照**绝不写库、绝不推送、绝不计数** ──
           // 修复前：这里拿到 fromCache() 的旧行情后照常写库并计入 quotesSaved，
           // 行情页因此显示旧数据，而接口与状态都看不出任何异常。
           // 判据取两处（结构上互为兜底）：meta 口径 + 每条数据自带的 stale 标记。
-          const isStaleBatch =
-            fetched.dataSource !== 'real' || quotes.some((q) => q.stale === true);
-          if (isStaleBatch) {
-            staleBatches++;
-            result.staleSkipped += quotes.length;
-            if (fetched.staleAsOf) result.staleAsOf = fetched.staleAsOf;
+          const isCacheReplay =
+            fetched.dataSource === 'stale' || quotes.some((q) => q.stale === true);
+          if (isCacheReplay || fetched.dataSource !== 'real') {
+            if (isCacheReplay) {
+              staleBatches++;
+              result.staleSkipped += quotes.length;
+              if (fetched.staleAsOf) result.staleAsOf = fetched.staleAsOf;
+            }
             result.errors.push(
-              fetched.dataSource === 'stale'
+              isCacheReplay
                 ? `降级态跳过写库：缓存快照 ${quotes.length} 条（asOf=${fetched.staleAsOf ?? '未知'}），未计入 quotesSaved`
                 : `上游未返回可用行情，跳过写库（${quotes.length} 条）`,
             );
@@ -498,7 +571,7 @@ export class DataSyncService {
                 });
               } catch (e) { console.warn('[DataSync] WebSocket推送失败:', e); }
             } catch (error) {
-              result.errors.push(`保存失败 ${quote.symbol}: ${(error as Error).message}`);
+              result.errors.push(`保存失败 ${quote.symbol}: ${collectionError(error)}`);
             }
           }
 
@@ -507,7 +580,7 @@ export class DataSyncService {
             await this.delay(500);
           }
         } catch (error) {
-          result.errors.push(`批量获取失败: ${(error as Error).message}`);
+          result.errors.push(`批量获取失败: ${collectionError(error)}`);
         }
       }
 
@@ -527,9 +600,8 @@ export class DataSyncService {
         result.dataSource = 'unavailable';
       }
     } catch (error) {
-      result.errors.push(`同步失败: ${(error as Error).message}`);
+      result.errors.push(`同步失败: ${collectionError(error)}`);
     } finally {
-      this.isRunning = false;
       result.duration = Date.now() - startTime;
       // 同步状态对外暴露同一口径（上游恢复后自然回到 real）
       this.syncState.dataSource = result.dataSource;
@@ -540,7 +612,13 @@ export class DataSyncService {
 
       // D3 采集审计：真实采集路径每次运行后向 collection_logs 写一行。
       // 放在 finally 里保证任何返回路径都记账；写失败只 warn，不阻塞主流程。
-      result.auditWritten = await this.writeCollectionAudit(deriveCollectionAuditStatus(result), result);
+      try {
+        result.auditWritten = await this.writeCollectionAudit(
+          deriveCollectionAuditStatus(result), result, [...observedDates].sort(),
+        );
+      } finally {
+        this.isRunning = false;
+      }
     }
 
     return result;
@@ -554,7 +632,8 @@ export class DataSyncService {
    */
   private async writeCollectionAudit(
     status: CollectionAuditStatus,
-    result: Pick<SyncResult, 'dataSource' | 'quotesSaved' | 'errors' | 'duration'>,
+    result: SyncResult,
+    sessionDates: string[] = [],
   ): Promise<boolean> {
     try {
       let errorMessage =
@@ -562,7 +641,19 @@ export class DataSyncService {
       if (errorMessage === null && status === 'failed') {
         errorMessage = `采集未写入任何记录（dataSource=${result.dataSource}，quotesSaved=${result.quotesSaved}）`;
       }
+      // 实时旁路不迁移旧库，仅记录上游日期与汇总，不能拿它充当收盘日覆盖凭证。
+      const hasDetails = await db.connection.schema?.hasColumn('collection_logs', 'details');
+      const details = {
+        sessionDates,
+        dataSource: result.dataSource,
+        quotesSaved: result.quotesSaved,
+        unchanged: result.unchanged,
+        staleSkipped: result.staleSkipped,
+        errorCount: result.errors.length,
+        skipReason: status === 'skipped' ? (result.unchanged ? 'already_verified' : 'busy') : null,
+      };
       await db.connection('collection_logs').insert({
+        ...(hasDetails ? { details: JSON.stringify(details) } : {}),
         source: 'tencent',
         status,
         records_count: result.quotesSaved,
@@ -573,7 +664,7 @@ export class DataSyncService {
     } catch (error) {
       console.warn(
         '[DataSync] 采集审计写入 collection_logs 失败（不阻塞主流程）:',
-        (error as Error).message,
+        collectionError(error),
       );
       return false;
     }
@@ -582,35 +673,28 @@ export class DataSyncService {
   /**
    * 从腾讯API获取K线数据并同步到数据库
    */
-  async syncKLineData(symbol: string, days: number = 120): Promise<SyncResult> {
+  async syncKLineData(symbol: string, days: number = 120): Promise<KLineResult> {
     if (process.env.CLAIR_SYNC_MODE === 'off') throw Error('行情写入已关闭');
+    await this.requireLocalTarget();
     const startTime = Date.now();
-    const result: SyncResult = {
-      success: false,
-      stocksCreated: 0,
-      quotesSaved: 0,
-      errors: [],
-      duration: 0,
-      // K线走的是另一个端点，与实时行情的降级态无关；成功即真实来源
-      dataSource: 'unavailable',
-      staleAsOf: null,
-      staleSkipped: 0,
-    };
+    const result = newKLineResult();
 
     try {
-      const klineData = await this.fetchTencentKLine(symbol, days);
+      const { rows: klineData, badDates, badFields, duplicates } = await this.fetchTencentKLine(symbol, days);
+      if (duplicates) result.errors.push(`跳过 ${duplicates} 行日期重复的K线数据`);
+      if (badFields) result.errors.push(`跳过 ${badFields} 行字段缺失或非法的K线数据`);
       const stock = await db.getStockBySymbol(symbol);
 
       if (!stock) {
         result.errors.push(`股票不存在: ${symbol}`);
-        return result;
+        return finishKLine(result, startTime);
       }
 
-      // 前收盘基准：K 线响应按日期升序，`prevClose` = 上一交易日的收盘价。
+      // 只用紧邻上一交易日的收盘价作为基准。
       // 首行没有前收盘（响应窗口被截断），此时涨跌额无意义 —— 留null，不拿开盘价顶替。
-      let prevClose: number | null = null;
+      let previous: RawKLineData | null = null;
       let skippedNonTrading = 0;
-      let skippedBadDate = 0;
+      let skippedBadDate = badDates;
       let skippedNoPrevClose = 0;
 
       for (const kline of klineData) {
@@ -642,6 +726,8 @@ export class DataSyncService {
           // 除权除息日的涨跌基准在交易所口径下不是上一交易日收盘，而是除权参考价：
           //   参考价 = (上一收盘 − 每股派息) ÷ (1 + 每股送转比例)，再舍入到 2 位
           // 直接用上一收盘会算出假腰斩（实测 300980「10转4股」错算 −30.22%，正确 −2.32%）。
+          // 被拒收、停牌或上游漏日后，不能把更早的价格当成上一交易日的收盘。
+          const prevClose = previous?.tradeDate === prevTradingDay(kline.tradeDate) ? previous.closePrice : null;
           let basePrice: number | null = prevClose;
           if (prevClose !== null && kline.exDividend) {
             const { cashPerShare, shareRatio } = kline.exDividend;
@@ -657,9 +743,10 @@ export class DataSyncService {
           // ── 振幅基数：普通交易日用开盘价，除权日用除权参考价 ──
           // 库内既有锚点实测：300980@09-30 = (16.69−15.87)/16.36 = 5.0122（用参考价），
           // 若用开盘价 16.63 会得 4.9308 —— 口径不符。
-          const amplitudeBase = basePrice !== null && basePrice > 0 ? basePrice : kline.openPrice;
+          const amplitudeBase = kline.exDividend && basePrice === null ? null
+            : basePrice !== null && basePrice > 0 ? basePrice : kline.openPrice;
           const amplitude =
-            amplitudeBase > 0 ? ((kline.highPrice - kline.lowPrice) / amplitudeBase) * 100 : null;
+            amplitudeBase !== null && amplitudeBase > 0 ? ((kline.highPrice - kline.lowPrice) / amplitudeBase) * 100 : null;
 
           if (change === null) {
             // 首行无前收盘：仍写入 OHLCV，但涨跌口径留 NULL，不编造
@@ -685,14 +772,22 @@ export class DataSyncService {
             pbRatio: null,
           }, true);
 
-          prevClose = kline.closePrice;
-          if (saved === null) result.unchanged = (result.unchanged ?? 0) + 1;
-          else result.quotesSaved++;
-        } catch (error) {
-          // 忽略重复数据错误
-          if (!(error as Error).message?.includes('duplicate')) {
-            result.errors.push(`保存K线失败: ${(error as Error).message}`);
+          if (saved === null) {
+            // ON CONFLICT DO NOTHING 只说明没写入，须确认库内同日收盘价再沿用。
+            const stored = await db.getDailyQuotes(stock.id, tradeDate, tradeDate);
+            if (stored.length !== 1 || stored[0].closePrice !== kline.closePrice) {
+              result.errors.push(`${symbol} ${kline.tradeDate} 已有收盘价与上游不符或无法核实`);
+              previous = null;
+              continue;
+            }
+            result.unchanged++;
+          } else {
+            result.quotesSaved++;
           }
+          previous = kline;
+        } catch (error) {
+          // 只有数据库明确返回 null 才能计作未变更，其他冲突不能吞掉。
+          result.errors.push(`保存K线失败: ${collectionError(error)}`);
         }
       }
 
@@ -706,62 +801,20 @@ export class DataSyncService {
       }
       if (skippedNoPrevClose > 0) {
         console.warn(
-          `[DataSync] ${symbol} ${skippedNoPrevClose} 行缺少前收盘基准（响应窗口首行），涨跌额/幅留 NULL`,
+          `[DataSync] ${symbol} ${skippedNoPrevClose} 行缺少前收盘基准（窗口首行或缺口），涨跌额/幅留 NULL`,
         );
       }
-
-      const received = result.quotesSaved + (result.unchanged ?? 0);
-      result.success = received > 0 && result.errors.length === 0;
-      result.dataSource = !received ? 'unavailable' : result.errors.length ? 'partial' : 'real';
     } catch (error) {
-      result.errors.push(`K线同步失败: ${(error as Error).message}`);
-    } finally {
-      result.duration = Date.now() - startTime;
+      result.errors.push(`K线同步失败: ${collectionError(error)}`);
     }
-
-    return result;
-  }
-
-  /**
-   * 批量同步多只股票的K线数据
-   */
-  async syncMultipleKLineData(symbols: string[], days: number = 120): Promise<SyncResult> {
-    const startTime = Date.now();
-    const result: SyncResult = {
-      success: false,
-      stocksCreated: 0,
-      quotesSaved: 0,
-      errors: [],
-      duration: 0,
-      dataSource: 'unavailable',
-      staleAsOf: null,
-      staleSkipped: 0,
-    };
-
-    for (const symbol of symbols) {
-      try {
-        const singleResult = await this.syncKLineData(symbol, days);
-        result.quotesSaved += singleResult.quotesSaved;
-        result.errors.push(...singleResult.errors);
-
-        // 请求间延迟，避免被限流
-        await this.delay(300);
-      } catch (error) {
-        result.errors.push(`同步 ${symbol} 失败: ${(error as Error).message}`);
-      }
-    }
-
-    result.success = result.quotesSaved > 0;
-    result.dataSource = result.quotesSaved > 0 ? 'real' : 'unavailable';
-    result.duration = Date.now() - startTime;
-    return result;
+    return finishKLine(result, startTime);
   }
 
   /**
    * 获取同步状态
    */
   isSyncing(): boolean {
-    return this.isRunning;
+    return this.isRunning || this.syncState.running;
   }
 
   /**
@@ -944,7 +997,7 @@ export class DataSyncService {
 
       console.error(
         `[DataSync] 腾讯API请求失败 (${this.tencentFailureCount}/${this.MAX_CONSECUTIVE_FAILURES}):`,
-        (error as Error).message
+        collectionError(error)
       );
 
       // 连续失败达到阈值：自动降级
@@ -988,7 +1041,7 @@ export class DataSyncService {
    * 逐个尝试 {@link KLINE_ENDPOINTS}，任一成功即返回；WAF 拦截页（HTML/501）
    * 同样视为该端点失败继续降级。全部失败才抛错——**绝不返回空数组冒充成功**。
    */
-  private async fetchTencentKLine(symbol: string, days: number): Promise<RawKLineData[]> {
+  private async fetchTencentKLine(symbol: string, days: number): Promise<KLineBatch> {
     const tencentSymbol = this.toTencentSymbol(symbol);
     // 末位 fq 留空 = 不复权（切勿填 qfq/hfq，否则与本库口径冲突）
     const param = `${tencentSymbol},day,,,${days},`;
@@ -1016,12 +1069,12 @@ export class DataSyncService {
         }
 
         const parsed = this.parseKLineResponse(body, symbol);
-        if (parsed.length === 0) {
-          throw new Error('解析后0 行（响应结构异常或该窗口无数据）');
+        if (!parsed.rows.length) {
+          throw new Error(`无可用K线（非法日期 ${parsed.badDates} 行，字段异常 ${parsed.badFields} 行，日期重复 ${parsed.duplicates} 行）`);
         }
         return parsed;
       } catch (error) {
-        const msg = error instanceof Error ? error.message : String(error);
+        const msg = collectionError(error);
         failures.push(`${new URL(url).host}: ${msg}`);
         console.warn(`[DataSync] K线端点失败，降级重试 (${new URL(url).host}): ${msg}`);
       }
@@ -1171,74 +1224,68 @@ export class DataSyncService {
    * ```
    * 旧实现把 index 6喂给 `parseFloat` → NaN → 成交额恒为 0（P0-QFQ 附带缺陷）。
    */
-  private parseKLineResponse(data: any, symbol: string): RawKLineData[] {
-    const result: RawKLineData[] = [];
-
-    try {
-      //响应 key 用腾讯原样给的带市场前缀形式（`sh601390`）。刻意**不**查 `qfq${symbol}`：
-      // 那是前复权响应的 key，本库存不复权，查它等于把两种口径混在一起（正是 P0-QFQ 根因）。
-      const stockData = data?.data?.[this.toTencentSymbol(symbol)] || data?.data?.[symbol];
-      // 只认不复权的 `day`。**刻意不接受 `qfqday`**：
-      // 上游一旦返回前复权（key 为 qfqday），宁可当解析失败降级到别的口径，也不静默混库。
-      const dayData = stockData?.day;
-
-      if (!dayData) return result;
-
-      for (const item of dayData) {
-        if (!Array.isArray(item) || item.length < 5) continue;
-
-        const tradeDate = typeof item[0] === 'string' ? item[0].trim() : '';
-        // 复用 sessionDateToLocalNoon 做校验：它同时检查格式与「是否真实存在的日历日」，
-        // 故 `2026-13-45` 这类能过正则但非法的日期也会被拒。校验不过即丢弃，**不退回本地时钟**。
-        try {
-          sessionDateToLocalNoon(tradeDate);
-        } catch {
-          console.warn(
-            `[DataSync] ${symbol} K线行日期非法（item[0]=${JSON.stringify(item[0])}），丢弃该行`,
-          );
-          continue;
-        }
-
-        const k = (idx: number): number => {
-          const v = parseFloat(item[idx]);
-          return Number.isFinite(v) ? v : 0;
-        };
-
-        // 成交额单位：上游万元 → 本库元（daily_quotes.turnover 与实时行情路径同口径）
-        //
-        // ⚠️ 口径对齐（实测 6 只标的，2026-10-08）：
-        // 实时路径 `parts[37]` = round(K线 idx8)，即**先把万元四舍五入到整数万元**再 ×10000。
-        // 库内既有 turnover_rate/turnover 全部沿用该口径（psql 逐值核对 6/6 命中）。
-        //   600519 idx8=314541.32 → round=314541 → 库内 3,145,410,000.00✓
-        //   000002 idx8=304890.64 → round=304891 → 库内 3,048,910,000.00 ✓
-        // 若直接用 idx8×10000（不取整），与库内最多差 3800 元（同一天同一标的两个值）。
-        // 故这里必须先 round，保持与实时路径**逐位一致**。
-        const turnoverWan = k(8);
-
-        result.push({
-          symbol,
-          tradeDate,
-          openPrice: k(1),
-          closePrice: k(2),
-          highPrice: k(3),
-          lowPrice: k(4),
-          // P1-E：K 线上游量纲与实时路径相同（68 前缀=股，其余=手），按同一规则归一为「手」落库。
-          volume: normalizeVolumeToLots(k(5), symbol),
-          turnover: Math.round(turnoverWan) * WAN_TO_YUAN,
-          turnoverRate: k(7),
-          exDividend: parseExDividend(item[6]),
-        });
-      }
-    } catch (error) {
-      console.error(`[DataSync] 解析K线数据失败: ${symbol}`, error);
+  private parseKLineResponse(data: any, symbol: string): KLineBatch {
+    const batch: KLineBatch = { rows: [], badDates: 0, badFields: 0, duplicates: 0 };
+    const stock = data?.data?.[this.toTencentSymbol(symbol)] ?? data?.data?.[symbol];
+    // 只接受不复权 day，禁止把 qfqday 混进不复权库。
+    if (!Array.isArray(stock?.day)) return batch;
+    // 同一交易日有多个候选时整日拒收，不按上游顺序选取其中一条。
+    const counts = new Map<string, number>();
+    for (const item of stock.day) {
+      if (!Array.isArray(item) || typeof item[0] !== 'string') continue;
+      const day = item[0].trim();
+      counts.set(day, (counts.get(day) ?? 0) + 1);
     }
-
-    return result;
+    for (const item of stock.day) {
+      if (!Array.isArray(item)) {
+        batch.badFields++;
+        continue;
+      }
+      const tradeDate = typeof item[0] === 'string' ? item[0].trim() : '';
+      try {
+        sessionDateToLocalNoon(tradeDate);
+      } catch {
+        batch.badDates++;
+        continue;
+      }
+      if (counts.get(tradeDate) !== 1) {
+        batch.duplicates++;
+        continue;
+      }
+      // 缺失、空串和只含数字前缀的字段不可作为真实零或有效数字写库。
+      const values = [1, 2, 3, 4, 5, 7, 8].map(i => {
+        const v = item[i];
+        if (typeof v !== 'string' && typeof v !== 'number') return NaN;
+        const text = String(v).trim();
+        // 四价存 NUMERIC(10,2)，不能用被数据库舍入前的值推算涨跌。
+        if (i <= 4) return /^\d+(?:\.\d{1,2}0*)?$/.test(text) && Number(text) < 1e8 ? Number(text) : NaN;
+        return /^\d+(?:\.\d+)?$/.test(text) ? Number(text) : NaN;
+      });
+      if (!values.every(v => Number.isFinite(v) && v >= 0)) {
+        batch.badFields++;
+        continue;
+      }
+      const [openPrice, closePrice, highPrice, lowPrice, volume, turnoverRate, turnoverWan] = values;
+      // 成交额单位：上游万元 → 本库元（daily_quotes.turnover 与实时行情路径同口径）
+      //
+      // ⚠️ 口径对齐（实测 6 只标的，2026-10-08）：
+      // 实时路径 `parts[37]` = round(K线 idx8)，即**先把万元四舍五入到整数万元**再 ×10000。
+      // 库内既有 turnover_rate/turnover 全部沿用该口径（psql 逐值核对 6/6 命中）。
+      //   600519 idx8=314541.32 → round=314541 → 库内 3,145,410,000.00✓
+      //   000002 idx8=304890.64 → round=304891 → 库内 3,048,910,000.00 ✓
+      // 若直接用 idx8×10000（不取整），与库内最多差 3800 元（同一天同一标的两个值）。
+      // 故这里必须先 round，保持与实时路径**逐位一致**。
+      batch.rows.push({
+        symbol, tradeDate, openPrice, closePrice, highPrice, lowPrice, turnoverRate,
+        volume: normalizeVolumeToLots(volume, symbol),
+        turnover: Math.round(turnoverWan) * WAN_TO_YUAN,
+        exDividend: parseExDividend(item[6]),
+      });
+    }
+    batch.rows.sort((a, b) => a.tradeDate.localeCompare(b.tradeDate));
+    return batch;
   }
 
-  /**
-   * 转换为腾讯格式的股票代码
-   */
   /**
    * 从腾讯响应的 key 提取交易所（`sh000001` → `SH`）。
    *

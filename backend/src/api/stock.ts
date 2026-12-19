@@ -3,8 +3,10 @@
  * 提供股票查询、行情获取、市场指数等功能
  */
 
+import type { Knex } from 'knex';
 import { Router, Response } from 'express';
-import { db } from '../db/dbFactory';
+import { db, getDbStatus } from '../db/dbFactory';
+import { LOCAL_PG_QUERY, requireLocalPostgres } from '../db/localPostgres';
 import { StockSearchParams } from '../models/Stock';
 import { validateQuery, validateBody, validateParams, schemas } from '../middleware/validation';
 import { asyncHandler, sendPaginated, sendNotFound, sendHonest } from '../utils/apiResponse';
@@ -12,7 +14,22 @@ import { queryCache } from '../utils/queryCache';
 import { normalizeSymbol } from '../utils/symbolUtils';
 import { dataSyncService } from '../data-sync/DataSyncService';
 import { AppError } from '../middleware/errorHandler';
-import { resolveMarketQueryDate, localDayKey, type MarketQueryDate } from '../utils/tradingCalendar';
+import {
+  resolveMarketQueryDate,
+  localDayKey,
+  dateInMarketTz,
+  type MarketQueryDate,
+} from '../utils/tradingCalendar';
+import {
+  FRESHNESS_MAX_LAG,
+  FRESHNESS_WINDOW_TRADING_DAYS,
+  evaluateDataFreshness,
+  freshnessCalendar,
+  freshnessCacheKey,
+  loadFreshnessRaw,
+} from '../services/dataFreshness';
+import { withSnapshot } from '../utils/fundamentalEvidence';
+import { fundamentalFreshness, fundamentalFreshnessSql, readCount } from '../services/fundamentalFreshness';
 import { WAN_TO_YUAN } from '../utils/turnoverUnit';
 
 /**
@@ -731,57 +748,88 @@ router.post('/tech/batch', asyncHandler(async (req, res) => {
 // ==================== 数据新鲜度 ====================
 
 router.get('/data/freshness', asyncHandler(async (_req, res) => {
-  const cacheKey = 'data:freshness';
-  const result = await queryCache.query(cacheKey, async () => {
-    // 查询最新交易日
-    const latestDateRow = await db.connection('daily_quotes')
-      .max('trade_date as latest_date')
-      .first();
-    const latestTradeDate: string | null = latestDateRow?.latest_date
-      ? new Date(latestDateRow.latest_date).toISOString().slice(0, 10)
-      : null;
+  const now = new Date();
+  const gate = {
+    windowTradingDays: FRESHNESS_WINDOW_TRADING_DAYS,
+    maxLag: FRESHNESS_MAX_LAG,
+  };
+  // 应到日/窗口来自交易日历（与 data:validate 同源），不依赖库内已有行。
+  const calendar = freshnessCalendar(now, gate.windowTradingDays);
+  const syncState = dataSyncService.getSyncState();
+  const syncFields = {
+    syncInterval: syncState.intervalSeconds,
+    lastSyncAt: syncState.lastSyncAt,
+    totalSyncs: syncState.totalSyncs,
+    isSyncing: syncState.running,
+    degraded: syncState.degraded || false,
+  };
+  // 无法核对库内事实时：只给日历可确定的部分，其余显式 null + 中文原因。
+  // 不得用 0 / 空数组冒充「无缺口」。
+  const unavailableBase = {
+    ...fundamentalFreshness(null),
+    latestTradeDate: null,
+    expectedTradeDate: calendar.expectedTradeDate,
+    lagTradingDays: null,
+    missingTradingDays: null,
+    gapTradingDays: null,
+    coverageMismatch: null,
+    unverifiedDays: null,
+    unexpectedTradingDays: null,
+    windowTradingDays: calendar.windowTradingDays,
+    maxLag: gate.maxLag,
+    calendarPrecision: calendar.calendarPrecision,
+    nowInMarketTz: calendar.nowInMarketTz,
+    marketTz: calendar.marketTz,
+    verdict: null,
+    evaluatedAt: now.toISOString(),
+    stockCount: null,
+    quotesToday: null,
+    ...syncFields,
+  };
 
-    // 查询今日行情数量
-    const today = new Date().toISOString().slice(0, 10);
-    const todayRow = await db.connection('daily_quotes')
-      .where('trade_date', '>=', today)
-      .count('* as cnt')
-      .first();
-    const quotesToday = Number(todayRow?.cnt || 0);
+  const dbStatus = getDbStatus();
+  if (dbStatus.type !== 'postgres') {
+    const reason = '本地 PostgreSQL 未连接（当前为内存降级），无法核对最新有效交易日、缺口与收盘回执';
+    sendHonest(
+      res,
+      'unavailable',
+      { ...unavailableBase, reason, stockCount: dbStatus.stockCount, degraded: true },
+      reason,
+    );
+    return;
+  }
 
-    // 查询活跃股票数量
-    const stockRow = await db.connection('stocks')
-      .where('is_active', true)
-      .count('* as cnt')
-      .first();
-    const stockCount = Number(stockRow?.cnt || 0);
-
-    // 同步状态
-    const syncState = dataSyncService.getSyncState();
-
-    return {
-      latestTradeDate,
-      stockCount,
-      quotesToday,
-      syncInterval: syncState.intervalSeconds,
-      lastSyncAt: syncState.lastSyncAt,
-      totalSyncs: syncState.totalSyncs,
-      isSyncing: syncState.running,
-      degraded: syncState.degraded || false,
-    };
-  }, 60000); // 60秒缓存
-
-  // 数据新鲜度本身即「真实库有无数据」的如实反映：无任何真实行时置 unavailable
-  // 注意：latestTradeDate / stockCount 声明在 queryCache.query() 闭包**内部**，
-  // 闭包外不可见（此前直接引用致请求命中即 ReferenceError → HTTP 500）。
-  // 正确做法：取闭包返回值 result 上的同名字段。
-  const hasRealRows = result.latestTradeDate !== null || result.stockCount > 0;
-  sendHonest(res, hasRealRows ? 'real' : 'unavailable', {
-    ...result,
-    ...(hasRealRows
-      ? {}
-      : { message: '本地真实行情库为空（无最新交易日、无活跃股票），以下计数均为 0 而非行情数据' }),
-  });
+  let reason = '无法确认当前连接是本机 PostgreSQL，未读取行情';
+  try {
+    const result = await withSnapshot(db.connection, async (conn) => {
+      // 核库和读行情使用同一事务。命中缓存前仍要核库，另一库不可沿用此结论。
+      const { rows } = await conn.raw(LOCAL_PG_QUERY);
+      const name = requireLocalPostgres(rows[0]);
+      reason = '数据新鲜度查询失败，无法核对日线覆盖与收盘回执';
+      return queryCache.query(`${freshnessCacheKey(now, calendar)}:${name}`, async () => {
+        const raw = await loadFreshnessRaw(conn, calendar);
+        const evaluation = evaluateDataFreshness({ now, raw, ...gate });
+        const todayRow = await conn('daily_quotes').where('trade_date', dateInMarketTz(now)).count('* as cnt').first();
+        const stockRow = await conn('stocks').where('is_active', true).count('* as cnt').first();
+        // 保存点隔离旧库缺表/旧版证据格式。基本面故障不能抹去已知的日线缺口。
+        const facts = await conn.transaction(async (trx: Knex.Transaction) => {
+          const { rows: [row] } = await trx.raw(fundamentalFreshnessSql);
+          return [row.quote_day, row.snapshot_day, row.universe, row.matched];
+        }).catch(() => undefined);
+        return {
+          ...evaluation,
+          ...fundamentalFreshness(raw.latestTradeDate, facts),
+          stockCount: readCount(stockRow?.cnt),
+          quotesToday: readCount(todayRow?.cnt),
+        };
+      }, 60000);
+    });
+    const hasRealRows = result.latestTradeDate !== null || (result.stockCount !== null && result.stockCount > 0);
+    sendHonest(res, hasRealRows ? 'real' : 'unavailable', { ...result, ...syncFields },
+      hasRealRows ? undefined : '本地行情与活跃证券记录为空或无法确认');
+  } catch {
+    sendHonest(res, 'unavailable', { ...unavailableBase, reason, degraded: true }, reason);
+  }
 }));
 
 export default router;

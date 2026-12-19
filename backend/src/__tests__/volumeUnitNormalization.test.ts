@@ -97,7 +97,7 @@ describe('P1-E 成交量单位归一（写侧统一为「手」）', () => {
       fetchTencentKLine(
         symbol: string,
         days: number,
-      ): Promise<{ symbol: string; tradeDate: string; volume: number; closePrice: number }[]>;
+      ): Promise<{ rows: { symbol: string; tradeDate: string; volume: number; closePrice: number }[] }>;
     };
 
   beforeEach(() => {
@@ -199,7 +199,7 @@ describe('P1-E 成交量单位归一（写侧统一为「手」）', () => {
   it('K 线路径 · 688 科创板：上游 idx5=1,000,000（股）→ 10,000（手）', async () => {
     axiosGetMock.mockResolvedValue({ data: klineResp('sh688981', '1000000.00'), status: 200 });
 
-    const rows = await priv().fetchTencentKLine('688981.SH', 10);
+    const { rows } = await priv().fetchTencentKLine('688981.SH', 10);
 
     expect(rows).toHaveLength(1);
     expect(rows[0].symbol).toBe('688981.SH');
@@ -211,7 +211,7 @@ describe('P1-E 成交量单位归一（写侧统一为「手」）', () => {
   it('K 线路径 · 600000 主板：上游 idx5=1,000,000（手）→ 原样不动', async () => {
     axiosGetMock.mockResolvedValue({ data: klineResp('sh600000', '1000000.00'), status: 200 });
 
-    const rows = await priv().fetchTencentKLine('600000.SH', 10);
+    const { rows } = await priv().fetchTencentKLine('600000.SH', 10);
 
     expect(rows).toHaveLength(1);
     expect(rows[0].symbol).toBe('600000.SH');

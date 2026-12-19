@@ -5,6 +5,7 @@
 
 import { Router, Request, Response } from 'express';
 import { asyncHandler, sendHonest } from '../utils/apiResponse';
+import { collectionError } from '../data-sync/collectionError';
 import { dataSyncService } from '../data-sync/DataSyncService';
 import { db, isMemoryMode, getDb } from '../db/dbFactory';
 import { InMemoryDatabase } from '../db/InMemoryDatabase';
@@ -43,6 +44,7 @@ router.post('/history/backfill', asyncHandler(async (req: Request, res: Response
     success: 0,
     failed: 0,
     totalQuotes: 0,
+    unchanged: 0,
     errors: [] as string[]
   };
 
@@ -51,13 +53,14 @@ router.post('/history/backfill', asyncHandler(async (req: Request, res: Response
     try {
       const result = await dataSyncService.syncKLineData(stock.symbol, days);
       results.processed++;
-      
+      // 同一标的可部分落库，写入量与整只是否完成分别计数。
+      results.totalQuotes += result.quotesSaved;
+      results.unchanged += result.unchanged;
       if (result.success) {
         results.success++;
-        results.totalQuotes += result.quotesSaved;
       } else {
         results.failed++;
-        results.errors.push(...result.errors);
+        results.errors.push(...result.errors.map(collectionError));
       }
 
       // 每处理10个股票输出一次进度
@@ -70,20 +73,17 @@ router.post('/history/backfill', asyncHandler(async (req: Request, res: Response
     } catch (error) {
       results.processed++;
       results.failed++;
-      results.errors.push(`${stock.symbol}: ${(error as Error).message}`);
+      results.errors.push(`${stock.symbol}: ${collectionError(error)}`);
     }
   }
 
-  // results 是真实执行结果（success/failed/errors 均为实际计数），
-  // 但若全部失败则说明一个上游都没通，不能算「回补成功」。
-  const dataSource = results.success > 0 ? 'real' : 'unavailable';
-  sendHonest(res, dataSource, {
-    message: results.success > 0
-      ? '历史数据回补完成'
-      : '全部标的回补失败（上游数据源不可达），未写入任何历史行情',
-    ...results,
-    total: stocks.length,
-  });
+  const received = results.totalQuotes + results.unchanged;
+  const dataSource = !results.failed ? 'real' : received ? 'partial' : 'unavailable';
+  const message = dataSource === 'real' ? '历史数据回补完成'
+    : dataSource === 'partial' ? `历史数据部分完成，写入 ${results.totalQuotes} 条，未变更 ${results.unchanged} 条`
+    : `历史数据回补未完成，${results.errors[0] || '未收到可用行情'}`;
+  sendHonest(res, dataSource, { message, ...results, total: stocks.length },
+    dataSource === 'unavailable' ? message : undefined);
 }));
 
 /**

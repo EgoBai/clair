@@ -20,9 +20,13 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import express from 'express';
+import request from './helpers/localRequest';
+import history from '../api/history';
 
 // ── mock 依赖：db / axios ────────────────────────────────────────────────
-const createDailyQuote = vi.fn(async () => ({ id: 1 }));
+const createDailyQuote = vi.fn(async (_quote: unknown, _skip?: boolean): Promise<{ id: number } | null> => ({ id: 1 }));
+const getDailyQuotes = vi.fn(async (_stockId: number, _start: Date, _end: Date) => [] as { closePrice: number }[]);
 const getStockBySymbol = vi.fn(async (symbol: string) => ({
   id: 7,
   symbol,
@@ -33,8 +37,11 @@ const getStockBySymbol = vi.fn(async (symbol: string) => ({
 
 vi.mock('../db/dbFactory', () => ({
   db: {
-    createDailyQuote: (...a: unknown[]) => createDailyQuote(...(a as [])),
-    getStockBySymbol: (...a: unknown[]) => getStockBySymbol(...(a as [])),
+    connection: { raw: async () => ({rows: [{name:'fixture', address:null}]}) },
+    createDailyQuote: (quote: unknown, skip?: boolean) => createDailyQuote(quote, skip),
+    getStockBySymbol: (symbol: string) => getStockBySymbol(symbol),
+    getDailyQuotes: (id: number, start: Date, end: Date) => getDailyQuotes(id, start, end),
+    getStocks: async () => [{ symbol: '601390.SH' }],
     createStock: vi.fn(),
     updateStock: vi.fn(),
     getStockById: vi.fn(),
@@ -51,7 +58,10 @@ vi.mock('axios', () => ({
   default: { get: (...a: unknown[]) => axiosGet(...(a as [])) },
 }));
 
-import { DataSyncService } from '../data-sync/DataSyncService';
+import { DataSyncService, type RawKLineData } from '../data-sync/DataSyncService';
+
+const app = express().use('/api', history);
+const backfill = () => request(app).post('/api/history/backfill?limit=1&days=10').expect(200);
 
 /** 真实上游响应的字段布局（腾讯 newfqkline，实测 601390不复权 40 日）：
  *  0=日期 1=开 2=收 3=高 4=低 5=成交量(手) 6=除权信息对象 7=换手率% 8=成交额(万元)
@@ -96,14 +106,13 @@ function urlOf(callIdx: number): string {
 const svc = new DataSyncService();
 /** 私有方法访问口（测试白名单内，仅本文件使用） */
 const priv = svc as unknown as {
-  fetchTencentKLine(sym: string, days: number): Promise<
-    { symbol: string; tradeDate: string; openPrice: number; closePrice: number; highPrice: number; lowPrice: number; volume: number; turnover: number; turnoverRate: number }[]
-  >;
+  fetchTencentKLine(sym: string, days: number): Promise<{ rows: RawKLineData[] }>;
 };
 
 beforeEach(() => {
   axiosGet.mockReset();
   createDailyQuote.mockClear();
+  getDailyQuotes.mockReset().mockResolvedValue([]);
   getStockBySymbol.mockClear();
   createDailyQuote.mockImplementation(async () => ({ id: 1 }));
   getStockBySymbol.mockImplementation(async (symbol: string) => ({
@@ -111,7 +120,7 @@ beforeEach(() => {
   }));
 });
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.restoreAllMocks(); });
 
 describe('P0-QFQ · K线不复权口径', () => {
   it('P0-QFQ 实测：601390 除权前区间必须返回不复权价（qfq≠不复权，真能区分）', async () => {
@@ -121,7 +130,7 @@ describe('P0-QFQ · K线不复权口径', () => {
       return { data: tencentResp('sh601390', p.includes('qfq') ? QFQ_601390 : RAW_601390) };
     });
 
-    const rows = await priv.fetchTencentKLine('601390.SH', 10);
+    const { rows } = await priv.fetchTencentKLine('601390.SH', 10);
 
     expect(rows).toHaveLength(3);
     // 2026-09-30：不复权收4.33，前复权收 4.27 —— 断言拿到不复权那组
@@ -146,7 +155,7 @@ describe('P0-QFQ · K线不复权口径', () => {
 
   it('成交额取 index 8，且按「万元四舍五入到整」与实时路径对齐（psql 实测库内口径）', async () => {
     axiosGet.mockResolvedValue({ data: tencentResp('sh601390', RAW_601390) });
-    const rows = await priv.fetchTencentKLine('601390.SH', 10);
+    const { rows } = await priv.fetchTencentKLine('601390.SH', 10);
     // 2026-10-08 成交额 34697.20 万元 → round 到整万元 34697 → ×10000 = 346,970,000 元
     // 库内 601390@2026-10-08 turnover=346970000.00（psql 实测）——必须逐位一致，
     // 否则同一天同一标的，实时路径写346970000、K线路径写 346972000，出现两个值。
@@ -159,7 +168,7 @@ describe('P0-QFQ · K线不复权口径', () => {
 
   it('换手率取 index 7（不再硬编码 0）', async () => {
     axiosGet.mockResolvedValue({ data: tencentResp('sh601390', RAW_601390) });
-    const rows = await priv.fetchTencentKLine('601390.SH', 10);
+    const { rows } = await priv.fetchTencentKLine('601390.SH', 10);
     expect(rows.find((r) => r.tradeDate === '2026-10-08')!.turnoverRate).toBeCloseTo(0.4, 4);
   });
 });
@@ -184,7 +193,7 @@ describe('P0-QFQ · 端点降级', () => {
       return { data: tencentResp('sh601390', RAW_601390) };
     });
 
-    const rows = await priv.fetchTencentKLine('601390.SH', 10);
+    const { rows } = await priv.fetchTencentKLine('601390.SH', 10);
 
     expect(axiosGet).toHaveBeenCalledTimes(2);
     expect(urlOf(1)).not.toBe(urlOf(0));
@@ -201,7 +210,7 @@ describe('P0-QFQ · 端点降级', () => {
       return { data: tencentResp('sh601390', RAW_601390) };
     });
 
-    const rows = await priv.fetchTencentKLine('601390.SH', 10);
+    const { rows } = await priv.fetchTencentKLine('601390.SH', 10);
     expect(rows).toHaveLength(3);
     expect(rows.find((r) => r.tradeDate === '2026-09-30')!.closePrice).toBe(4.33);
   });
@@ -223,7 +232,7 @@ describe('P0-QFQ · 日期真源与不兜底', () => {
     ];
     axiosGet.mockResolvedValue({ data: tencentResp('sh601390', bad) });
 
-    const rows = await priv.fetchTencentKLine('601390.SH', 10);
+    const { rows } = await priv.fetchTencentKLine('601390.SH', 10);
 
     expect(rows).toHaveLength(1);
     expect(rows[0].tradeDate).toBe('2026-10-08');
@@ -236,6 +245,13 @@ describe('P0-QFQ · 日期真源与不兜底', () => {
     expect(rows).toHaveLength(1);
     // 且返回的日期必须全部来自上游给定的合法日期集合（非法日期行已被丢弃）
     expect(rows.every((r) => r.tradeDate === '2026-10-08')).toBe(true);
+    const result = await svc.syncKLineData('601390.SH', 10);
+    expect(createDailyQuote).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ success: false, dataSource: 'partial', quotesSaved: 1, unchanged: 0 });
+    expect(result.errors).toContain('跳过 2 行非法日期数据');
+    const { body } = await backfill();
+    expect(body.data).toMatchObject({ success: 0, failed: 1, dataSource: 'partial', totalQuotes: 1, unchanged: 0 });
+    expect(body.data.errors).toContain('跳过 2 行非法日期数据');
   });
 });
 
@@ -251,8 +267,87 @@ describe('P0-QFQ · syncKLineData 写入路径', () => {
     const res = await svc.syncKLineData('601390.SH', 10);
 
     expect(createDailyQuote).toHaveBeenCalledTimes(1);
-    expect(res.quotesSaved).toBe(1);
+    expect(res).toMatchObject({ success: false, dataSource: 'partial', quotesSaved: 1, unchanged: 0 });
     expect(res.errors.join('|')).toMatch(/非交易日|跳过/);
+  });
+
+  it('坏行情不补零，缺日前后的合法行保留，不能跨缺日计算涨跌', async () => {
+    const rows: Row[] = [RAW_601390[0], [...RAW_601390[1]], [...RAW_601390[2]]];
+    rows[1][2] = '4.33bad';
+    rows[2][7] = '0';
+    axiosGet.mockResolvedValue({ data: tencentResp('sh601390', rows) });
+    const { body } = await backfill();
+    expect(body.data).toMatchObject({ success: 0, failed: 1, dataSource: 'partial', totalQuotes: 2, unchanged: 0 });
+    expect(body.data.errors.join('|')).toContain('1 行');
+    expect(createDailyQuote).toHaveBeenCalledTimes(2);
+    expect(createDailyQuote.mock.calls[1][0]).toMatchObject({ change: null, changePercent: null, amplitude: null, turnoverRate: 0 });
+  });
+
+  it.each([1, 2, 3, 4])('拒绝会被数据库舍入的价格列 %i，十进制尾零与真实零值仍可用', async index => {
+    const first: Row = ['2026-12-16', '10.00', '10.000', '11', '10', '0', {}, '0', '0'];
+    const second: Row = ['2026-12-17', '10.00', '11.000', '11', '10', '0', {}, '0', '0'];
+    first[index] = index === 3 ? '11.004' : '10.004';
+    axiosGet.mockResolvedValue({ data: tencentResp('sh601390', [first, second]) });
+    const res = await svc.syncKLineData('601390.SH', 10);
+    expect(res).toMatchObject({ success: false, dataSource: 'partial', quotesSaved: 1, unchanged: 0 });
+    expect(createDailyQuote.mock.calls[0][0]).toMatchObject({ closePrice: 11, change: null, changePercent: null, turnover: 0 });
+  });
+
+  it('同日两条报价都拒收，不用其中任何一条推算后一天', async () => {
+    const duplicate: Row = [...RAW_601390[1]];
+    duplicate[2] = '4.30';
+    axiosGet.mockResolvedValue({ data: tencentResp('sh601390', [...RAW_601390, duplicate]) });
+    const { body } = await backfill();
+    expect(body.data).toMatchObject({ success: 0, failed: 1, dataSource: 'partial', totalQuotes: 2, unchanged: 0 });
+    expect(body.data.errors.join('|')).toContain('重复');
+    expect(createDailyQuote.mock.calls[1][0]).toMatchObject({ closePrice: 4.28, change: null, changePercent: null, amplitude: null });
+  });
+
+  it.each([[{ closePrice: 4.3 }], []] as const)('冲突后读回的前收价不符或查不到，保留其余新增量并停用依赖项 %#', async (...stored) => {
+    axiosGet.mockResolvedValue({ data: tencentResp('sh601390', RAW_601390.slice(1)) });
+    createDailyQuote.mockResolvedValueOnce(null);
+    getDailyQuotes.mockResolvedValueOnce([...stored]);
+    const res = await svc.syncKLineData('601390.SH', 10);
+    expect(createDailyQuote.mock.calls[1][0]).toMatchObject({ change: null, changePercent: null, amplitude: null });
+    expect(res).toMatchObject({ success: false, dataSource: 'partial', quotesSaved: 1, unchanged: 0 });
+    expect(res.errors.join('|')).toContain('2026-09-30');
+  });
+
+  it('倒序行情按日期核对，库内同价可用作除权参考', async () => {
+    axiosGet.mockResolvedValue({ data: tencentResp('sh601390', RAW_601390.slice(1).reverse()) });
+    createDailyQuote.mockResolvedValueOnce(null);
+    getDailyQuotes.mockResolvedValueOnce([{ closePrice: 4.33 }]);
+    const res = await svc.syncKLineData('601390.SH', 10);
+    expect(res).toMatchObject({ success: true, dataSource: 'real', quotesSaved: 1, unchanged: 1 });
+    const day = new Date(2026, 8, 30, 12);
+    expect(getDailyQuotes).toHaveBeenCalledWith(7, day, day);
+    expect(createDailyQuote.mock.calls[1][0]).toMatchObject({ closePrice: 4.28, change: 0.01 });
+  });
+
+  it('批量重放全部未变更仍成功，写入量为零', async () => {
+    for (const row of RAW_601390) getDailyQuotes.mockResolvedValueOnce([{ closePrice: Number(row[2]) }]);
+    axiosGet.mockResolvedValue({ data: tencentResp('sh601390', RAW_601390) });
+    createDailyQuote.mockResolvedValue(null);
+    const { body } = await backfill();
+    expect(body.data).toMatchObject({ success: 1, failed: 0, dataSource: 'real', totalQuotes: 0, unchanged: 3 });
+  });
+
+  it('数据库报告冲突不能算成功或未变更', async () => {
+    axiosGet.mockResolvedValue({ data: tencentResp('sh601390', RAW_601390) });
+    createDailyQuote.mockRejectedValueOnce(Error('duplicate key'));
+    const res = await svc.syncKLineData('601390.SH', 10);
+    expect(res).toMatchObject({ success: false, dataSource: 'partial', quotesSaved: 2, unchanged: 0 });
+    expect(res.errors[0]).toContain('duplicate key');
+  });
+
+  it('两个来源均只有无效行时，拒绝写入并给出原因', async () => {
+    const row: Row = [...RAW_601390[0]];
+    row[0] = '2026-02-30';
+    axiosGet.mockResolvedValue({ data: tencentResp('sh601390', [row]) });
+    const res = await svc.syncKLineData('601390.SH', 10);
+    expect(createDailyQuote).not.toHaveBeenCalled();
+    expect(res).toMatchObject({ success: false, dataSource: 'unavailable', quotesSaved: 0, unchanged: 0 });
+    expect(res.errors.join('|')).toContain('非法日期');
   });
 
   it('tradeDate 用本地正午，不受 UTC 解析影响（负时区不退化前一天）', async () => {

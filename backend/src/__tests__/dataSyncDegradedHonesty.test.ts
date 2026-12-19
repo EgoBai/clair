@@ -23,6 +23,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 // ── mock 掉会触发副作用的依赖（连库 / 加载股票表 / 起 WebSocket） ──
 vi.mock('../db/dbFactory', () => ({
   db: {
+    connection: { raw: async () => ({rows: [{name:'fixture', address:null}]}) },
     getStockBySymbol: vi.fn(),
     createStock: vi.fn(),
     updateStock: vi.fn(),

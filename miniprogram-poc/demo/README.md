@@ -1,5 +1,7 @@
 # 澄观 Clair 小程序 POC · 最小可跑 Demo（阶段 0）
 
+> **冻结原型**。本地 Web 研究与复查流程稳定后再评估恢复。下列说明记录原型当时的运行条件，当前不用于验收和发布。见[本地开发计划](../../PLAN.md)。
+
 > Taro 4.x (React) + NutUI React Taro + echarts（canvas 2d 直连）+ Zustand(Taro.storage) + Taro.request。
 > 范围：**行情简化页 + AI 流式页 + 我的（最小版）**。数据全部来自真实后端接口，无假数据。
 

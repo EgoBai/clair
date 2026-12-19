@@ -1,4 +1,0 @@
-# Errors
-
-## Command Failures & Exceptions
-
