@@ -18,6 +18,7 @@ import bcrypt from 'bcryptjs';
 import {
   signAccessToken,
   generateRefreshToken,
+  discardRefreshToken,
   verifyAccessToken,
   revokeToken,
 } from '../middleware/auth';
@@ -598,26 +599,41 @@ router.post('/user/login', loginRateLimit, async (req: Request, res: Response) =
       return sendUnavailable(res, 401, '用户不存在或密码错误');
     }
 
-    // 登录成功：写回 last_login_at 并清零失败计数/锁定
+    // 先算好无状态的访问令牌：纯签名，不产生持久化副作用，失败时尚未动任何状态
+    const accessToken = signAccessToken({ sub: foundUser.id, email: foundUser.email, roles: foundUser.roles });
+
+    // 登录成功：写回 last_login_at 并清零失败计数/锁定；
+    // 只有刷新令牌签发成功后才允许这些状态生效，避免返回 500 却已改写登录时间/失败计数。
     const now = new Date().toISOString();
+    const loginPatch = { last_login_at: now, failed_login_attempts: 0, locked_until: null };
+    let refreshToken: string;
+    if (!useMemoryUserStore() && authTokenStoreConfigured()) {
+      // PG + 登录会话存储已装配：用户状态写回与刷新令牌落库同事务，任一失败整体回滚
+      refreshToken = await db.connection.transaction(async (trx: any) => {
+        await trx('users').where('id', foundUser.id).update(loginPatch);
+        return generateRefreshToken(foundUser.id, foundUser.email, trx);
+      });
+    } else if (!useMemoryUserStore()) {
+      // PG 可用但登录会话存储未装配（启动降级态）：刷新令牌只进进程内存。
+      // 先签发令牌再写用户表；写回失败则撤回未交付的内存令牌，不留下可用孤儿。
+      refreshToken = await generateRefreshToken(foundUser.id, foundUser.email);
+      try {
+        await db.connection('users').where('id', foundUser.id).update(loginPatch);
+      } catch (error) {
+        discardRefreshToken(refreshToken);
+        throw error;
+      }
+    } else {
+      // 内存用户降级态：先签发令牌，成功后才更新内存里的用户状态
+      refreshToken = await generateRefreshToken(foundUser.id, foundUser.email);
+    }
     foundUser.lastLoginAt = now;
     foundUser.failedLoginAttempts = 0;
     foundUser.lockedUntil = undefined;
-    if (!useMemoryUserStore()) {
-      await db.connection('users').where('id', foundUser.id).update({
-        last_login_at: now,
-        failed_login_attempts: 0,
-        locked_until: null,
-      });
-    }
 
     // 生成本地 token（旧格式兼容）
     const token = generateToken();
     tokens.set(token, foundUser.id);
-
-    // 生成 JWT token（新格式）
-    const accessToken = signAccessToken({ sub: foundUser.id, email: foundUser.email, roles: foundUser.roles });
-    const refreshToken = await generateRefreshToken(foundUser.id, foundUser.email);
 
     // 对敏感字段脱敏再返回
     const safeUser = {

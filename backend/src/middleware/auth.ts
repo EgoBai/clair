@@ -238,6 +238,14 @@ export async function generateRefreshToken(
 }
 
 /**
+ * 撤回刚签发、尚未交付给客户端的刷新令牌（仅进程内存态）。
+ * 降级路径下签发令牌后写回用户表失败时调用，避免留下客户端永远拿不到的孤儿令牌。
+ */
+export function discardRefreshToken(token: string): boolean {
+  return refreshTokenStore.delete(token);
+}
+
+/**
  * 验证并消费刷新令牌
  * 返回新的一组 token (access + refresh)
  */
