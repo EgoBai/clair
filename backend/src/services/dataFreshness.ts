@@ -17,6 +17,7 @@
 
 import { createHash } from 'node:crypto';
 import type { Knex } from 'knex';
+import { readCount } from './fundamentalFreshness';
 import {
   MARKET_TZ,
   addDays,
@@ -25,6 +26,7 @@ import {
   latestTradingDay,
   prevTradingDay,
   tradingDaysStrictlyBetween,
+  unexpectedQuoteDays,
 } from '../utils/tradingCalendar';
 
 /** 与 `npm run data:validate` 相同的观察窗口 */
@@ -47,6 +49,10 @@ export interface FreshnessCalendarContext {
   marketTz: typeof MARKET_TZ;
 }
 
+export function freshnessCacheKey(now: Date, calendar = freshnessCalendar(now)): string {
+  return `data:freshness:${dateInMarketTz(now)}:${calendar.expectedTradeDate}`;
+}
+
 export interface FreshnessRawData {
   /** max(trade_date)，YYYY-MM-DD；空表为 null */
   latestTradeDate: string | null;
@@ -64,6 +70,7 @@ export interface FreshnessEvaluation extends Omit<FreshnessCalendarContext, 'exp
   /** 允许的最大滞后交易日数（本门禁为 0） */
   maxLag: number;
   missingTradingDays: string[];
+  unexpectedTradingDays: string[];
   /** 缺口交易日数（窗口内应到但库里没有行的天数） */
   gapTradingDays: number;
   coverageMismatch: string[];
@@ -168,6 +175,9 @@ export function evaluateDataFreshness(input: {
 
   const latestTradeDate = toTradeDateKey(input.raw.latestTradeDate);
   const seen = new Set(uniqueSorted(input.raw.seenDays.map((d) => toTradeDateKey(d))));
+  const unexpectedTradingDays = unexpectedQuoteDays([
+    ...input.raw.seenDays, ...(input.raw.latestTradeDate === null ? [] : [input.raw.latestTradeDate]),
+  ], input.now);
   const missingTradingDays = expectedDays.filter((day) => !seen.has(day));
 
   const verified = new Map<string, string | null>();
@@ -183,20 +193,18 @@ export function evaluateDataFreshness(input: {
 
   const coverageMismatch: string[] = [];
   const unverifiedDays: string[] = [];
-  for (const [day, row] of actual) {
-    if (day < expectedDays[0] || day > expectedTradeDate) continue;
-    const hash = verified.get(day);
-    if (!hash) {
+  for (const day of expectedDays) {
+    if (!seen.has(day)) continue;
+    const row = actual.get(day);
+    if (!verified.has(day)) {
       unverifiedDays.push(day);
-      continue;
+    } else if (!row || !row.fingerprint || row.fingerprint !== verified.get(day) || row.duplicateOrNull !== 0) {
+      coverageMismatch.push(day);
     }
-    if (row.fingerprint !== hash || row.duplicateOrNull > 0) coverageMismatch.push(day);
   }
-  coverageMismatch.sort();
-  unverifiedDays.sort();
 
   let lagTradingDays: number | null = null;
-  if (latestTradeDate) {
+  if (latestTradeDate && !unexpectedTradingDays.includes(latestTradeDate)) {
     lagTradingDays =
       latestTradeDate >= expectedTradeDate
         ? 0
@@ -205,7 +213,10 @@ export function evaluateDataFreshness(input: {
 
   let verdict: FreshnessVerdict;
   let reason: string;
-  if (!latestTradeDate) {
+  if (unexpectedTradingDays.length) {
+    verdict = 'FAIL';
+    reason = `行情包含未来、休市或非法日期 ${unexpectedTradingDays.join(', ')}`;
+  } else if (!latestTradeDate) {
     verdict = 'FAIL';
     reason = 'daily_quotes 无任何 trade_date（空表），无法判定数据新鲜度';
   } else if (missingTradingDays.length > 0) {
@@ -238,6 +249,7 @@ export function evaluateDataFreshness(input: {
     latestTradeDate,
     lagTradingDays,
     missingTradingDays,
+    unexpectedTradingDays,
     gapTradingDays: missingTradingDays.length,
     coverageMismatch,
     unverifiedDays,
@@ -248,58 +260,32 @@ export function evaluateDataFreshness(input: {
   };
 }
 
-interface QueryResultLike {
-  rows: Array<Record<string, unknown>>;
-}
-
-/**
- * 从 PostgreSQL 读取窗口事实（只读）。
- * 证券集合摘要与 `data-freshness.ts` 的 coverage SQL 使用同一表达式，避免两处漂移。
- */
-export async function loadFreshnessRaw(
-  pg: Knex,
-  calendar: FreshnessCalendarContext,
-): Promise<FreshnessRawData> {
-  const from = calendar.expectedDays[0];
-  const to = calendar.expectedTradeDate;
-  const [latestRes, seenRes, actualRes, verifiedRes] = await Promise.all([
-    pg.raw(`SELECT max(trade_date)::text AS latest FROM daily_quotes`),
-    pg.raw(
-      `SELECT DISTINCT trade_date::text AS day FROM daily_quotes
-       WHERE trade_date BETWEEN ?::date AND ?::date ORDER BY day`,
-      [from, to],
-    ),
-    pg.raw(
-      `SELECT trade_date::text AS day,
-         encode(sha256(convert_to(string_agg(stock_id::text, ',' ORDER BY stock_id),'UTF8')),'hex') AS fingerprint,
-         count(*)-count(DISTINCT stock_id) AS duplicate_or_null
-       FROM daily_quotes WHERE trade_date BETWEEN ?::date AND ?::date
-       GROUP BY trade_date ORDER BY day`,
-      [from, to],
-    ),
-    pg.raw(
-      `SELECT DISTINCT ON (d->>'day') d->>'day' AS day, d->>'sha256' AS sha256
-       FROM collection_logs l CROSS JOIN LATERAL jsonb_array_elements(to_jsonb(l)->'details'->'days') AS d
-       WHERE l.source='tencent_close' AND l.status='success' AND d->>'day' BETWEEN ? AND ?
-       ORDER BY d->>'day', l.id DESC`,
-      [from, to],
-    ),
-  ]);
-  const latestRow = (latestRes as unknown as QueryResultLike).rows[0];
-  const latestTradeDate = toTradeDateKey(latestRow?.latest);
-  return {
-    latestTradeDate,
-    seenDays: ((seenRes as unknown as QueryResultLike).rows ?? [])
-      .map((row) => toTradeDateKey(row.day))
-      .filter((day): day is string => day !== null),
-    actualCoverage: ((actualRes as unknown as QueryResultLike).rows ?? []).map((row) => ({
-      day: String(row.day),
-      fingerprint: String(row.fingerprint ?? ''),
-      duplicateOrNull: Number(row.duplicate_or_null ?? 0),
-    })),
-    verifiedReceipts: ((verifiedRes as unknown as QueryResultLike).rows ?? []).map((row) => ({
-      day: String(row.day),
-      sha256: row.sha256 === null || row.sha256 === undefined ? null : String(row.sha256),
-    })),
+/** 窗口、最新日和核验回执一次读取。旧库没有 details 时保留缺回执事实。 */
+export async function loadFreshnessRaw(pg: Knex, calendar: FreshnessCalendarContext): Promise<FreshnessRawData> {
+  const { rows } = await pg.raw(`
+    WITH actual AS (
+      SELECT trade_date::text AS day,
+        encode(sha256(convert_to(string_agg(stock_id::text, ',' ORDER BY stock_id),'UTF8')),'hex') AS fingerprint,
+        count(*)-count(DISTINCT stock_id) AS duplicate_or_null
+      FROM daily_quotes WHERE trade_date >= ?::date GROUP BY trade_date
+    ), verified AS (
+      SELECT DISTINCT ON (d->>'day') d->>'day' AS day, d->>'sha256' AS sha256
+      FROM collection_logs l CROSS JOIN LATERAL jsonb_array_elements(to_jsonb(l)->'details'->'days') AS d
+      WHERE l.source='tencent_close' AND l.status='success' ORDER BY d->>'day', l.id DESC
+    )
+    SELECT latest, a.*, v.day AS receipt_day, v.sha256
+    FROM (SELECT max(trade_date)::text AS latest FROM daily_quotes) q
+    LEFT JOIN actual a ON true LEFT JOIN verified v ON a.day=v.day ORDER BY a.day`,
+    [calendar.expectedDays[0]]);
+  const raw: FreshnessRawData = {
+    latestTradeDate: rows[0]?.latest ?? null, seenDays: [], actualCoverage: [], verifiedReceipts: [],
   };
+  for (const row of rows) {
+    if (!row.day) continue;
+    raw.seenDays.push(row.day);
+    raw.actualCoverage.push({day: row.day, fingerprint: row.fingerprint,
+      duplicateOrNull: readCount(row.duplicate_or_null) ?? NaN});
+    if (row.receipt_day) raw.verifiedReceipts.push({day: row.receipt_day, sha256: row.sha256});
+  }
+  return raw;
 }

@@ -191,7 +191,7 @@ describe('evaluateDataFreshness：缺口 / 滞后 / 覆盖核验', () => {
     expect(r.reason).toContain('provisional');
   });
 
-  it('coverageFingerprint 与 data:validate 的 sha256(',' 拼接升序 stock_id) 同口径', () => {
+  it('coverageFingerprint 与 data:validate 均按升序 stock_id 用逗号拼接后取 sha256', () => {
     expect(coverageFingerprint([3, 1, 2])).toBe(sha([1, 2, 3]));
   });
 });
@@ -222,6 +222,7 @@ describe('/api/data/freshness 路由：诚实降级（无 PostgreSQL）', () => 
       gapTradingDays: null,
       coverageMismatch: null,
       unverifiedDays: null,
+      unexpectedTradingDays: null,
       verdict: null,
       windowTradingDays: 12,
       maxLag: 0,
@@ -232,5 +233,75 @@ describe('/api/data/freshness 路由：诚实降级（无 PostgreSQL）', () => 
     expect(res.body.data.reason).toContain('PostgreSQL');
     expect(res.body.data.expectedTradeDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     expect(res.body.data.calendarPrecision).toMatch(/^(official|provisional|unavailable)$/);
+  });
+});
+
+describe('收盘核验的反例', () => {
+  it('有日期但无实际摘要时不得通过', () => {
+    const raw = healthyRaw();
+    raw.actualCoverage.pop();
+    const r = evaluateDataFreshness({ now: NOW_SAT_13CST, raw });
+    expect(r.verdict).toBe('FAIL');
+    expect(r.coverageMismatch).toEqual(['2026-12-18']);
+  });
+  it('已有回执但摘要空，归入集合不符，和缺回执分别报告', () => {
+    const raw = healthyRaw();
+    raw.verifiedReceipts[0].sha256 = null;
+    raw.actualCoverage[1].duplicateOrNull = NaN;
+    const r = evaluateDataFreshness({ now: NOW_SAT_13CST, raw });
+    expect(r.coverageMismatch).toEqual(raw.seenDays.slice(0, 2));
+    expect(r.unverifiedDays).toEqual([]);
+  });
+  it('同一上海自然日 19 点前后分别读取缓存', async () => {
+    const { freshnessCacheKey } = await import('../services/dataFreshness');
+    const before = new Date('2026-12-18T10:59:59Z');
+    const after = new Date('2026-12-18T11:00:00Z');
+    expect(freshnessCacheKey(before)).not.toEqual(freshnessCacheKey(after));
+    expect(freshnessCacheKey(after)).not.toEqual(freshnessCacheKey(NOW_SAT_13CST));
+  });
+});
+
+describe('行情日与基本面快照日', () => {
+  it.each([
+    ['2026-12-18', '2026-12-16', 0, 2, 'mismatch'],
+    ['2026-12-18', '2026-12-16', 1, 2, 'unavailable'],
+    ['2026-12-21', '2026-12-18', 0, 1, 'mismatch'],
+    ['2026-12-18', '2026-12-18', 2, 0, 'aligned'],
+    ['2026-12-18', '2026-12-18', 1, 0, 'partial'],
+    ['2026-12-18', '2026-12-18', 0, 0, 'unavailable'],
+    ['2026-12-18', null, 0, null, 'unavailable'],
+    ['2026-12-18', '2026-02-31', 0, null, 'unavailable'],
+    ['2026-12-18', '2026-12-21', 0, -1, 'mismatch'],
+    ['2034-12-18', '2034-12-15', 0, null, 'mismatch'],
+  ] as const)('%s 对 %s，匹配 %i 只', async (quote, asOf, matched, skew, status) => {
+    const { fundamentalFreshness } = await import('../services/fundamentalFreshness');
+    expect(fundamentalFreshness(quote, [quote, asOf, '2', String(matched)])).toMatchObject({
+      quotesLatestDate: quote, clockSkewDays: skew, fundamentalsStatus: status,
+    });
+  });
+});
+
+describe('只认可交易所时区内合法的行情日', () => {
+  it.each(['2026-12-13', '2026-12-19', '2026-12-21'])('拒绝休市或未来日期 %s', (day) => {
+    const raw = healthyRaw();
+    raw.seenDays.push(day);
+    raw.latestTradeDate = [...raw.seenDays].sort().at(-1)!;
+    expect(evaluateDataFreshness({ now: NOW_SAT_13CST, raw })).toMatchObject({
+      verdict: 'FAIL', unexpectedTradingDays: [day],
+    });
+  });
+  it('允许今天盘中行，不将其当成收盘回执', () => {
+    const now = new Date('2026-12-18T03:15:00Z');
+    const raw = healthyRaw(now);
+    raw.latestTradeDate = '2026-12-18';
+    raw.seenDays.push(raw.latestTradeDate);
+    expect(evaluateDataFreshness({ now, raw })).toMatchObject({ verdict: 'PASS', expectedTradeDate: '2026-12-17' });
+  });
+  it('日期与匹配数冲突不能宣称全量对齐', async () => {
+    const { fundamentalFreshness } = await import('../services/fundamentalFreshness');
+    const day = '2026-12-18';
+    for (const asOf of ['2026-12-16', '2026-12-21']) {
+      expect(fundamentalFreshness(day, [day, asOf, 2, 2]).fundamentalsStatus).toBe('unavailable');
+    }
   });
 });

@@ -5,7 +5,7 @@
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import React from 'react';
-import { render, screen, cleanup } from '@testing-library/react';
+import { act, render, screen, cleanup } from '@testing-library/react';
 import { DataFreshnessBanner } from '../components/Common/DataFreshnessBanner';
 
 const stubFetch = (impl: () => Promise<unknown>) => {
@@ -19,7 +19,7 @@ afterEach(() => {
 });
 
 describe('DataFreshnessBanner', () => {
-  it('缺口响应 → 渲染 gap 横幅（最新有效日 / 应到日 / 缺几日），不出现正常 chip', async () => {
+  it('缺口响应 → 渲染 gap 横幅（最新行情日 / 应到日 / 缺几日），不出现正常 chip', async () => {
     stubFetch(async () => ({
       ok: true,
       json: async () => ({
@@ -32,7 +32,7 @@ describe('DataFreshnessBanner', () => {
           missingTradingDays: ['2026-12-17', '2026-12-18'],
           gapTradingDays: 2,
           coverageMismatch: [],
-          unverifiedDays: [],
+          unverifiedDays: [], unexpectedTradingDays: [],
           verdict: 'FAIL',
           reason: '最近 12 个应到交易日缺 2026-12-17, 2026-12-18',
         },
@@ -41,14 +41,14 @@ describe('DataFreshnessBanner', () => {
     render(<DataFreshnessBanner />);
     const banner = await screen.findByTestId('data-freshness-banner');
     expect(banner.getAttribute('data-state')).toBe('gap');
-    expect(banner.textContent).toContain('最新有效交易日 2026-12-16');
+    expect(banner.textContent).toContain('库内最新行情日 2026-12-16');
     expect(banner.textContent).toContain('应到 2026-12-18');
     expect(banner.textContent).toContain('缺 2 个交易日');
     expect(banner.textContent).toContain('2026-12-17、2026-12-18');
     expect(screen.queryByTestId('data-freshness-chip')).toBeNull();
   });
 
-  it('PASS 响应 → 显示「行情数据截至 2026-12-18」chip，无缺口横幅', async () => {
+  it('PASS 响应 → 显示「收盘行情已核验至 2026-12-18 · 基本面快照 2026-12-18」chip，无缺口横幅', async () => {
     stubFetch(async () => ({
       ok: true,
       json: async () => ({
@@ -60,7 +60,13 @@ describe('DataFreshnessBanner', () => {
           lagTradingDays: 0,
           missingTradingDays: [],
           coverageMismatch: [],
-          unverifiedDays: [],
+          unverifiedDays: [], unexpectedTradingDays: [],
+          gapTradingDays: 0,
+          calendarPrecision: 'official',
+          quotesLatestDate: '2026-12-18',
+          fundamentalsAsOf: '2026-12-18',
+          fundamentalsStatus: 'aligned',
+          fundamentalsUniverse: 2, fundamentalsMatched: 2, clockSkewDays: 0,
           verdict: 'PASS',
           reason: 'lagTradingDays=0 <= maxLag=0',
         },
@@ -68,7 +74,7 @@ describe('DataFreshnessBanner', () => {
     }));
     render(<DataFreshnessBanner />);
     const chip = await screen.findByTestId('data-freshness-chip');
-    expect(chip.textContent).toBe('行情数据截至 2026-12-18');
+    expect(chip.textContent).toBe('收盘行情已核验至 2026-12-18 · 基本面快照 2026-12-18');
     expect(screen.queryByTestId('data-freshness-banner')).toBeNull();
   });
 
@@ -92,4 +98,20 @@ describe('DataFreshnessBanner', () => {
     expect(banner.getAttribute('data-state')).toBe('unavailable');
     expect(banner.textContent).toContain('无法确认行情数据新鲜度');
   });
+});
+
+it('切回页面复查，过期响应不得覆盖后到的核验结论', async () => {
+  let resolve!: (value: unknown) => void;
+  const first = new Promise(r => { resolve = r; });
+  const requests = vi.fn().mockReturnValueOnce(first).mockResolvedValue({ok:false});
+  vi.stubGlobal('fetch', requests);
+  const { unmount } = render(<DataFreshnessBanner />);
+  document.dispatchEvent(new Event('visibilitychange'));
+  expect(requests).toHaveBeenCalledTimes(2);
+  await screen.findByTestId('data-freshness-banner');
+  await act(async () => { resolve({ok:true,json: async () => ({ data: {verdict:'FAIL',latestTradeDate:'2026-12-16'} })}); });
+  expect(screen.getByTestId('data-freshness-banner').getAttribute('data-state')).toBe('unavailable');
+  unmount();
+  document.dispatchEvent(new Event('visibilitychange'));
+  expect(requests).toHaveBeenCalledTimes(2);
 });

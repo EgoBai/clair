@@ -1,6 +1,6 @@
 /**
  * 数据新鲜度视图判定（N0-3 / N1-5）— 纯函数测试
- * 守护：缺口必须报出最新有效日/应到日/缺几日；不可达或 unavailable 不得显示正常态。
+ * 守护：缺口必须报出最新行情日/应到日/缺几日；不可达或 unavailable 不得显示正常态。
  */
 import { describe, it, expect } from 'vitest';
 import { describeFreshness } from '../utils/dataFreshnessView';
@@ -18,7 +18,12 @@ const okBody = {
     missingTradingDays: [],
     gapTradingDays: 0,
     coverageMismatch: [],
-    unverifiedDays: [],
+    unverifiedDays: [], unexpectedTradingDays: [],
+    calendarPrecision: 'official',
+    quotesLatestDate: '2026-12-18',
+    fundamentalsAsOf: '2026-12-18',
+    fundamentalsStatus: 'aligned',
+    fundamentalsUniverse: 2, fundamentalsMatched: 2, clockSkewDays: 0,
     verdict: 'PASS',
     reason: 'lagTradingDays=0 <= maxLag=0',
   },
@@ -37,7 +42,7 @@ const gapBody = {
     missingTradingDays: ['2026-12-17', '2026-12-18'],
     gapTradingDays: 2,
     coverageMismatch: [],
-    unverifiedDays: [],
+    unverifiedDays: [], unexpectedTradingDays: [],
     verdict: 'FAIL',
     reason: '最近 12 个应到交易日缺 2026-12-17, 2026-12-18',
   },
@@ -47,14 +52,14 @@ describe('describeFreshness', () => {
   it('PASS → ok，摘要给出数据截至日且无细节', () => {
     const v = describeFreshness(okBody);
     expect(v.state).toBe('ok');
-    expect(v.summary).toBe('行情数据截至 2026-12-18');
+    expect(v.summary).toBe('收盘行情已核验至 2026-12-18 · 基本面快照 2026-12-18');
     expect(v.detail).toBeNull();
   });
 
-  it('FAIL 缺口 → gap，摘要含最新有效日、应到日与缺几日/缺哪些日', () => {
+  it('FAIL 缺口 → gap，摘要含最新行情日、应到日与缺几日/缺哪些日', () => {
     const v = describeFreshness(gapBody);
     expect(v.state).toBe('gap');
-    expect(v.summary).toContain('最新有效交易日 2026-12-16');
+    expect(v.summary).toContain('库内最新行情日 2026-12-16');
     expect(v.summary).toContain('应到 2026-12-18');
     expect(v.summary).toContain('缺 2 个交易日');
     expect(v.summary).toContain('2026-12-17、2026-12-18');
@@ -102,7 +107,7 @@ describe('describeFreshness', () => {
       },
     });
     expect(v.state).toBe('gap');
-    expect(v.summary).toContain('最新有效交易日 2026-12-18');
+    expect(v.summary).toContain('库内最新行情日 2026-12-18');
     expect(v.detail).toContain('证券集合不符：2026-12-18');
     expect(v.detail).toContain('缺收盘回执核验：2026-12-17');
   });
@@ -117,7 +122,7 @@ describe('describeFreshness', () => {
       },
     });
     expect(v.state).toBe('warn');
-    expect(v.summary).toContain('行情数据截至 2027-01-04');
+    expect(v.summary).toContain('库内最新行情日 2027-01-04');
     expect(v.detail).toContain('provisional');
   });
 
@@ -131,7 +136,7 @@ describe('describeFreshness', () => {
         expectedTradeDate: '2026-12-18',
         missingTradingDays: null,
         verdict: null,
-        reason: '本地 PostgreSQL 未连接（当前为内存降级），无法核对最新有效交易日、缺口与收盘回执',
+        reason: '本地 PostgreSQL 未连接（当前为内存降级），无法核对库内最新行情日、缺口与收盘回执',
       },
     });
     expect(v.state).toBe('unavailable');
@@ -151,4 +156,42 @@ describe('describeFreshness', () => {
     expect(describeFreshness({ dataSource: 'real', data: { verdict: 'PASS' } }).state).toBe('unavailable');
     expect(describeFreshness(null).state).toBe('unavailable');
   });
+});
+
+describe('收盘日与基本面证据分别展示', () => {
+  it.each([
+    {missingTradingDays: null}, {missingTradingDays: [null]}, {gapTradingDays: 1},
+    {unverifiedDays: ['2026-12-18']}, {coverageMismatch: null}, {lagTradingDays: 2},
+    {latestTradeDate: '2026-12-16'}, {calendarPrecision: 'unavailable'},
+    {dataSource: 'unavailable'}, {expectedTradeDate: '2026-02-31'},
+  ])('矛盾 PASS 不显示为正常 %o', (override) => {
+    const view = describeFreshness({...okBody, data: {...okBody.data, ...override}});
+    expect(view.state).not.toBe('ok');
+  });
+  it('盘中单行不改变已经核验的收盘日', () => {
+    const view = describeFreshness({...okBody, data: {...okBody.data, expectedTradeDate:'2026-12-17'}});
+    expect(view.summary).toContain('2026-12-17');
+    expect(view.summary).not.toContain('截至 2026-12-18');
+  });
+  it('行情通过但基本面错日，明示两个日期与同日限制', () => {
+    const v = describeFreshness({...okBody, data: {...okBody.data, quotesLatestDate:'2026-12-18',
+      fundamentalsAsOf:'2026-12-16', clockSkewDays:2, fundamentalsStatus:'mismatch'}});
+    expect(v.state).toBe('warn');
+    expect(v.summary).toContain('2026-12-18');
+    expect(v.summary).toContain('2026-12-16');
+    expect(v.detail).toContain('同日');
+  });
+  it('日历不可用和暂定公告分别说明', () => {
+    const v = describeFreshness({data:{verdict:'WARN',calendarPrecision:'unavailable'}});
+    expect(v.detail).toContain('周末');
+    expect(v.detail).not.toContain('provisional');
+  });
+});
+
+it('不接受异常日期、未知结论或自相矛盾的匹配数', () => {
+  const view = (overrides: Record<string, unknown>) => describeFreshness({...okBody,data:{...okBody.data,...overrides}});
+  expect(view({unexpectedTradingDays:['2026-12-13']}).state).toBe('unavailable');
+  expect(view({verdict:'UNKNOWN'}).state).toBe('unavailable');
+  expect(view({fundamentalsStatus:'partial', fundamentalsMatched:3}).detail).not.toContain('3/2');
+  expect(view({clockSkewDays:3}).summary).not.toContain('相差');
 });
