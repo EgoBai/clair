@@ -215,7 +215,7 @@ async function aggregateSectors() {
     for (const m of members) {
       // 成分股行自身**不携带** changePercent/turnoverRate/marketCap：
       // getSectorStocks 返回的是 `{...stocks 表行, latestQuote}`，PostgreSQL 的 stocks 表
-      // 无这三列（schema.sql / migrations 均未加列）；InMemoryDatabase 的成员是 Stock 形状，
+      // 无这三列（init-db.sql / migrations 均未加列）；InMemoryDatabase 的成员是 Stock 形状，
       // 同样没有 —— 实测成员顶层键仅 id/symbol/name/market/industry/subIndustry/isActive/...。
       // 故原先的 `?? m.changePercent` 等回退恒不可达（死代码），此处删除而非用 as any 掩盖。
       // 行情缺席时下面计数保持 0，由 :254/:256 的 row 级聚合诚实兜底。
