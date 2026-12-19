@@ -710,3 +710,9 @@
   1. 增加可选的 macOS LaunchAgent `com.clair.local.catchup`：工作日 19:05 执行 `scripts/dev/launchd-catchup.sh` → `npm run data:catchup -- --database clair`（只核验/追补收盘，不启动常驻后端、不抓实时行情、不访问云端）。安装/卸载用 `scripts/dev/install-launchd.sh [--uninstall]`，日志在 `~/Library/Logs/Clair/clair-catchup-YYYYMMDD.log`。启动自追补与手工 `data:collect` / `data:catchup` 仍是默认兜底。
   2. `ThesisListView` 的「观点检查」自动判定在缺核心逻辑、证伪条件、复查日、证据引用任一缺项时**隐藏**（不显示「有效」等任何自动结论）；补全后恢复显示。缺项判据与 `StockThesisPanel` 共用 `missingThesisItems`。
 - **边界**：系统定时仅限本机用户会话工作日 19:05，不新增云定时或发布自动化；失败保留日志、不自动重试，可随时 `--uninstall` 撤销。N0-5 连续 5 个真实应到日观察仍按 PLAN 独立计。
+
+## D85 · CI 失败邮件根因治理与离线契约守卫（2026-12-20，用户要求）
+
+- **用户要求**：经常收到 GitHub `run failed` 邮件，一次性彻底解决，不再让推送失败 bug 反复报警（VPN 正常可用）。
+- **根因（30 条失败 run 复核）**：失败全部来自 CI；① 12-13 连续推送带入 lint 错误（重复 import / require）与 shadow 基线漂移，同时 Worker 契约直连东财个股新闻（`items` 为空）；② 12-19 推送的 1 次失败为 Worker 估值用例直连东财指标源（源抖动 → `partial`）；③ 11 月多次为同类 lint/shadow 或单次 vitest flake。Deploy Pages/Worker 与 Collect History 近期成功。
+- **修复**：1) Worker 契约测试全量离线桩化（N1-7）并新增 `clair-worker/test/block-network.cjs` 断网守卫，CI 改 `node --require ./test/block-network.cjs`（断网实测 134 通过 / 0 失败）；2) `collect-history` 定时触发加 3 次重试（30s 间隔，连续非 200 才失败）；3) `deploy-worker` 加 `concurrency`、20 分钟超时，部署后 smoke 重试 5 次（部署传播）；4) 每次推送前本地预跑 CI 等价检查（lint/tsc/全量测试/guard/shadow/honesty/Worker 离线/e2e），合并一次性推送，避免连环失败。

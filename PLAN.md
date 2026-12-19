@@ -1,12 +1,12 @@
 # 澄观 Clair 本地开发计划
 
-2026-12-17 凌晨核验 · main `34f48b350` · 提案与现状分列。下一次修改直接更新本页。执行角色、写权和恢复见 [AGENTS](AGENTS.md)，界面基线见 [DESIGN](DESIGN.md)，历史裁决见 [DECISION_LOG](DECISION_LOG.md)。
+2026-12-20 更新 · 提案与现状分列。下一次修改直接更新本页。执行角色、写权和恢复见 [AGENTS](AGENTS.md)，界面基线见 [DESIGN](DESIGN.md)，历史裁决见 [DECISION_LOG](DECISION_LOG.md)。
 
 ## 什么才算产品前进了
 
 一个做独立研究的人，30 秒看懂今天可用的市场背景，日常 15 分钟知道哪条假设值得复查，深研时约 20 分钟完成一家公司从证据到可推翻观点的首轮研究。三个时间分别对应不同任务，属于待验证体验目标。最终沉淀自己的方法、反例与修订历史。AI 帮人核对证据、提出反例和组织材料，结论由人负责。
 
-**当前推进 L4，L3 本机同日快照核验通过**。L1 本机补数和重放已通过，继续用既有采集入口观察 5 个新应到日，每次确认审计、缺日、例外与覆盖。若再缺日，暂停依赖连续行情的验证，先修复。若有不同账号互见、数据覆盖或凭据泄露的确证，立即停相应通路，先处置损害。数据不可靠时仍允许阅读注明日期的资料、保存手写观点。暂缓新指标、新页面、生产发布及新增循环任务。
+**当前推进：N0 数据可用性与 N1 技术补全收尾（12-20）**。N0-1 回补、N0-2 采集可靠性、N0-4 审计覆盖已落地并隔离实测通过，N0-5 继续观察 5 个真实应到日；N0-3 缺口接口与全局提示已完成，剩余跨缺口停用连续计算。L1 本机补数和重放已通过，继续用既有采集入口观察 5 个新应到日，每次确认审计、缺日、例外与覆盖。若再缺日，暂停依赖连续行情的验证，先修复。若有不同账号互见、数据覆盖或凭据泄露的确证，立即停相应通路，先处置损害。数据不可靠时仍允许阅读注明日期的资料、保存手写观点。暂缓新指标、新页面、生产发布及新增循环任务。
 
 ### 事实起点与验收样例
 
@@ -69,23 +69,24 @@
 2026-12-19 制定。L1–L3 已通过并提交（`543859398`），L4 主体已落地（`3b710d7b1`，草稿/缺项/旧版对比/原文段落，前端全量 87 文件 1337 通过、e2e 10/10），e2e 增补与三家公司演练在途。
 **阶段目标**：把「一次能走通的研究路径」变成「每天可用且数据可信的研究循环」。先补数据与技术底座，再收使用体验；不新增页面/不引新指标，直到 N0 通过。
 
-### 现状实测（12-19 01:50）
+### 现状实测（12-20 02:00 更新）
 - ⚠️ `npm run data:validate -- --json` **FAIL**：`missingTradingDays: ["2026-12-17","2026-12-18"]`，lag 2；3001 后端未运行 → 采集依附进程，停进程即无采集；`collection_logs` 仅 1 条（12-17 补数），realtime 未留审计。
   → **12-19 02:13 已回补**：`data:close --fetch/--apply`（sourceSha256 `56c7ba01…`）`inserted 10362`（5,181×2），`data:validate` **PASS**（observedMax=2026-12-18，lag 0，rowCount 684,950），collection_logs 2 条 success。
+- **12-20 实测（独立复验）**：真实 `clair` `data:validate --json` PASS（rowCount 684,950 / 最新 2026-12-18 / fundamentalsAsOf 2026-12-16 / clockSkewDays 2 / fundamentalsStatus mismatch 如实）；隔离缺口库缺 12-17/18 时 `data:catchup` 首跑 737,782ms 因单次网络抖动 `fetch failed` 退出 1 且留下 `tencent_close/failed` 回执（0 写入）→ `closeSource.get` 加 3 次有界重试后成功 `inserted:10362`（两日各 5,181，耗时 820,802ms），二次幂等 `inserted:0`，隔离库 `data:validate` PASS；隔离库 `data:collect` 实测写入 `tencent/skipped` 实时审计行（details skipReason=already_verified、sessionDates=[2026-12-18]）与收盘行；临时库已删。
 - 旧台账经实测更正：`/api/sectors/concept` 已存在（sectors.ts:168）；`industry_level2` 已覆盖 5544/5546；概念表 814 行。
-- 技术欠账（12-19 12:07 更正）：`advanced-screener` 的 11 个基本面字段**在 L3 基线（`543859398`）里已对齐**（`...fundamentalKeys` / `f.*` / ALLOWED_FIELDS / SELECT / NULLS LAST）；12-19 补 28 例 E3 测试验证（12→40，删映射临时红 26 例→恢复绿 40/40）。仍存：`indicator-conditions` 静态不探活库（评估：纯读端点探库收益低、不加）；refresh token/操作历史仍进程内存（重启掉登录）；评测 2.0.3 为 499/500（honest 199/200）。
+- 技术欠账（12-19 12:07 更正）：`advanced-screener` 的 11 个基本面字段**在 L3 基线（`543859398`）里已对齐**（`...fundamentalKeys` / `f.*` / ALLOWED_FIELDS / SELECT / NULLS LAST）；12-19 补 28 例 E3 测试验证（12→40，删映射临时红 26 例→恢复绿 40/40）。仍存：`indicator-conditions` 静态不探活库（评估：纯读端点探库收益低、不加）；N1-4 刷新令牌/撤销已落库（操作历史仍进程内存）；评测 2.0.3 为 499/500（honest 199/200）。
 
 ### N0 · 数据可用性（P0，先于一切；不通过不启动 N2）
 | 任务 | 内容 | 验收（可机测） |
 |---|---|---|
 | N0-1 缺口回补 ✅ | 12-19 02:13 已执行：`data:close --fetch` 预演 → `--apply --sha 56c7ba01…` 补 12-17/18（真实源；+10,362 行，collection_logs 有 success 记录） | `data:validate --json` **PASS**（observedMax=2026-12-18，lag 0，rowCount 684,950） |
-| N0-2 采集可靠性 | 采集不能只靠 3001 常驻：确认/补齐「启动自动追补」；加一键 `data:catchup` 与失败重试；**是否加 macOS launchd 工作日 19:05 本地定时（待用户拍板，默认不加）** | 模拟停进程 2 日后：启服务或跑一条命令即补齐，`collection_logs` 有成功记录 |
-| N0-3 缺口可见（进行中：接口与全局提示已交付） | 接口/页面暴露最新有效交易日、应到日与缺几日已落地（`/api/data/freshness` + AppLayout 全局提示；见 N1-5）。**剩余：跨缺口停用连续收益/多日指标并提示** | 缺口夹具（删 12-17/18）接口 FAIL 列出 2 个缺日、e2e 3/3 看到缺口提示；多日计算停用待续 |
-| N0-4 审计覆盖 | realtime/close 两路径都写 `collection_logs`（source/status/records/duration/details）；每应到日有成功记录 | 连续 n 日有审计，空表=0 |
+| N0-2 采集可靠性 ✅ | 启动自动追补 + 一键 `npm run data:catchup -- --database <库>`（严格唯一库名/本机校验）；`runCollection` 两路独立（实时上游失败或实时审计失败仍核验收盘，退出码对应两路）；`closeSource.get` 网络/超时/429/408/5xx 最多 3 次有界重试（4xx 不重试）；macOS launchd 工作日 19:05（用户 12-19 拍板可加）：`scripts/dev/install-launchd.sh` 生成 `~/Library/LaunchAgents/com.clair.local.catchup.plist`（`--uninstall` 移除），`launchd-catchup.sh` 直跑 exit 0 | 隔离缺口库首跑失败留收据→修复后 `inserted:10362, verified:true`、二次幂等 `inserted:0`、`data:validate` PASS；单测 `collectionRun` 10 + `closeSourceRetry` 3；plist 已生成（沙箱内 bootstrap 被拒；用户终端加载一次即可） |
+| N0-3 缺口可见（进行中：接口/全局提示已交付） | 接口/页面暴露最新有效交易日、应到日与缺几日已落地（`/api/data/freshness` + AppLayout 全局提示；见 N1-5）。**剩余：跨缺口停用连续收益/多日指标并提示** | 缺口夹具（删 12-17/18）接口 FAIL 列出 2 个缺日、e2e 3/3 看到缺口提示；多日计算停用待续 |
+| N0-4 审计覆盖 ✅（连续真实日归 N0-5） | realtime/close 两路径都写 `collection_logs`（source=tencent/tencent_close、status、records_count、duration_ms、error_message、details：sessionDates/skipReason 或 window/days/sha256）；失败也如实记（tencent_close/failed）；实时失败/审计失败不阻断收盘 | 隔离库实测：close success 10,362（window 12-17/18）、failed 0 写入 737,782ms、realtime skipped（already_verified，37,224ms）；单测 `collectionAudit` 15 + `collectionRun` 10；连续 n 日真实回执待 N0-5 |
 | N0-5 五日观察 | 12-19 起连续 5 个应到日 19:05 后 `data:validate` PASS（补数不计入观察） | 连续 5/5 真实回执 |
 
-> 在途（2026-12-19 13:40）：N0-2/N0-4 由 AGY 在隔离库只读复验（停进程跨 2 个应到日后，启动或手工采集；实时上游失败、实时审计写入失败是否仍执行收盘追补；实际退出码与 `collection_logs` 回执）。证据回报前保留采集文件域（`backend/src/index.ts`、`backend/src/cli/{collect,close}.ts`、`backend/src/data-sync/{DataSyncService,ensureClose,reconcile,closeStore,dailyClose,closeSource}.ts`、`scripts/dev/up.sh`、`scripts/guard/data-freshness.ts` 及对应测试），不派实现写者；WorkBuddy 复核首个失败、实际调用链与审计回执后，再定最小修复、唯一写者与精确文件范围。
-> 在途（2026-12-19 14:05，WorkBuddy，分支 `feat/n1-5-data-freshness-observability`，工作树 `.worktrees/n1-5-data-freshness`，基线 `5bcb71f65`）：N1-5 与 N0-3 接口/全局提示部分。文件域 `backend/src/services/dataFreshness.ts`、`backend/src/api/stock.ts`、`backend/src/__tests__/dataFreshnessObservability.test.ts`、`frontend/src/utils/dataFreshnessView.ts`、`frontend/src/components/Common/DataFreshnessBanner.tsx`、`frontend/src/components/Layout/AppLayout.tsx`、`frontend/src/__tests__/dataFreshness*.test.*`、`frontend/e2e/data-freshness-gap.spec.ts`、`scripts/guard/rulec-baseline.json`、本文件。真库 curl、缺口隔离库、后端 2322 例、前端 1350 例、e2e 3/3 已验；**待集成者合入 main，未 push**。
+
+> 集成状态（2026-12-20）：旧在途说明（N0-2/N0-4 采集域、N0-3/N1-5 分支）均已合入 main 并独立复验，在途保留撤销；N0-3 剩余「跨缺口停用连续计算」仍开放。
 
 ### N1 · 技术与数据能力补全（P1，N0 进行中可并行文件域零交集）
 | 任务 | 内容 | 验收 |
@@ -94,9 +95,9 @@
 | N1-2 字段目录与旧模板诚实解释 | `/screener/indicator-conditions` 探活库；模板字段缺值/缺列在 UI 显示原因 | 对应 e2e/单测；无「可选必空」字段 |
 | N1-3 证据时点加强（M1 起步） | 证据含披露日/公告日/抓取时刻；按「当时可见」查询（未来披露不可穿越）；历史版本不可改写回归 | 跨报告期样本 as-of 查询正确；旧引用可读 |
 | N1-4 会话持久化 ✅ | 2026-12-19 完成（分支 `feat/n1-4-auth-session-persistence`，提交 a2e380b1c + b4fc15bc6 + 真实 PG 契约测试提交，已集成主线）：刷新令牌只存 SHA-256 摘要、旧去新来同事务原子轮换；登出撤销 jti 先落库后写内存，重启回载未过期记录；存储故障返回 503。验证：假 knex 契约测试 10 例 + 真实 PostgreSQL 契约测试 5 例（临时库自动建删，覆盖建表/摘要落库/轮换原子性/并发单次使用/触发器注入失败回滚/过期行删除/撤销跨重启；连不上本机 PG 时整套诚实跳过）+ 注册原子性测试 2 例（PG 事务模式与内存降级模式，刷新令牌签发失败后同邮箱重试均 201）；真实 PG + 真实进程三次重启（旧 accessToken 仍拒、旧 refresh 单次、链式 refresh 可用）与故障注入（登出/取旧行/写新行失败均可重试恢复）；真实 PG 注册触发器注入刷新令牌写入失败→返回 500 且 users 0 行、refresh 0 行，撤除故障后同邮箱重试 201、登录 200；会话存储未装配的启动降级态下，注册不把刷新令牌写进数据库而退回进程内存（签发即可兑换，与登录一致）；后端全量 145 文件 2426 passed / 11 skipped，tsc 0；登录原子性测试 3 例（PG 会话存储已装配时登录状态写回与刷新令牌落库同事务、落库失败整体回滚；会话存储未装配降级态先签发后写回、写回失败撤回已签发内存令牌；令牌生成失败不改 last_login_at/失败计数）；真实 PG 触发器注入登录刷新令牌写入失败/用户表更新失败均返回 500 且 last_login_at 与 failed_login_attempts 保持原值、令牌行数不增，恢复后登录 200、新时间写回、失败计数清零、refreshToken 可兑换；独立复验通过。残余：多实例共享库不支持 |
-| N1-4 会话持久化 ✅ | 2026-12-19 完成（分支 `feat/n1-4-auth-session-persistence`，提交 a2e380b1c + b4fc15bc6 + 真实 PG 契约测试提交，已集成主线）：刷新令牌只存 SHA-256 摘要、旧去新来同事务原子轮换；登出撤销 jti 先落库后写内存，重启回载未过期记录；存储故障返回 503。验证：假 knex 契约测试 10 例 + 真实 PostgreSQL 契约测试 5 例（临时库自动建删，覆盖建表/摘要落库/轮换原子性/并发单次使用/触发器注入失败回滚/过期行删除/撤销跨重启；连不上本机 PG 时整套诚实跳过）+ 注册原子性测试 2 例（PG 事务模式与内存降级模式，刷新令牌签发失败后同邮箱重试均 201）；真实 PG + 真实进程三次重启（旧 accessToken 仍拒、旧 refresh 单次、链式 refresh 可用）与故障注入（登出/取旧行/写新行失败均可重试恢复）；真实 PG 注册触发器注入刷新令牌写入失败→返回 500 且 users 0 行、refresh 0 行，撤除故障后同邮箱重试 201、登录 200；会话存储未装配的启动降级态下，注册不把刷新令牌写进数据库而退回进程内存（签发即可兑换，与登录一致）；后端全量 137 文件 2324 passed / 11 skipped，tsc 0；独立复验通过。残余：多实例共享库不支持 |
 | N1-5 数据健康可观测 ✅ | `/api/data/freshness` 补 `expectedTradeDate`/`lagTradingDays`/`missingTradingDays`/`gapTradingDays`/`coverageMismatch`/`unverifiedDays`/`verdict`/`reason`（E5 同口径），修最新交易日 UTC 偏移（旧把 12-18 报成 12-17）；PG 未连接/查询失败返回 unavailable+原因，不用 0/[] 冒充无缺口；AppLayout 全局显示「行情数据截至日」或缺口 | 本机真实库与 `data:validate --json` 一致（PASS，2026-12-18）；缺口隔离库 FAIL `missingTradingDays=[12-17,12-18]` lag=2；后端 15 例 + 前端 13 例 + e2e 3/3；规则 C 基线收缩 2 条后 `honesty-scan --strict` 通过 |
 | N1-6 评测与 AI 引用（M3 准备） | 引用证据 ID 到回答；评分新版本并列旧口径；不追旧成绩 | 新报告落盘且旧 499/500 原样保留 |
+| N1-7 Worker 契约去活网依赖 ✅ | `worker-contract.test.mjs` 全面受控桩化（行情/财报/新闻/估值/北向）；新增 `clair-worker/test/block-network.cjs` 断网守卫，CI 以 `node --require ./test/block-network.cjs` 运行（未打桩外网请求立即失败） | 断网模式 134 通过 / 0 失败；不再因东财/腾讯外网抖动红 |
 
 ### N2 · 使用体验完善（P2，依赖 N0/N1 通过）
 | 任务 | 内容 | 验收 |
@@ -104,7 +105,7 @@
 | N2-1 首页 30 秒看懂 | 首屏：最新有效日 + 缺口提示 + 3 条带出处的市场背景/异动；空态诚实 | 375/768/1440 无溢出；数据/缺口日期可见 |
 | N2-2 复查 15 分钟 | 到期/价格越界触发复核的复查清单（业务判断仍由用户改）；一键回看证据 | e2e：到期卡出现、对比/改判链通 |
 | N2-3 深研 20 分钟闭环打磨 | 筛选命中→证据→观点→档案→原文 全链体验（骨架/空态/键盘/焦点） | 三宽度 e2e；关键动作不超 3 跳 |
-| N2-4 自动判定透明 | 「观点检查」在缺证据/缺项时不再出「有效」结论（隐藏或明示待补）— **待用户拍板** | 单测+渲染断言；有缺项不出有效 |
+| N2-4 自动判定透明 ✅ | 用户 12-19 拍板「隐藏」：`ThesisListView` 在缺核心逻辑/证伪条件/复查日/证据引用任一缺项时不渲染「观点检查」自动判定（与 `StockThesisPanel` 共用 `missingThesisItems`）；补全后恢复；缺项不阻断保存 | 单测红→绿（4 文件 25/25）；全量前端 89 文件 1366 通过；有缺项不出「有效」 |
 | N2-5 统一降级与文案 | 无 AI/断网/无数据统一诚实降级样式与文案；加载骨架 | 全站空态扫描无 0 值假数据 |
 
 ### N3 · 验收与监督机制（贯穿）
