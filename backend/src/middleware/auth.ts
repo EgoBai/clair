@@ -17,7 +17,7 @@ import {
   persistRevokedJti,
   purgeExpiredAuthRecords,
   revokeAllUserRefreshTokens,
-  takeRefreshToken,
+  rotateRefreshToken,
 } from '../db/authTokenStore';
 
 const log = createLogger('Auth');
@@ -113,7 +113,15 @@ export async function configureAuthSessionStore(connection?: Knex): Promise<void
     if (now > expiresAt) revokedTokens.delete(jti);
   }
   if (!connection || !authTokenStoreConfigured()) return;
-  const active = await loadActiveRevokedJtis(now);
+  let active: Array<{ jti: string; expiresAt: number }>;
+  try {
+    active = await loadActiveRevokedJtis(now);
+  } catch (error) {
+    // 回载失败不能留着半装配态：否则「已配置」会继续写库，但历史登出记录没进内存，
+    // 重启后旧 accessToken 会被放行。撤销内存配置并向上抛出，由启动装配如实报未就绪。
+    await configureAuthTokenStore(undefined);
+    throw error;
+  }
   for (const { jti, expiresAt } of active) {
     revokedTokens.set(jti, expiresAt);
   }
@@ -226,22 +234,29 @@ export async function generateRefreshToken(userId: string, email: string): Promi
  * 返回新的一组 token (access + refresh)
  */
 export async function consumeRefreshToken(token: string): Promise<{ accessToken: string; refreshToken: string; userId: string; email: string } | null> {
-  let entry: RefreshTokenEntry | null;
   if (authTokenStoreConfigured()) {
-    // 取出即删除：并发刷新同一个令牌只有一方能拿到记录。
-    entry = await takeRefreshToken(token);
-  } else {
-    entry = refreshTokenStore.get(token) ?? null;
-    refreshTokenStore.delete(token);
+    // 持久化模式：删除旧行与写入新行在同一事务里完成。
+    // 并发刷新同一个令牌只有一方能拿到旧行；新行写入失败会回滚，旧令牌仍可用（可重试）。
+    const newRefreshToken = crypto.randomBytes(32).toString('hex');
+    const entry = await rotateRefreshToken(token, newRefreshToken, Date.now() + REFRESH_TOKEN_EXPIRY);
+    if (!entry) return null;
+    return {
+      accessToken: signAccessToken({ sub: entry.userId, email: entry.email }),
+      refreshToken: newRefreshToken,
+      userId: entry.userId,
+      email: entry.email,
+    };
   }
-  if (!entry) return null;
 
+  // 未接持久化（测试/降级态）：进程内存实现，取出即删除。
+  const entry = refreshTokenStore.get(token) ?? null;
+  refreshTokenStore.delete(token);
+  if (!entry) return null;
   // 检查过期（过期的记录已在上一步被移除）
   if (Date.now() > entry.expiresAt) return null;
 
   const accessToken = signAccessToken({ sub: entry.userId, email: entry.email });
   const newRefreshToken = await generateRefreshToken(entry.userId, entry.email);
-
   return {
     accessToken,
     refreshToken: newRefreshToken,
@@ -255,11 +270,15 @@ export async function consumeRefreshToken(token: string): Promise<{ accessToken:
  */
 export async function revokeToken(jti: string, expiresAt?: number): Promise<void> {
   // 撤销记录只需保留到该访问令牌自身过期；未给出时按访问令牌默认有效期计。
-  const recordExpiresAt = expiresAt ?? Date.now() + ACCESS_TOKEN_EXPIRY;
-  revokedTokens.set(jti, recordExpiresAt);
+  // +1000ms：verifyAccessToken 在 exp == 当前整秒时仍视令牌有效，撤销记录必须比 exp 多留 1 秒，
+  // 否则最后一秒内清理/回载命中时已撤销令牌会被放行。
+  const recordExpiresAt = (expiresAt ?? Date.now() + ACCESS_TOKEN_EXPIRY) + 1000;
+  // 先落库、后写内存：落库失败时内存不留下假撤销（否则重试会被 401 拦下且重启后令牌复活），
+  // 由调用方如实返回 5xx，客户端可重试。
   if (authTokenStoreConfigured()) {
     await persistRevokedJti(jti, Date.now(), recordExpiresAt);
   }
+  revokedTokens.set(jti, recordExpiresAt);
 
   // 清理已过期条目（撤销表只保留到访问令牌过期）
   const now = Date.now();
@@ -425,7 +444,20 @@ export async function handleTokenRefresh(req: Request, res: Response): Promise<v
     return;
   }
 
-  const result = await consumeRefreshToken(refreshToken);
+  let result: Awaited<ReturnType<typeof consumeRefreshToken>>;
+  try {
+    result = await consumeRefreshToken(refreshToken);
+  } catch (error) {
+    // 存储故障不是「令牌无效」：如实返回 5xx，且不把底层 SQL/驱动细节回显给客户端。
+    console.error('刷新登录会话失败:', error);
+    res.status(503).json({
+      success: false,
+      error: '登录会话存储暂不可用，请稍后重试',
+      code: 'SERVICE_UNAVAILABLE',
+      timestamp: new Date().toISOString(),
+    });
+    return;
+  }
   if (!result) {
     res.status(401).json({
       success: false,
@@ -456,7 +488,19 @@ export async function handleTokenRefresh(req: Request, res: Response): Promise<v
 export async function handleLogout(req: Request, res: Response): Promise<void> {
   const aReq = req as AuthenticatedRequest;
   if (aReq.tokenPayload?.jti) {
-    await revokeToken(aReq.tokenPayload.jti, aReq.tokenPayload.exp ? aReq.tokenPayload.exp * 1000 : undefined);
+    try {
+      await revokeToken(aReq.tokenPayload.jti, aReq.tokenPayload.exp ? aReq.tokenPayload.exp * 1000 : undefined);
+    } catch (error) {
+      // 撤销未能落库时内存也未标记撤销：客户端仍持有效令牌，可稍后重试登出。
+      console.error('登出撤销落库失败:', error);
+      res.status(503).json({
+        success: false,
+        error: '登出记录暂未能保存，请稍后重试',
+        code: 'SERVICE_UNAVAILABLE',
+        timestamp: new Date().toISOString(),
+      });
+      return;
+    }
   }
 
   res.json({

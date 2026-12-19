@@ -18,7 +18,6 @@ import bcrypt from 'bcryptjs';
 import {
   signAccessToken,
   generateRefreshToken,
-  consumeRefreshToken,
   verifyAccessToken,
   revokeToken,
 } from '../middleware/auth';

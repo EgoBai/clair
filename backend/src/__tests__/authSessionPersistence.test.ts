@@ -34,8 +34,14 @@ interface FakeRevokedRow {
   expires_at: Date;
 }
 
+interface FakeFaults {
+  failRefreshInsert?: boolean;
+  failRevokedInsert?: boolean;
+  failRevokedSelect?: boolean;
+}
+
 /** 最小 knex 假实现：只覆盖 authTokenStore 与 configureAccountAssets 用到的语句。 */
-function createFakeKnex() {
+function createFakeKnex(faults: FakeFaults = {}) {
   const refresh = new Map<string, FakeRefreshRow>();
   const revoked = new Map<string, FakeRevokedRow>();
   const rawCalls: string[] = [];
@@ -77,6 +83,9 @@ function createFakeKnex() {
           }
         }
         return returning ? removed.map((row) => pick(row, returning)) : removed.length;
+      }
+      if (name === 'clair_auth_revoked_tokens' && faults.failRevokedSelect) {
+        throw new Error('injected revoked select failure');
       }
       const found = [...store.values()].filter(matches);
       return found.map((row) => pick(row, selected));
@@ -123,6 +132,12 @@ function createFakeKnex() {
       insert(row: Record<string, unknown>) {
         const key = String(name === 'clair_auth_refresh_tokens' ? row.token_hash : row.jti);
         const insertion: Promise<void> & { onConflict?: (...args: unknown[]) => unknown } = Promise.resolve().then(() => {
+          if (name === 'clair_auth_refresh_tokens' && faults.failRefreshInsert) {
+            throw new Error('injected refresh insert failure');
+          }
+          if (name === 'clair_auth_revoked_tokens' && faults.failRevokedInsert) {
+            throw new Error('injected revoked insert failure');
+          }
           // on conflict do nothing：已存在同主键记录时保持第一条
           if (!store.has(key)) {
             const normalized: Record<string, unknown> = { ...row };
@@ -138,6 +153,20 @@ function createFakeKnex() {
   }) as unknown as {
     (name: string): Record<string, unknown>;
     raw: (sql: string) => Promise<{ rows: unknown[] }>;
+    transaction: (fn: (trx: unknown) => Promise<unknown>) => Promise<unknown>;
+  };
+  knex.transaction = async (fn) => {
+    const refreshSnapshot = new Map([...refresh].map(([k, v]) => [k, { ...v }] as const));
+    const revokedSnapshot = new Map([...revoked].map(([k, v]) => [k, { ...v }] as const));
+    try {
+      return await fn(knex);
+    } catch (error) {
+      refresh.clear();
+      for (const [k, v] of refreshSnapshot) refresh.set(k, v);
+      revoked.clear();
+      for (const [k, v] of revokedSnapshot) revoked.set(k, v);
+      throw error;
+    }
   };
   knex.raw = async (sql: string) => {
     rawCalls.push(sql);
@@ -319,6 +348,85 @@ describe('登录会话持久化（N1-4）', () => {
     vi.resetModules();
     const restarted = (await import('../middleware/auth')) as unknown as AuthModule;
     expect(await restarted.consumeRefreshToken(token)).toBeNull();
+  });
+
+  it('登出撤销先落库后写内存：落库失败时如实报错、令牌不被假撤销，恢复后可重试并跨重启生效', async () => {
+    const faults: FakeFaults = { failRevokedInsert: true };
+    const fake = createFakeKnex(faults);
+    const first = await boot(fake.knex);
+    const accessToken = first.signAccessToken({ sub: 'user_f', email: 'f@example.com' });
+    const payload = first.verifyAccessToken(accessToken)!;
+
+    await expect(first.revokeToken(payload.jti!, payload.exp! * 1000 + 1000)).rejects.toThrow('injected revoked insert failure');
+    // 内存未被污染：令牌仍有效，且库里没有撤销记录
+    expect(first.verifyAccessToken(accessToken)?.sub).toBe('user_f');
+    expect(fake.revoked.size).toBe(0);
+
+    // 存储恢复后重试成功：撤销立即生效并落库
+    faults.failRevokedInsert = false;
+    await first.revokeToken(payload.jti!, payload.exp! * 1000 + 1000);
+    expect(first.verifyAccessToken(accessToken)).toBeNull();
+    expect(fake.revoked.has(payload.jti!)).toBe(true);
+
+    // 重启后仍拒绝
+    const second = await boot(fake.knex);
+    expect(second.verifyAccessToken(accessToken)).toBeNull();
+  });
+
+  it('HTTP 处理器在存储故障时返回 503（不泄露 SQL），而非 404/401 误导', async () => {
+    const faults: FakeFaults = { failRevokedInsert: true, failRefreshInsert: false };
+    const fake = createFakeKnex(faults);
+    const first = await boot(fake.knex);
+    const accessToken = first.signAccessToken({ sub: 'user_e', email: 'e@example.com' });
+    const payload = first.verifyAccessToken(accessToken)!;
+    const refreshToken = await first.generateRefreshToken('user_e', 'e@example.com');
+    faults.failRefreshInsert = true;
+
+    // 登出写库失败 → 503，令牌仍有效，可重试
+    const logoutRes = makeRes();
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await first.handleLogout({ tokenPayload: payload }, logoutRes);
+    expect(logoutRes.statusCode).toBe(503);
+    expect((logoutRes.body as { code: string }).code).toBe('SERVICE_UNAVAILABLE');
+    expect(JSON.stringify(logoutRes.body)).not.toContain('injected');
+    expect(first.verifyAccessToken(accessToken)?.sub).toBe('user_e');
+
+    // refresh 轮换写入新行失败 → 503，事务回滚保住了旧令牌
+    const refreshRes = makeRes();
+    await first.handleTokenRefresh({ body: { refreshToken } }, refreshRes);
+    expect(refreshRes.statusCode).toBe(503);
+    expect((refreshRes.body as { code: string }).code).toBe('SERVICE_UNAVAILABLE');
+    expect(JSON.stringify(refreshRes.body)).not.toContain('injected');
+    expect(fake.refresh.has(sha256(refreshToken))).toBe(true);
+
+    // 存储恢复后：同一刷新令牌可重试成功，登出也可重试成功
+    faults.failRevokedInsert = false;
+    faults.failRefreshInsert = false;
+    const retryRes = makeRes();
+    await first.handleTokenRefresh({ body: { refreshToken } }, retryRes);
+    expect(retryRes.statusCode).toBe(200);
+    const retryLogout = makeRes();
+    await first.handleLogout({ tokenPayload: payload }, retryLogout);
+    expect(retryLogout.statusCode).toBe(200);
+    expect(first.verifyAccessToken(accessToken)).toBeNull();
+    errorSpy.mockRestore();
+  });
+
+  it('重启回载撤销记录失败时不留下半装配：会话存储保持未配置', async () => {
+    const faults: FakeFaults = { failRevokedSelect: true };
+    const fake = createFakeKnex(faults);
+    vi.resetModules();
+    const auth = (await import('../middleware/auth')) as unknown as AuthModule;
+    await expect(auth.configureAuthSessionStore(fake.knex)).rejects.toThrow('injected revoked select failure');
+    // 半装配的话这里会写进 fake.refresh；未配置则应退回进程内存
+    await auth.generateRefreshToken('user_h', 'h@example.com');
+    expect(fake.refresh.size).toBe(0);
+
+    // 故障恢复后重新装配即可正常持久化
+    faults.failRevokedSelect = false;
+    await auth.configureAuthSessionStore(fake.knex);
+    const token = await auth.generateRefreshToken('user_h', 'h@example.com');
+    expect(fake.refresh.has(sha256(token))).toBe(true);
   });
 
   it('configureAccountAssets 会把同一连接接入登录会话存储', async () => {

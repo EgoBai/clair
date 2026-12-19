@@ -2,7 +2,7 @@
  * 登录会话持久化存储（N1-4）
  * ============================================================================
  * 把两类此前只存在进程内存里的登录状态落到本机 PostgreSQL：
- *   1. 刷新令牌（存 SHA-256 摘要，不存明文；单次使用：取出即删除）；
+ *   1. 刷新令牌（存 SHA-256 摘要，不存明文；单次使用：旧去新来在同一事务内原子轮换）；
  *   2. 已登出访问令牌的 jti 撤销记录（带过期时间，过期即可清理）。
  *
  * 接线：只由 `configureAuthTokenStore(knex)` 显式开启（真实入口是
@@ -78,22 +78,43 @@ export async function persistRefreshToken(token: string, record: RefreshTokenRec
 }
 
 /**
- * 原子取出并删除一条刷新令牌记录（单次使用）。
- * `DELETE ... RETURNING` 由数据库保证并发下只有一个请求拿到这一行。
+ * 原子轮换刷新令牌（单次使用 + 旧去新来在同一事务内）。
+ * - `DELETE ... RETURNING` 由数据库保证并发下只有一个请求拿到这一行；
+ * - 拿到旧行后在**同一事务**里写入新令牌摘要：新令牌插入失败时整体回滚，
+ *   旧令牌仍在库里，客户端可用同一刷新令牌重试（不会丢会话）；
+ * - 旧记录已过期：删除旧行、不写新行，返回 null；
+ * - 未找到旧行（已被消费/伪造）：返回 null。
  */
-export async function takeRefreshToken(token: string): Promise<RefreshTokenRecord | null> {
+export async function rotateRefreshToken(
+  oldToken: string,
+  newToken: string,
+  nextExpiresAt: number,
+): Promise<RefreshTokenRecord | null> {
   if (!connection) return null;
-  const rows = await connection('clair_auth_refresh_tokens')
-    .where({ token_hash: hashRefreshToken(token) })
-    .del()
-    .returning(['user_id', 'email', 'expires_at']);
-  const row = Array.isArray(rows) ? rows[0] : rows;
-  if (!row) return null;
-  return {
-    userId: row.user_id,
-    email: row.email,
-    expiresAt: new Date(row.expires_at).getTime(),
-  };
+  const oldHash = hashRefreshToken(oldToken);
+  const newHash = hashRefreshToken(newToken);
+  const knex = connection;
+  return knex.transaction(async (trx: Knex.Transaction) => {
+    const rows = await trx('clair_auth_refresh_tokens')
+      .where({ token_hash: oldHash })
+      .del()
+      .returning(['user_id', 'email', 'expires_at']);
+    const row = Array.isArray(rows) ? rows[0] : rows;
+    if (!row) return null;
+    const record: RefreshTokenRecord = {
+      userId: row.user_id,
+      email: row.email,
+      expiresAt: new Date(row.expires_at).getTime(),
+    };
+    if (Date.now() > record.expiresAt) return null;
+    await trx('clair_auth_refresh_tokens').insert({
+      token_hash: newHash,
+      user_id: record.userId,
+      email: record.email,
+      expires_at: new Date(nextExpiresAt),
+    });
+    return record;
+  });
 }
 
 /** 删除某用户的全部刷新令牌，返回删除条数。 */
