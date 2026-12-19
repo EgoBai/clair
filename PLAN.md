@@ -80,11 +80,12 @@
 |---|---|---|
 | N0-1 缺口回补 ✅ | 12-19 02:13 已执行：`data:close --fetch` 预演 → `--apply --sha 56c7ba01…` 补 12-17/18（真实源；+10,362 行，collection_logs 有 success 记录） | `data:validate --json` **PASS**（observedMax=2026-12-18，lag 0，rowCount 684,950） |
 | N0-2 采集可靠性 | 采集不能只靠 3001 常驻：确认/补齐「启动自动追补」；加一键 `data:catchup` 与失败重试；**是否加 macOS launchd 工作日 19:05 本地定时（待用户拍板，默认不加）** | 模拟停进程 2 日后：启服务或跑一条命令即补齐，`collection_logs` 有成功记录 |
-| N0-3 缺口可见 | 接口/页面始终暴露「最新有效交易日 + 缺几日」；跨缺口停用连续收益/多日指标并提示 | 有缺口场景 e2e 看到提示，多日计算不输出 |
+| N0-3 缺口可见（进行中：接口与全局提示已交付） | 接口/页面暴露最新有效交易日、应到日与缺几日已落地（`/api/data/freshness` + AppLayout 全局提示；见 N1-5）。**剩余：跨缺口停用连续收益/多日指标并提示** | 缺口夹具（删 12-17/18）接口 FAIL 列出 2 个缺日、e2e 3/3 看到缺口提示；多日计算停用待续 |
 | N0-4 审计覆盖 | realtime/close 两路径都写 `collection_logs`（source/status/records/duration/details）；每应到日有成功记录 | 连续 n 日有审计，空表=0 |
 | N0-5 五日观察 | 12-19 起连续 5 个应到日 19:05 后 `data:validate` PASS（补数不计入观察） | 连续 5/5 真实回执 |
 
 > 在途（2026-12-19 13:40）：N0-2/N0-4 由 AGY 在隔离库只读复验（停进程跨 2 个应到日后，启动或手工采集；实时上游失败、实时审计写入失败是否仍执行收盘追补；实际退出码与 `collection_logs` 回执）。证据回报前保留采集文件域（`backend/src/index.ts`、`backend/src/cli/{collect,close}.ts`、`backend/src/data-sync/{DataSyncService,ensureClose,reconcile,closeStore,dailyClose,closeSource}.ts`、`scripts/dev/up.sh`、`scripts/guard/data-freshness.ts` 及对应测试），不派实现写者；WorkBuddy 复核首个失败、实际调用链与审计回执后，再定最小修复、唯一写者与精确文件范围。
+> 在途（2026-12-19 14:05，WorkBuddy，分支 `feat/n1-5-data-freshness-observability`，工作树 `.worktrees/n1-5-data-freshness`，基线 `5bcb71f65`）：N1-5 与 N0-3 接口/全局提示部分。文件域 `backend/src/services/dataFreshness.ts`、`backend/src/api/stock.ts`、`backend/src/__tests__/dataFreshnessObservability.test.ts`、`frontend/src/utils/dataFreshnessView.ts`、`frontend/src/components/Common/DataFreshnessBanner.tsx`、`frontend/src/components/Layout/AppLayout.tsx`、`frontend/src/__tests__/dataFreshness*.test.*`、`frontend/e2e/data-freshness-gap.spec.ts`、`scripts/guard/rulec-baseline.json`、本文件。真库 curl、缺口隔离库、后端 2322 例、前端 1350 例、e2e 3/3 已验；**待集成者合入 main，未 push**。
 
 ### N1 · 技术与数据能力补全（P1，N0 进行中可并行文件域零交集）
 | 任务 | 内容 | 验收 |
@@ -93,7 +94,7 @@
 | N1-2 字段目录与旧模板诚实解释 | `/screener/indicator-conditions` 探活库；模板字段缺值/缺列在 UI 显示原因 | 对应 e2e/单测；无「可选必空」字段 |
 | N1-3 证据时点加强（M1 起步） | 证据含披露日/公告日/抓取时刻；按「当时可见」查询（未来披露不可穿越）；历史版本不可改写回归 | 跨报告期样本 as-of 查询正确；旧引用可读 |
 | N1-4 会话持久化 | refresh token/吊销 jti 落库（现进程内存，重启掉登录）；logout/refresh 语义不变 | 进程重启后 refresh 可用、旧 jti 仍拒；E3 |
-| N1-5 数据健康可观测 | `data:validate` 结果接入 `/api/health` 或 data-freshness 端点（latestDate/lag/missingDays） | curl 可见字段；前端可读 |
+| N1-5 数据健康可观测 ✅ | `/api/data/freshness` 补 `expectedTradeDate`/`lagTradingDays`/`missingTradingDays`/`gapTradingDays`/`coverageMismatch`/`unverifiedDays`/`verdict`/`reason`（E5 同口径），修最新交易日 UTC 偏移（旧把 12-18 报成 12-17）；PG 未连接/查询失败返回 unavailable+原因，不用 0/[] 冒充无缺口；AppLayout 全局显示「行情数据截至日」或缺口 | 本机真实库与 `data:validate --json` 一致（PASS，2026-12-18）；缺口隔离库 FAIL `missingTradingDays=[12-17,12-18]` lag=2；后端 15 例 + 前端 13 例 + e2e 3/3；规则 C 基线收缩 2 条后 `honesty-scan --strict` 通过 |
 | N1-6 评测与 AI 引用（M3 准备） | 引用证据 ID 到回答；评分新版本并列旧口径；不追旧成绩 | 新报告落盘且旧 499/500 原样保留 |
 
 ### N2 · 使用体验完善（P2，依赖 N0/N1 通过）
