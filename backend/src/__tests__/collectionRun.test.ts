@@ -21,14 +21,20 @@ const empty: SyncResult = {
   ...good, success: false, dataSource: 'unavailable', quotesSaved: 0, errors: ['上游未返回可用行情'],
 };
 const local = { name: 'fixture', address: '127.0.0.1' };
+const stdout = vi.fn();
+const stderr = vi.fn();
 
 beforeEach(() => {
   vi.stubEnv('CLAIR_SYNC_MODE', 'full');
-  vi.spyOn(console, 'log').mockImplementation(() => undefined);
-  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  vi.spyOn(console, 'log').mockImplementation(stdout.mockClear());
+  vi.spyOn(console, 'error').mockImplementation(stderr.mockClear());
+  vi.spyOn(console, 'warn').mockImplementation(stderr);
   db.connection.raw.mockReset().mockResolvedValue({ rows: [local] });
   db.close.mockReset().mockResolvedValue(undefined);
-  initDatabase.mockReset().mockResolvedValue({ db, type: 'postgres' });
+  initDatabase.mockReset().mockImplementation(async () => {
+    stdout('✅ 使用 PostgreSQL 数据库');
+    return { db, type: 'postgres' };
+  });
   ensureClose.mockReset().mockResolvedValue({ inserted: 2, verified: true });
 });
 
@@ -154,8 +160,12 @@ async function invoke(command: 'collect' | 'catchup', args: string[] = [], resul
     if (command === 'collect') await import('../cli/collect');
     else await import('../cli/catchup');
     await vi.waitFor(() => expect(exit).toHaveBeenCalledOnce());
-    const logs = [...vi.mocked(console.log).mock.calls, ...vi.mocked(console.error).mock.calls];
-    return { code: exit.mock.calls[0][0], output: logs.flat().join('\n'), realtime };
+    return {
+      code: exit.mock.calls[0][0],
+      output: stdout.mock.calls.flat().join('\n'),
+      error: stderr.mock.calls.flat().join('\n'),
+      realtime,
+    };
   } finally {
     process.argv = argv;
   }
@@ -203,7 +213,7 @@ describe('data:catchup', () => {
     expect(realtime).not.toHaveBeenCalled();
     expect(ensureClose).toHaveBeenCalledOnce();
     expect(ensureClose).toHaveBeenCalledWith(db.connection);
-    expect(JSON.parse(output)).toMatchObject({ verified: true, database: 'fixture', inserted });
+    expect(JSON.parse(output.split('\n').at(-1)!)).toMatchObject({ verified: true, database: 'fixture', inserted });
     expect(code).toBe(0);
     expect(db.close).toHaveBeenCalledOnce();
   });
@@ -228,12 +238,26 @@ describe('data:catchup', () => {
     expect(ensureClose).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])('关闭连接失败时保留核验结果 verified=%s，独立脱敏告警', async verified => {
+    db.close.mockRejectedValueOnce(Error('清理异常 access_token=private'));
+    if (verified) ensureClose.mockResolvedValueOnce({ verified, inserted: 0 });
+    else ensureClose.mockRejectedValueOnce(Error('收盘故障'));
+    const { code, output, error } = await invoke('catchup', args);
+    const receipt = JSON.parse((verified ? output : error).split('\n').at(-1)!);
+    expect(code).toBe(verified ? 0 : 1);
+    expect(receipt).toMatchObject({ verified, inserted: verified ? 0 : null });
+    if (!verified) expect(receipt.error).toContain('收盘故障');
+    expect(error).toContain('清理异常');
+    expect(error).not.toContain('private');
+    expect(db.close).toHaveBeenCalledOnce();
+  });
+
   it('核验抛错不冒充零新增，输出脱敏错误并退出 1', async () => {
     ensureClose.mockRejectedValueOnce(Error('收盘故障 https://example.invalid/?key=private'));
-    const { code, output } = await invoke('catchup', args);
+    const { code, error } = await invoke('catchup', args);
     expect(code).toBe(1);
-    expect(output).not.toContain('private');
-    expect(JSON.parse(output)).toMatchObject({ verified: false, inserted: null, error: expect.stringContaining('收盘故障') });
+    expect(error).not.toContain('private');
+    expect(JSON.parse(error)).toMatchObject({ verified: false, inserted: null, error: expect.stringContaining('收盘故障') });
     expect(db.close).toHaveBeenCalledOnce();
   });
 });

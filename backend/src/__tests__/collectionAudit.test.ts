@@ -142,10 +142,17 @@ describe('采集审计：syncRealtimeQuotes 写 collection_logs', () => {
     expect(lastAuditRow()).not.toHaveProperty('details');
   });
 
-  it('失败审计和返回值不含地址、口令和 SQL 绑定值', async () => {
+  it.each([
+    'postgres://example.invalid/db?token=private',
+    'access_token=private',
+    'refresh_token=private',
+    '{"client_secret":"private"}',
+    'PGPASSWORD=private',
+    'password="first - private"',
+  ])('审计和返回值隐藏 SQL 绑定值与凭据样例 %s', async credential => {
     axiosGetMock.mockResolvedValueOnce(okResponse());
     vi.mocked(db.createDailyQuote).mockRejectedValueOnce(
-      Error("insert into daily_quotes values ('private') - rejected postgres://example.invalid/db?token=private"),
+      Error(`insert into daily_quotes values ('private') - rejected ${credential}`),
     );
     const result = await service.syncRealtimeQuotes(['600000.SH']);
     expect(result.errors[0]).toContain('rejected');

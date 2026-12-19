@@ -23,7 +23,12 @@ async function main() {
     if (!result.verified) throw Error('收盘复核失败');
     return { database, ...result };
   } finally {
-    await db.close();
+    try {
+      await db.close();
+    } catch (error) {
+      // 清理异常另行告警，保留收盘核验的原始结果和退出码。
+      console.warn('[catchup] 关闭数据库连接失败', collectionError(error));
+    }
   }
 }
 
