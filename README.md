@@ -4,6 +4,8 @@
 
 [开发计划](PLAN.md) · [设计基线](DESIGN.md) · [产品方向](design/research-first-reframe.md) · [协作入口](AGENTS.md) · [历史决策](DECISION_LOG.md)
 
+本机 IDE 和 Agent 统一打开 `/Users/ego_bai/Projects/Clair`。在访达打开个人目录，再进入 `Projects → Clair`。本机历史复盘与原始复验材料的索引位于 `docs/_archive/local/README.md`，随本机归档保存。
+
 ## 本地运行
 
 - `frontend/` 为 React、Vite 与 TypeScript 前端，`backend/` 为本地 Express API，持久数据用 PostgreSQL。`shared/` 存放共享契约。`clair-worker/` 有独立路由和数据源。Pages 构建为展示模式，不能验证本地后台或个人数据同步。

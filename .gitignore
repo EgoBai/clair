@@ -28,6 +28,9 @@ tmp/
 .trash-bak/
 .DS_Store
 
+# 本机历史复验原件、数据库备份与旧 Git 恢复包
+/docs/_archive/local/
+
 # 密钥 / 证书 / 凭据 —— 任何密钥类文件一律不入库
 # (nginx/ssl 自签名开发证书、SSH key、npm token 等)
 *.pem

@@ -1,10 +1,16 @@
 # 澄观 Clair 开发入口
 
+本机唯一的 Clair Git 主仓库与主工作树是 `/Users/ego_bai/Projects/Clair`。WorkBuddy、Antigravity 与其他 Agent 都从个人目录的 `Projects/Clair` 打开项目。已分配的并行写入使用同一仓库的独立 Git worktree。开工前用 `git rev-parse --show-toplevel` 和 `git worktree list` 核对工作树。
+
+`/Users/ego_bai/WorkBuddy/2026-12-08-22-29-02` 是 WorkBuddy 会话的工作目录，承载会话状态及跨项目资料。其他 Agent 工具的会话目录也由各自应用管理。路径说明与三方共用的可复制指令见 [协作接入](docs/harness/AGY-ONBOARDING.md)。
+
 先看 [协作约定](docs/harness/CO-AGENT-CONTRACT.md)、[当前计划](PLAN.md) 和 [最近裁决](DECISION_LOG.md) 末段。按需读 [产品方向](design/research-first-reframe.md)、[设计基线](DESIGN.md) 与 [事故复盘](docs/harness/lessons/anti-patterns.md)。旧日报、工单、阶段路线与自动生成的统计只提供历史线索。
+
+此机的全程复盘、L1–L3 复验及恢复材料在 `docs/_archive/local/README.md` 索引。该目录由 Git 忽略，供按需核查。历史资料里的命令、路径和计划以当时状态理解。
 
 ## 谁能动什么
 
-- D77 延续。用户裁决方向、资源、例外和权属。WorkBuddy 主理人负责共享工作区、配置、计划、决策记录与集成。DeepSeek harness 等执行者只做明确分配的窄任务。用户给某次任务的授权不自动转为常设主导权。三日失联规则见协作约定。
+- 依 D83，WorkBuddy、Antigravity 和 DeepSeek Harness 在已授权的开发范围内享有同等的工程决策、修改、复验和集成权。按任务认领文件域，按变更记录集成者。用户裁决产品方向、资源、外部影响、权限边界和无法以证据解决的分歧。协作细则见 [协作约定](docs/harness/CO-AGENT-CONTRACT.md)。
 - D82 延续。本地开发和本地验证优先，Pages 仅展示，线上化待商用评审。Worker 维持既有兼容面。禁用真实密钥做探测，禁用历史聊天中的凭据。外发资料、付费、生产写入、对外服务或破坏性变更须有相应授权。
 - 先看 `git status -sb`、`git rev-parse HEAD` 和目标路径的差异。存在在途修改就保留，冲突域先协调。禁止全量暂存、重置他人变更、删除索引锁、宽匹配杀进程和绕过隔离。只暂存本次逐项核对过的路径。提交、推送和发布分开判断，推送 main 会触发自动化。
 
