@@ -2256,8 +2256,97 @@ await test('未知代码不伪造评分：999999 走 404，而不是返回一份
 
 console.log('\n/api/valuation/:symbol 与 /api/stocks 总市值');
 
+// 估值用例的受控上游桩（2026-12-19）：原实现直连腾讯行情 + 东财 datacenter/F10；
+// CI 偶发东财指标源不可达 → indicators 为空 → dataSource='partial'，而测试断言 real
+// （本地网络正常时 129/129 绿）。改为同 callFundFlowMarketWithStub 的做法临时替换
+// globalThis.fetch，不新增测试专用生产代码、不放宽断言。
+async function callValuationWithStub() {
+  const realFetch = globalThis.fetch;
+  const qParts = new Array(50).fill('');
+  qParts[1] = '贵州茅台';
+  qParts[2] = '600519';
+  qParts[3] = '1500.00';
+  qParts[4] = '1490.00';
+  qParts[30] = '20261218150000';
+  qParts[32] = '0.67';
+  qParts[39] = '20.00';
+  qParts[44] = '18800';
+  qParts[45] = '18800';
+  qParts[46] = '8.00';
+  const jsonResp = (obj) =>
+    new Response(JSON.stringify(obj), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  globalThis.fetch = async (input) => {
+    const url = typeof input === 'string' ? input : input.url;
+    if (url.includes('qt.gtimg.cn')) {
+      return new Response(`v_sh600519="${qParts.join('~')}";\n`, { status: 200 });
+    }
+    if (url.includes('datacenter-web.eastmoney.com')) {
+      return jsonResp({
+        success: true,
+        result: {
+          pages: 1,
+          count: 1,
+          data: [
+            {
+              REPORTDATE: '2025-12-31',
+              DATEMMDD: '年报',
+              DATATYPE: '2025年 年报',
+              DATAYEAR: '2025',
+              BASIC_EPS: 60.0,
+              TOTAL_OPERATE_INCOME: 170000000000,
+              PARENT_NETPROFIT: 80000000000,
+              WEIGHTAVG_ROE: 30.0,
+              BPS: 200.0,
+              XSMLL: 90.0,
+              YSTZ: 10.0,
+              SJLTZ: 12.0,
+            },
+          ],
+        },
+      });
+    }
+    if (url.includes('emweb.securities.eastmoney.com') && url.includes('xjllbAjaxNew')) {
+      return jsonResp({
+        data: [
+          {
+            REPORT_DATE: '2025-12-31',
+            REPORT_TYPE: '年报',
+            NETCASH_OPERATE: 100000000000,
+            NETCASH_INVEST: 10000000000,
+            NETCASH_FINANCE: -50000000000,
+            NETPROFIT: 80000000000,
+            CONSTRUCT_LONG_ASSET: 20000000000,
+          },
+        ],
+      });
+    }
+    if (url.includes('emweb.securities.eastmoney.com') && url.includes('zcfzbAjaxNew')) {
+      return jsonResp({
+        data: [
+          {
+            REPORT_DATE: '2025-12-31',
+            REPORT_TYPE: '年报',
+            TOTAL_ASSETS: 300000000000,
+            TOTAL_LIABILITIES: 60000000000,
+            MONETARYFUNDS: 50000000000,
+            SHORT_LOAN: 10000000000,
+            LONG_LOAN: 20000000000,
+          },
+        ],
+      });
+    }
+    if (url.includes('money.finance.sina.com.cn')) return new Response('[]', { status: 200 });
+    throw new Error(`stubbed valuation 不应请求该 URL: ${url}`);
+  };
+  try {
+    return await callWorker('https://clair-api.pages.dev/api/valuation/600519');
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+}
+
 await test('估值端点已注册：600519 → 200 + real，PE/PB/EPS/BPS/DCF 输入齐全', async () => {
-  const { status, body } = await callWorker('https://clair-api.pages.dev/api/valuation/600519');
+  const { status, body } = await callValuationWithStub();
   assert.equal(status, 200, '期望 200，实际 ' + status);
   assert.equal(body.success, true);
   assert.equal(body.dataSource, 'real', '有年报指标时应为 real');
