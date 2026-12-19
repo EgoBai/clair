@@ -22,10 +22,11 @@ bash scripts/dev/down.sh
 
 ## 本机行情采集
 
-`CLAIR_SYNC_MODE=off bash scripts/dev/up.sh` 可在不采集行情的情况下浏览，其他功能仍可写库。默认本机启动脚本以 `full` 模式运行，连接 PostgreSQL 后沿用原来的 10 秒首轮、5 分钟轮询。进程停止期间没有后台作业。再次启动时核对近 12 个应到日，完整则跳过日线请求，缺失才从最早未核验日查到最近收盘。正常复查至少间隔 15 分钟，失败后间隔 1 小时。直接启动后端请显式设置 `CLAIR_SYNC_MODE=full` 以启用这一行为。`realtime` 只刷新实时行情。以上都不创建系统定时任务。
+`CLAIR_SYNC_MODE=off bash scripts/dev/up.sh` 可在不采集行情的情况下浏览，其他功能仍可写库。默认本机启动脚本以 `full` 模式运行，连接 PostgreSQL 后沿用原来的 10 秒首轮、5 分钟轮询。进程停止期间没有后台作业。再次启动时核对近 12 个应到日，完整则跳过日线请求，缺失才从最早未核验日查到最近收盘。正常复查至少间隔 15 分钟，失败后间隔 1 小时。直接启动后端请显式设置 `CLAIR_SYNC_MODE=full` 以启用这一行为。`realtime` 只刷新实时行情。默认不创建系统定时任务；需要工作日 19:05 自动收盘追补时，可按下方「工作日收盘追补」显式安装本机 LaunchAgent（可随时卸载）。
 
-- `npm run data:collect -- --dry-run` 验证 PostgreSQL 接线，不请求行情、不写入审计。`npm run data:collect` 在本机实际请求并写入，默认同时核对收盘。实时写入和收盘核对分别审计。部分失败或审计失败需查日志，收盘核对的成功记录与行情差量同一事务。
-- `npm run data:validate -- --json` 只读验收。上海时间 19 时前截至前一交易日。检查应到日和逐日证券 ID 集合与最近成功收盘回执的摘要，核验范围为本机股票池内的沪深 A 股。该摘要不证明每个价格都正确。
+- `npm run data:collect -- --dry-run` 验证 PostgreSQL 接线，不请求行情、不写入审计。`npm run data:collect` 在本机实际请求并写入，默认同时核对收盘；实时上游或审计失败仍会尝试核对收盘，任一路失败退出 1。实时写入和收盘核对分别写 `collection_logs`（`source` 为 `tencent` / `tencent_close`），摘要中的 `realtimeError` / `auditWritten` / `close` / `closeError` 分别对应两路结果；收盘核对的成功记录与行情差量同一事务。
+- `npm run data:catchup -- --database clair` 只核验并追补已收盘日（可能写库，须传唯一且与实际连接匹配的 `--database`）。核验通过退出 0，完整重放新增 0；失败退出 1，不会把未知写入量记成 0。
+- `npm run data:validate -- --db clair --json` 只读验收。上海时间 19 时前截至前一交易日（19 时后计入当日收盘）。检查近 12 个应到日、缺日、逐日证券 ID 集合与最近成功收盘回执的摘要，并给出 `quotesLatestDate`、`fundamentalsAsOf`、`clockSkewDays`、`fundamentalsStatus`；行情 `PASS` 只证明日期和覆盖通过。
 - 手工排障优先预演。根目录运行下例，核实本机目标库、应到区间、原始来源、预计条数和备份后再用原始目录及输出的 `sourceSha256` 回放。日线以腾讯不复权 `day` 为准，成交量存手，成交额存元。跨停复牌不假设前收，估值只取同日同证券同价同量的收盘快照。已有行情冲突、空档缺证、未确认日历会阻止提交。首次提交会按需增加 `collection_logs.details jsonb`。云端 KV、`daily_quotes_hist` 与本地日线独立。
 
 ```bash
@@ -37,6 +38,19 @@ npm run data:validate -- --json
 ```
 
 原始回执只留本机。日期参数须为已收盘的交易日，默认 12 日，`--window` 支持 1 至 60。上游不返回目标区间会阻断写入。自动核验仅长期保留批次摘要和逐日例外清单，需要保留全量原件时使用手工预演。已核验日期不被实时刷新和旧 K 线回补覆盖。遇到价格冲突时核对原始数据、停牌和除权口径，不自动覆盖。
+
+### 工作日收盘追补（可选 LaunchAgent）
+
+默认不安装任何系统定时任务。需要时在仓库根目录显式安装本机用户 LaunchAgent：
+
+```bash
+bash scripts/dev/install-launchd.sh              # 安装并加载 com.clair.local.catchup
+bash scripts/dev/install-launchd.sh --uninstall  # 卸载并移除 plist
+```
+
+- 触发：周一至周五 19:05（本机时区），执行 `scripts/dev/launchd-catchup.sh` → `npm run data:catchup -- --database clair`。只做收盘核验与缺口追补，不启动常驻后端、不抓实时行情、不访问云端。
+- 日志：`~/Library/Logs/Clair/clair-catchup-YYYYMMDD.log`（launchd 自身输出在 `launchd-catchup.log`）。失败不自动重试，下一次触发或手工 `data:catchup`/`data:collect` 再补。
+- 休市日或窗口无缺口时不写库；追补成功后在根目录运行 `npm run data:validate -- --db clair --json` 应为 PASS。plist 写入 `~/Library/LaunchAgents/com.clair.local.catchup.plist`，仅当前用户会话生效，不需要时用 `--uninstall` 撤销。
 
 ## 个人资料与自选
 

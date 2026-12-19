@@ -702,3 +702,11 @@
 - 用户决定 WorkBuddy、Antigravity 和 DeepSeek Harness 享有同等的工程决策、修改和推进权。按任务确定写入者、复验者及本次集成者，三方均可承担这些工作。
 - 此项裁决替代 D77 的固定主写、固定集成及其三日接管条款。已在途的任务和工作区继续保留，范围相交时先协调。
 - 用户保留对产品方向、支出、外发、正式写库、发布及破坏性操作的裁决。D82 本地优先继续适用。
+
+## D84 · 本机工作日收盘追补启用 LaunchAgent + 观点检查缺项隐藏（2026-12-19 用户拍板）
+
+- **用户原话要点**：问「N0-2：是否加 macOS 本地 launchd（工作日 19:05 自动补数/对账）？默认不加，靠启动自追补 + 手工 data:collect/data:close」→「可以加」；问「N2-4：ThesisListView 的「观点检查」自动判定在缺证据/缺项时是否隐藏或改「待补充」（不显示「有效」）？」→「隐藏」。
+- **裁决**：
+  1. 增加可选的 macOS LaunchAgent `com.clair.local.catchup`：工作日 19:05 执行 `scripts/dev/launchd-catchup.sh` → `npm run data:catchup -- --database clair`（只核验/追补收盘，不启动常驻后端、不抓实时行情、不访问云端）。安装/卸载用 `scripts/dev/install-launchd.sh [--uninstall]`，日志在 `~/Library/Logs/Clair/clair-catchup-YYYYMMDD.log`。启动自追补与手工 `data:collect` / `data:catchup` 仍是默认兜底。
+  2. `ThesisListView` 的「观点检查」自动判定在缺核心逻辑、证伪条件、复查日、证据引用任一缺项时**隐藏**（不显示「有效」等任何自动结论）；补全后恢复显示。缺项判据与 `StockThesisPanel` 共用 `missingThesisItems`。
+- **边界**：系统定时仅限本机用户会话工作日 19:05，不新增云定时或发布自动化；失败保留日志、不自动重试，可随时 `--uninstall` 撤销。N0-5 连续 5 个真实应到日观察仍按 PLAN 独立计。
