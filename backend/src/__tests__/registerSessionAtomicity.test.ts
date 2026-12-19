@@ -2,13 +2,15 @@
  * 注册原子性契约测试（独立复验 m3）：
  * 签发刷新令牌失败时，注册不能留下"账号已创建但返回失败"的半成功状态。
  * - PG 模式：账号写入与刷新令牌写入同一事务，任一失败整体回滚，重试注册应 201；
- * - 内存降级模式：先生成刷新令牌再写入内存用户，失败时不留用户，重试注册应 201。
+ * - 内存降级模式：先生成刷新令牌再写入内存用户，失败时不留用户，重试注册应 201；
+ * - 会话存储未装配（启动降级态）：即使调用方给了事务，也不得把刷新令牌落库而让消费侧只读内存。
  * 本文件只 mock '../db/dbFactory'（内存桩，事务按快照回滚）与 auth 的
  * generateRefreshToken（可注入失败，其余函数走真身）。
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import express from 'express';
 import request from './helpers/localRequest';
+import { consumeRefreshToken } from '../middleware/auth';
 
 interface Row {
   [key: string]: any;
@@ -128,6 +130,11 @@ describe('注册原子性：会话签发失败不留下半成功账号', () => {
     expect(retried.body.success).toBe(true);
     expect(typeof retried.body.data.refreshToken).toBe('string');
     expect(h.rows.filter((r) => r.__table === 'users')).toHaveLength(1);
+    // 本用例未装配会话存储（authTokenStoreConfigured()=false），消费侧只读内存：
+    // 刚签发的 refreshToken 必须当下可兑换，不能是只写进假事务的孤儿。
+    const rotated = await consumeRefreshToken(retried.body.data.refreshToken);
+    expect(rotated).not.toBeNull();
+    expect(rotated?.email).toBe('atomic-pg@example.com');
   });
 
   it('内存降级模式：刷新令牌生成失败→不写入用户，恢复后同一邮箱重试 201', async () => {

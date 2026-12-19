@@ -225,11 +225,12 @@ export async function generateRefreshToken(
     email,
     expiresAt: Date.now() + REFRESH_TOKEN_EXPIRY,
   };
-  if (executor) {
+  if (authTokenStoreConfigured()) {
     // 调用方给出事务时在事务内落库（注册时账号与刷新令牌要么同时成立、要么同时回滚）。
-    await persistRefreshToken(token, entry, executor);
-  } else if (authTokenStoreConfigured()) {
-    await persistRefreshToken(token, entry);
+    // 会话存储未装配成功（启动降级态）时不走 executor：消费侧此时只认内存，
+    // 落库会得到 201 却永远无法刷新的孤儿令牌。
+    if (executor) await persistRefreshToken(token, entry, executor);
+    else await persistRefreshToken(token, entry);
   } else {
     refreshTokenStore.set(token, entry);
   }
