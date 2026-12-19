@@ -73,7 +73,7 @@
 - ⚠️ `npm run data:validate -- --json` **FAIL**：`missingTradingDays: ["2026-12-17","2026-12-18"]`，lag 2；3001 后端未运行 → 采集依附进程，停进程即无采集；`collection_logs` 仅 1 条（12-17 补数），realtime 未留审计。
   → **12-19 02:13 已回补**：`data:close --fetch/--apply`（sourceSha256 `56c7ba01…`）`inserted 10362`（5,181×2），`data:validate` **PASS**（observedMax=2026-12-18，lag 0，rowCount 684,950），collection_logs 2 条 success。
 - 旧台账经实测更正：`/api/sectors/concept` 已存在（sectors.ts:168）；`industry_level2` 已覆盖 5544/5546；概念表 814 行。
-- 技术欠账：advanced-screener 仅对齐 5 个基本面字段（缺 eps/debt_to_equity/revenue_growth/profit_growth/float_shares/total_shares）；indicator-conditions 静态不探活库；refresh token/操作历史仍进程内存（重启掉登录）；评测 2.0.3 为 499/500（honest 199/200）。
+- 技术欠账（12-19 12:07 更正）：`advanced-screener` 的 11 个基本面字段**在 L3 基线（`543859398`）里已对齐**（`...fundamentalKeys` / `f.*` / ALLOWED_FIELDS / SELECT / NULLS LAST）；12-19 补 28 例 E3 测试验证（12→40，删映射临时红 26 例→恢复绿 40/40）。仍存：`indicator-conditions` 静态不探活库（评估：纯读端点探库收益低、不加）；refresh token/操作历史仍进程内存（重启掉登录）；评测 2.0.3 为 499/500（honest 199/200）。
 
 ### N0 · 数据可用性（P0，先于一切；不通过不启动 N2）
 | 任务 | 内容 | 验收（可机测） |
@@ -87,7 +87,7 @@
 ### N1 · 技术与数据能力补全（P1，N0 进行中可并行文件域零交集）
 | 任务 | 内容 | 验收 |
 |---|---|---|
-| N1-1 高级筛选器字段对齐 | advanced-screener 补齐 6 基本面字段映射/白名单/JOIN/选列/排序；两接口与 FIELD_META、前端可选子集一致 | E3 红→绿；hi 筛选 roe/eps/… 均可筛可排；tsc 0 |
+| N1-1 高级筛选器字段对齐 ✅ | 实测 L3 基线（543859398）已把 11 个基本面字段全对齐（f.*、ALLOWED、SELECT、NULLS LAST）；本轮补 28 例 E3 验证（advancedScreenerFundamentals 12→40） | 40/40 绿（临时删映射红 26 例→恢复绿 40）；tsc 0 / 门禁 0 |
 | N1-2 字段目录与旧模板诚实解释 | `/screener/indicator-conditions` 探活库；模板字段缺值/缺列在 UI 显示原因 | 对应 e2e/单测；无「可选必空」字段 |
 | N1-3 证据时点加强（M1 起步） | 证据含披露日/公告日/抓取时刻；按「当时可见」查询（未来披露不可穿越）；历史版本不可改写回归 | 跨报告期样本 as-of 查询正确；旧引用可读 |
 | N1-4 会话持久化 | refresh token/吊销 jti 落库（现进程内存，重启掉登录）；logout/refresh 语义不变 | 进程重启后 refresh 可用、旧 jti 仍拒；E3 |

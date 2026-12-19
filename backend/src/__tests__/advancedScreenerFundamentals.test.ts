@@ -10,6 +10,11 @@
  *   查询 LEFT JOIN stock_fundamentals f ON f.stock_id = s.id；缺列时按
  *   real | partial | unavailable 三态诚实标注 + unsupportedFields。
  *
+ * 2026-12-16 追加（N1-1 对齐主选股器全部 11 个基本面字段）：
+ *   eps / debt_to_equity / revenue_growth / profit_growth / float_shares / total_shares
+ *   此前不在 FIELD_MAP / ALLOWED_FIELDS / SELECT_COLUMNS / mapStockRow（只有前 5 个）。
+ *   现 6 字段全部映射 f.*，与 screener.ts 的 11 个基本面字段名与 dbColumn 逐项一致。
+ *
  * 本测试锁定：
  *   1. f 可用：roe > 10 → real；where 真的带 f.roe > 10；SQL LEFT JOIN 了 stock_fundamentals；
  *      sortBy=roe → ORDER BY 真的带 f.roe（NULLS LAST）；
@@ -17,7 +22,12 @@
  *   3. f 不可用：roe > 10 → unavailable + unsupportedFields 含 roe（绝不是 real）；
  *      AND 组 [roe, pe_ratio] → unavailable；OR 组 [roe, pe_ratio] → partial；
  *      全支持条件 → real（不误伤）；
- *   4. indicator-conditions 暴露的字段映射已指向 stock_fundamentals（f.*），不再有 dq.roe 假列。
+ *   4. indicator-conditions 暴露的字段映射已指向 stock_fundamentals（f.*），不再有 dq.roe 假列；
+ *   5. N1-1 新增 6 字段：f 可用时各作条件 → real 且 where 带 f.<field>、无 unsupportedFields；
+ *      选列含全部 11 个 f.* 列；mapStockRow 输出 6 个字段（NULL 保持 null 不用 0）；
+ *      作 sortBy / secondarySort → ORDER BY 带 f.<field> 且 NULLS LAST；
+ *      f 不可用时 → unavailable + unsupportedFields 含该字段（绝不 real）；
+ *      indicator-conditions 同步暴露 6 字段（f.*）。
  *
  * 只 mock 上游（DB / queryCache），路由模块 import 真身；每个用例 resetModules 后重新
  * import，保证模块级 schema 探测缓存被重置（同一用例内可切 f 表可用性）。
@@ -183,7 +193,7 @@ beforeEach(() => {
   resetState();
 });
 
-describe('高级筛选器 · f 表可用时 5 个基本面字段真实生效', () => {
+describe('高级筛选器 · f 表可用时基本面字段（11 个）真实生效', () => {
   it('roe > 10 → real；where 收到 f.roe > 10；SQL LEFT JOIN stock_fundamentals；选列含 f.roe/f.roa', async () => {
     const res = await request(await makeApp()).post('/api/screener/advanced-filter').send({
       groups: [{ logic: 'and', conditions: [{ field: 'roe', operator: 'gt', value: 10 }] }],
@@ -471,5 +481,254 @@ describe('高级筛选器 · indicator-conditions 字段映射指向 stock_funda
     // 行情列保持 dq.*
     expect(map.pe_ratio).toBe('dq.pe_ratio');
     expect(map.price).toBe('dq.close_price');
+  });
+});
+
+// ==================== N1-1 · 6 个基本面字段补齐（与主选股器 11 字段对齐） ====================
+//
+// 背景：advanced-screener 此前只对齐 roe/roa/ps_ratio/circulating_market_cap/dividend_yield
+// 5 个基本面字段；eps / debt_to_equity / revenue_growth / profit_growth / float_shares /
+// total_shares 不在 FIELD_MAP / ALLOWED_FIELDS / SELECT_COLUMNS / mapStockRow，
+// 条件会落成 unsupportedFields（unavailable/partial），排序回退 change_percent，结果无这些字段。
+// 现 6 字段补齐并映射 f.*，与 screener.ts FIELD_MAP 的 11 个基本面字段逐项一致。
+
+const N1_FUNDAMENTALS: Array<{ field: string; operator: string; sqlOp: string; value: number; dbCol: string }> = [
+  { field: 'eps', operator: 'gt', sqlOp: '>', value: 1, dbCol: 'f.eps' },
+  { field: 'debt_to_equity', operator: 'lt', sqlOp: '<', value: 60, dbCol: 'f.debt_to_equity' },
+  { field: 'revenue_growth', operator: 'gt', sqlOp: '>', value: 0, dbCol: 'f.revenue_growth' },
+  { field: 'profit_growth', operator: 'gt', sqlOp: '>', value: 0, dbCol: 'f.profit_growth' },
+  { field: 'float_shares', operator: 'gt', sqlOp: '>', value: 0, dbCol: 'f.float_shares' },
+  { field: 'total_shares', operator: 'gt', sqlOp: '>', value: 0, dbCol: 'f.total_shares' },
+];
+
+/** 11 个基本面字段在查询里的 f.* 列（与 screener.ts STOCK_COLUMNS / 主选股器 FIELD_MAP 一致） */
+const FUNDAMENTAL_DB_COLUMNS = [
+  'f.roe', 'f.roa', 'f.eps', 'f.debt_to_equity', 'f.revenue_growth', 'f.profit_growth',
+  'f.ps_ratio', 'f.dividend_yield', 'f.circulating_market_cap', 'f.float_shares', 'f.total_shares',
+];
+
+describe('N1-1 · 高级筛选器补齐 6 个基本面字段（f 表可用时）', () => {
+  it.each(N1_FUNDAMENTALS)(
+    '$field 作条件（$operator $value）→ real；where 收到 $dbCol，无 unsupportedFields',
+    async ({ field, operator, sqlOp, value, dbCol }) => {
+      const res = await request(await makeApp()).post('/api/screener/advanced-filter').send({
+        groups: [{ logic: 'and', conditions: [{ field, operator, value }] }],
+        page: 1,
+        pageSize: 10,
+      });
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.dataSource).toBe('real');
+      expect(res.body.data.dataSource).toBe('real');
+      expect(res.body.data.unsupportedFields).toEqual([]);
+      expect(res.body.unavailableReason).toBeUndefined();
+      expect(h.state.forcedEmpty).toBe(false);
+      expect(
+        h.state.whereCalls.some(c => c.col === dbCol && c.rest[0] === sqlOp && c.rest[1] === value),
+        `应生成 ${dbCol} ${sqlOp} ${value} 条件`,
+      ).toBe(true);
+    },
+  );
+
+  it('6 个字段同组 AND → real；6 个 f.* 条件全部落到 where；选列含全部 11 个 f.* 基本面列', async () => {
+    const res = await request(await makeApp()).post('/api/screener/advanced-filter').send({
+      groups: [{
+        logic: 'and',
+        conditions: N1_FUNDAMENTALS.map(({ field, operator, value }) => ({ field, operator, value })),
+      }],
+      sortBy: 'eps',
+      sortOrder: 'desc',
+      page: 1,
+      pageSize: 10,
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.body.dataSource).toBe('real');
+    expect(res.body.data.unsupportedFields).toEqual([]);
+    expect(h.state.forcedEmpty).toBe(false);
+    for (const { dbCol, sqlOp, value } of N1_FUNDAMENTALS) {
+      expect(
+        h.state.whereCalls.some(c => c.col === dbCol && c.rest[0] === sqlOp && c.rest[1] === value),
+        `where 应收到 ${dbCol}`,
+      ).toBe(true);
+    }
+    for (const col of FUNDAMENTAL_DB_COLUMNS) {
+      expect(h.state.selectCols, `select 应包含 ${col}`).toContain(col);
+      expect(h.state.selectCols, `不应再选假列 ${col.replace(/^f\./, 'dq.')}`).not.toContain(col.replace(/^f\./, 'dq.'));
+    }
+    expect(h.state.joinSql.join('\n')).toMatch(/LEFT\s+JOIN\s+stock_fundamentals\s+f/i);
+  });
+
+  it('结果行映射：输出 eps/debtToEquity/revenueGrowth/profitGrowth/floatShares/totalShares；NULL 或缺失保持 null 不用 0', async () => {
+    resetState({
+      rows: [
+        {
+          id: '7', symbol: '600519', name: '贵州茅台', market: 'SH', industry: '白酒',
+          trade_date: '2026-12-18', price: '1500', change_percent: '1.5', volume: '1000',
+          turnover: '1500000', turnover_rate: '0.5', amplitude: '2.1',
+          pe_ratio: '22.5', pb_ratio: '7.8', market_cap: '188000000',
+          eps: '61.2', roe: '31.5', roa: '22.4', ps_ratio: '10.2',
+          dividend_yield: '3.1', circulating_market_cap: '1880000000000',
+          debt_to_equity: '18.6', revenue_growth: '12.3', profit_growth: '15.4',
+          float_shares: '1256197800', total_shares: '1256197800',
+        },
+        {
+          id: '8', symbol: '000001', name: '平安银行', market: 'SZ', industry: '银行',
+          eps: null, debt_to_equity: null, revenue_growth: null,
+          profit_growth: null, float_shares: null, total_shares: null,
+        },
+        { id: '9', symbol: '600000', name: '浦发银行', market: 'SH', industry: '银行' },
+      ],
+    });
+    const res = await request(await makeApp()).post('/api/screener/advanced-filter').send({
+      groups: [{ logic: 'and', conditions: [{ field: 'pe_ratio', operator: 'gt', value: 0 }] }],
+      page: 1,
+      pageSize: 10,
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.body.dataSource).toBe('real');
+    expect(res.body.data.stocks).toHaveLength(3);
+
+    const [withValues, withNulls, missingKeys] = res.body.data.stocks;
+    expect(withValues.eps).toBe(61.2);
+    expect(withValues.debtToEquity).toBe(18.6);
+    expect(withValues.revenueGrowth).toBe(12.3);
+    expect(withValues.profitGrowth).toBe(15.4);
+    expect(withValues.floatShares).toBe(1256197800);
+    expect(withValues.totalShares).toBe(1256197800);
+    // 既有字段保持原语义，不被新字段覆盖
+    expect(withValues.roe).toBe(31.5);
+    expect(withValues.psRatio).toBe(10.2);
+    expect(withValues.dividendYield).toBe(3.1);
+    expect(withValues.circulatingMarketCap).toBe(1880000000000);
+
+    for (const key of ['eps', 'debtToEquity', 'revenueGrowth', 'profitGrowth', 'floatShares', 'totalShares']) {
+      expect(withNulls[key], `NULL 应保持 null: ${key}`).toBeNull();
+      expect(missingKeys[key], `缺失列应保持 null: ${key}`).toBeNull();
+    }
+  });
+
+  it.each(N1_FUNDAMENTALS)(
+    'sortBy=$field → ORDER BY 绑定 $dbCol 且 DESC NULLS LAST；secondarySort=roe → f.roe ASC NULLS LAST',
+    async ({ field, dbCol }) => {
+      const res = await request(await makeApp()).post('/api/screener/advanced-filter').send({
+        groups: [{ logic: 'and', conditions: [{ field: 'pe_ratio', operator: 'gt', value: 0 }] }],
+        sortBy: field,
+        sortOrder: 'desc',
+        secondarySort: { field: 'roe', order: 'asc' },
+        page: 1,
+        pageSize: 10,
+      });
+
+      expect(res.status).toBe(200);
+      expect(res.body.dataSource).toBe('real');
+
+      const primary = h.state.orderCalls.find(o => o.kind === 'orderByRaw' && o.col === dbCol);
+      expect(primary, `主排序应绑定 ${dbCol}`).toBeTruthy();
+      expect(primary?.kind === 'orderByRaw' ? primary.raw : '').toMatch(/DESC\s+NULLS\s+LAST/i);
+
+      const secondary = h.state.orderCalls.find(o => o.kind === 'orderByRaw' && o.col === 'f.roe');
+      expect(secondary, '次级排序应绑定 f.roe').toBeTruthy();
+      expect(secondary?.kind === 'orderByRaw' ? secondary.raw : '').toMatch(/ASC\s+NULLS\s+LAST/i);
+    },
+  );
+
+  it.each(N1_FUNDAMENTALS)(
+    '$field 作 secondarySort → ORDER BY 绑定 $dbCol 且 ASC NULLS LAST',
+    async ({ field, dbCol }) => {
+      const res = await request(await makeApp()).post('/api/screener/advanced-filter').send({
+        groups: [{ logic: 'and', conditions: [{ field: 'pe_ratio', operator: 'gt', value: 0 }] }],
+        sortBy: 'pe_ratio',
+        sortOrder: 'asc',
+        secondarySort: { field, order: 'asc' },
+        page: 1,
+        pageSize: 10,
+      });
+
+      expect(res.status).toBe(200);
+      expect(res.body.dataSource).toBe('real');
+      const order = h.state.orderCalls.find(o => o.kind === 'orderByRaw' && o.col === dbCol);
+      expect(order, `次级排序应绑定 ${dbCol}`).toBeTruthy();
+      expect(order?.kind === 'orderByRaw' ? order.raw : '').toMatch(/ASC\s+NULLS\s+LAST/i);
+    },
+  );
+
+  it('format=csv 导出表头包含 6 个新增基本面列', async () => {
+    resetState({
+      rows: [
+        {
+          id: '7', symbol: '600519', name: '贵州茅台', market: 'SH', industry: '白酒',
+          eps: '61.2', debt_to_equity: '18.6', revenue_growth: '12.3',
+          profit_growth: '15.4', float_shares: '1256197800', total_shares: '1256197800',
+        },
+      ],
+    });
+    const res = await request(await makeApp()).post('/api/screener/advanced-filter').send({
+      groups: [{ logic: 'and', conditions: [{ field: 'eps', operator: 'gt', value: 1 }] }],
+      format: 'csv',
+      page: 1,
+      pageSize: 10,
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.headers['content-type']).toMatch(/text\/csv/);
+    const header = String(res.text).replace(/^\uFEFF/, '').split('\n')[0];
+    for (const name of ['基本每股收益', '资产负债率', '营业总收入同比', '归母净利润同比', '流通股本', '总股本']) {
+      expect(header, `CSV 表头应含 ${name}`).toContain(name);
+    }
+  });
+});
+
+describe('N1-1 · f 表不可用时 6 个字段缺列诚实标注（unavailable + unsupportedFields）', () => {
+  it.each(N1_FUNDAMENTALS)(
+    '$field 作条件 → unavailable + unsupportedFields 含 $field + 1=0；不 JOIN/不选/不排 f.*',
+    async ({ field, operator, value, dbCol }) => {
+      resetState({ fundAvailable: false });
+      const res = await request(await makeApp()).post('/api/screener/advanced-filter').send({
+        groups: [{ logic: 'and', conditions: [{ field, operator, value }] }],
+        sortBy: field,
+        sortOrder: 'desc',
+        page: 1,
+        pageSize: 10,
+      });
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.dataSource).toBe('unavailable');
+      expect(res.body.data.dataSource).toBe('unavailable');
+      expect(res.body.dataSource).not.toBe('real');
+      expect(res.body.data.unsupportedFields).toEqual([field]);
+      expect(res.body.unavailableReason).toMatch(new RegExp(field));
+      expect(res.body.unavailableReason).toMatch(/空结果不代表/);
+      // 缺列条件被翻成 1=0，且没有悬空的 f.* 引用
+      expect(h.state.forcedEmpty).toBe(true);
+      expect(h.state.whereCalls.some(c => c.col === dbCol)).toBe(false);
+      // 表不可用时不 JOIN、不选 f.* 列；不可用的排序列也跳过，避免悬空列
+      expect(h.state.joinSql.join('\n')).not.toMatch(/stock_fundamentals/i);
+      expect(h.state.selectCols.some(c => c.startsWith('f.'))).toBe(false);
+      expect(h.state.orderCalls.some(o => o.col === dbCol || /f\./.test(o.raw ?? ''))).toBe(false);
+    },
+  );
+});
+
+describe('N1-1 · indicator-conditions 同步暴露 6 个新增字段（11 个基本面字段全为 f.*）', () => {
+  it('eps/debt_to_equity/revenue_growth/profit_growth/float_shares/total_shares 映射为 f.*；不暴露 dq 假列', async () => {
+    const res = await request(await makeApp()).get('/api/screener/indicator-conditions').expect(200);
+    const fields: Array<{ field: string; dbColumn: string }> = res.body.data.fields;
+    const map = Object.fromEntries(fields.map(f => [f.field, f.dbColumn]));
+
+    for (const { field, dbCol } of N1_FUNDAMENTALS) {
+      expect(map[field], `${field} 应映射 ${dbCol}`).toBe(dbCol);
+    }
+    // 11 个基本面字段全部以 f.* 暴露
+    for (const col of FUNDAMENTAL_DB_COLUMNS) {
+      expect(map[col.slice(2)], `应暴露 ${col.slice(2)} → ${col}`).toBe(col);
+    }
+    const dbColumns = new Set(fields.map(f => f.dbColumn));
+    for (const col of FUNDAMENTAL_DB_COLUMNS) {
+      expect(dbColumns.has(col.replace(/^f\./, 'dq.')), `不应暴露假列 ${col.replace(/^f\./, 'dq.')}`).toBe(false);
+    }
   });
 });
