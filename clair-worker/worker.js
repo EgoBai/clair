@@ -1749,8 +1749,7 @@ async function handleStockSearch(q) {
  *
  * 【真源】Worker 内置的**真实** A 股清单 FULL_STOCK_LIST（5541 条，
  * symbol/name/market/industry），来源 clair-worker/all_stocks_v3_compact.json，
- * 由 clair-worker/fetch_stocks.py 调 akshare（stock_info_a_code_name() +
- * 申万一级行业分类）抓取，快照日期 2026-06-22。
+ * 由 scripts/build_sw_mapping_v3.py 根据申万分类生成，快照日期 2026-06-22。
  * **绝不生成/硬编码/随机造数据**：命中即为清单中真实存在的股票；
  * 未命中即如实返回空并标 dataSource:'unavailable'。
  *

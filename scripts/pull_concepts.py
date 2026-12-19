@@ -2,13 +2,13 @@
 """
 拉取 EastMoney 全A股 真实行业+概念+估值数据，生成 all_stocks_v4.json。
 你本机在中国大陆，EastMoney 直连可达（Hermes沙箱环境被封锁，本机不受影响）。
-一键运行: cd ~/.openclaw/workspace/a-stock-website && python3 scripts/pull_concepts.py
+一键运行: python3 scripts/pull_concepts.py
 """
 from __future__ import annotations
 import urllib.request, ssl, json, time, os
 from collections import Counter
 
-ROOT = os.path.expanduser('~/.openclaw/workspace/a-stock-website')
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUTPUT = os.path.join(ROOT, 'clair-worker', 'all_stocks_v4.json')
 
 ctx = ssl.create_default_context()

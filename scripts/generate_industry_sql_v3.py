@@ -6,11 +6,11 @@ Output: backend/update_industries_v3.sql  (BEGIN/COMMIT transaction)
 Only updates the `industry` column (+ updated_at). symbol = '{code}.{market}'.
 """
 import json
-import os
+from pathlib import Path
 
-BASE = '/Users/ego_bai/.openclaw/workspace/a-stock-website'
-SRC = os.path.join(BASE, 'clair-worker/all_stocks_v3_compact.json')
-OUT = os.path.join(BASE, 'backend/update_industries_v3.sql')
+BASE = Path(__file__).resolve().parents[1]
+SRC = BASE / 'clair-worker' / 'all_stocks_v3_compact.json'
+OUT = BASE / 'backend' / 'update_industries_v3.sql'
 
 with open(SRC) as f:
     data = json.load(f)

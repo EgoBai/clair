@@ -10,7 +10,7 @@ import urllib.request, ssl, json, re, time, os, sys
 from collections import Counter
 
 ctx = ssl.create_default_context(); ctx.check_hostname=False; ctx.verify_mode=ssl.CERT_NONE
-ROOT = os.path.expanduser('~/.openclaw/workspace/a-stock-website')
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SINA_REF = 'http://finance.sina.com.cn'
 
 SW31 = ['电子','计算机','医药生物','机械设备','电力设备','基础化工','有色金属','汽车','食品饮料',

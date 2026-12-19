@@ -2,7 +2,7 @@
 """将 all_stocks_v4.json 的真实概念数据注入 Worker FULL_STOCK_LIST (5元素格式含概念数组)"""
 import json, re, os
 
-ROOT = os.path.expanduser('~/.openclaw/workspace/a-stock-website')
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 V4_PATH = os.path.join(ROOT, 'clair-worker', 'all_stocks_v4.json')
 WORKER_PATH = os.path.join(ROOT, 'clair-worker', 'worker.js')
 

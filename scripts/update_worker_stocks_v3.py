@@ -6,10 +6,11 @@ v3 brings '综合' (uncategorized) ratio down from ~33% to ~14%.
 """
 import re
 import json
+from pathlib import Path
 from collections import Counter
 
-WORKER_DIR = '/Users/ego_bai/.openclaw/workspace/a-stock-website/clair-worker'
-SRC = f'{WORKER_DIR}/all_stocks_v3_compact.json'
+WORKER_DIR = Path(__file__).resolve().parents[1] / 'clair-worker'
+SRC = WORKER_DIR / 'all_stocks_v3_compact.json'
 
 # 1. Read v3 data
 with open(SRC, 'r', encoding='utf-8') as f:
