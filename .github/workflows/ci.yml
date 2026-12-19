@@ -172,9 +172,10 @@ jobs:
         with:
           node-version: 20
 
-      - name: Worker contract tests
+      - name: Worker contract tests (offline-guarded)
         working-directory: clair-worker
-        run: node test/worker-contract.test.mjs
+        # 断网守卫：未打桩的真实外网请求立即失败，防止估值/新闻源抖动再次让每次推送都红。
+        run: node --require ./test/block-network.cjs test/worker-contract.test.mjs
 
   # ---------------------------------------------------------------
   # E2E 冒烟 (2026-11-04 起真阻断: 连续 5 次 CI 全绿后摘除 continue-on-error)

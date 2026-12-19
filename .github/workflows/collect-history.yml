@@ -10,19 +10,28 @@ on:
 jobs:
   collect:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Trigger collect-history
         run: |
-          set -euo pipefail
+          set -uo pipefail
           # /api/cron/collect-history 由 Cloudflare Worker 提供，板块 K 线和 PE 中位数历史写入 KV（STOCK_DATA）。
           # 本地 Express 未提供此路由。保留 Worker 地址，避免任务误指向其他后端。
+          # 瞬时故障（Cloudflare 边缘 / 部署传播）最多重试 3 次、间隔 30s；
+          # 连续 3 次非 200 才失败（真实故障仍可见，不静默吞错）。
           TOKEN="${{ secrets.CRON_TOKEN }}"
           if [ -n "$TOKEN" ]; then
             URL="https://clair-api.pages.dev/api/cron/collect-history?token=${TOKEN}"
           else
             URL="https://clair-api.pages.dev/api/cron/collect-history"
           fi
-          code=$(curl -sS -o /tmp/collect.json -w "%{http_code}" --max-time 240 "$URL")
-          echo "HTTP $code"
-          cat /tmp/collect.json | head -c 2000; echo
-          [ "$code" = "200" ] || { echo "::warning::collect-history 返回 $code，请检查 Worker 部署状态"; exit 1; }
+          code="000"
+          for attempt in 1 2 3; do
+            code=$(curl -sS -o /tmp/collect.json -w "%{http_code}" --max-time 240 "$URL" || true)
+            echo "attempt ${attempt}: HTTP ${code}"
+            head -c 600 /tmp/collect.json 2>/dev/null || true; echo
+            if [ "$code" = "200" ]; then exit 0; fi
+            if [ "$attempt" -lt 3 ]; then sleep 30; fi
+          done
+          echo "::error::collect-history 连续 3 次非 200（最后一次 ${code}），请检查 Worker 部署状态与 CRON_TOKEN"
+          exit 1

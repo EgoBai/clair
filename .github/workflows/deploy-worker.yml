@@ -7,9 +7,14 @@ on:
       - 'clair-worker/**'
   workflow_dispatch:
 
+concurrency:
+  group: deploy-worker-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: clair-worker
@@ -46,7 +51,7 @@ jobs:
         env:
           EXPECT_COMMIT: ${{ github.sha }}
         run: |
-          for attempt in 1 2 3; do
+          for attempt in 1 2 3 4 5; do
             if node scripts/smoke/production-smoke.mjs \
               --base https://clair-api.pages.dev \
               --expect-commit "$EXPECT_COMMIT" \
@@ -56,5 +61,5 @@ jobs:
             echo "第 ${attempt} 次线上契约校验未通过，20 秒后重试（部署传播延迟）"
             sleep 20
           done
-          echo "线上契约校验连续 3 次失败"
+          echo "线上契约校验连续 5 次失败"
           exit 1
