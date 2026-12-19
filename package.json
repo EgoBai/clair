@@ -20,6 +20,7 @@
     "lint:backend": "cd backend && npm run lint",
     "data:collect": "cd backend && npm run data:collect --",
     "data:close": "cd backend && node --import tsx src/cli/close.ts",
+    "data:catchup": "cd backend && node --import tsx src/cli/catchup.ts",
     "data:validate": "cd backend && node --import tsx ../scripts/guard/data-freshness.ts --window 12 --max-lag 0 --require-coverage",
     "guard:honesty": "node scripts/guard/honesty-scan.mjs"
   },

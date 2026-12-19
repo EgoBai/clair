@@ -383,6 +383,22 @@ export function isTradingDay(date: DateInput): boolean {
   return true;
 }
 
+/** 不可信的日期字段须先通过格式、真实日历日与休市日三项检查。 */
+export function validTradingDate(day: unknown): day is string {
+  if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return false;
+  try {
+    return isTradingDay(day);
+  } catch {
+    return false;
+  }
+}
+
+/** 今天盘中可以有行情，但未来、休市和非法日期都不能当作最新行情。 */
+export function unexpectedQuoteDays(days: Iterable<string>, now: Date): string[] {
+  const today = dateInMarketTz(now);
+  return [...new Set(days)].filter(day => day > today || !validTradingDate(day)).sort();
+}
+
 /**
  * 非交易日的原因（中文），用于生成可对用户展示的说明。
  * @returns `'周末'` / `'国庆节'` / `null`（是交易日）

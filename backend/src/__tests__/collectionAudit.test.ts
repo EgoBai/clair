@@ -18,7 +18,7 @@ const connectionMock = vi.fn((table: string) => {
   if (table === 'collection_logs') return { insert: insertMock };
   return { insert: vi.fn(), where: vi.fn() };
 });
-Object.assign(connectionMock, { schema: { hasColumn } });
+Object.assign(connectionMock, { schema: { hasColumn }, raw: async () => ({ rows: [{ name: 'fixture', address: null }] }) });
 
 vi.mock('../db/dbFactory', () => ({
   db: {
