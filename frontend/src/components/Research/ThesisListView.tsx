@@ -10,7 +10,7 @@ import {
 } from '@ant-design/icons';
 import { EmptyState } from '../Common/StateComponents';
 import { ThesisResearchLinks } from './ThesisResearchSection';
-import { evaluateThesis, THESIS_CHECK_COLOR } from '../../utils/thesisCheck';
+import { evaluateThesis, missingThesisItems, THESIS_CHECK_COLOR } from '../../utils/thesisCheck';
 import { useThesisPrices } from '../../hooks/useThesisPrices';
 import {
   useThesisStore,
@@ -123,7 +123,11 @@ const ThesisListView: React.FC = () => {
           {filtered.map((card) => {
             const latestRevision = card.revisions[card.revisions.length - 1];
             const research = card.research ?? [];
-            const check = evaluateThesis(card, prices[card.symbol]);
+            // 缺证据或缺必填项（核心逻辑/证伪条件/复查日）时不显示自动判定，
+            // 避免用不完整资料给出「有效」等结论；补全后自动恢复显示。
+            const check = missingThesisItems(card).length === 0
+              ? evaluateThesis(card, prices[card.symbol])
+              : null;
             return (
               <Card
                 key={card.id}
@@ -183,24 +187,27 @@ const ThesisListView: React.FC = () => {
                     <Text type="secondary" style={{ fontSize: 12 }}>最近：{latestRevision.note}</Text>
                   )}
                 </div>
-                <div
-                  style={{
-                    marginTop: 10,
-                    padding: '8px 10px',
-                    borderRadius: 6,
-                    background: 'var(--bg-secondary, rgba(0,0,0,0.02))',
-                    borderLeft: '3px solid ' + THESIS_CHECK_COLOR[check.verdict],
-                  }}
-                >
-                  <Space size={8} wrap>
-                    <Text strong style={{ fontSize: 12, color: THESIS_CHECK_COLOR[check.verdict] }}>
-                      观点检查 · {check.label}
-                    </Text>
-                    <Text type="secondary" style={{ fontSize: 12 }}>
-                      {check.reasons.join('；')}
-                    </Text>
-                  </Space>
-                </div>
+                {check && (
+                  <div
+                    data-testid="thesis-auto-check"
+                    style={{
+                      marginTop: 10,
+                      padding: '8px 10px',
+                      borderRadius: 6,
+                      background: 'var(--bg-secondary, rgba(0,0,0,0.02))',
+                      borderLeft: '3px solid ' + THESIS_CHECK_COLOR[check.verdict],
+                    }}
+                  >
+                    <Space size={8} wrap>
+                      <Text strong style={{ fontSize: 12, color: THESIS_CHECK_COLOR[check.verdict] }}>
+                        观点检查 · {check.label}
+                      </Text>
+                      <Text type="secondary" style={{ fontSize: 12 }}>
+                        {check.reasons.join('；')}
+                      </Text>
+                    </Space>
+                  </div>
+                )}
                 <div style={{ marginTop: 8, display: 'flex', gap: 12, flexWrap: 'wrap' }}>
                   {card.evidence.map((item) => (
                     item.url

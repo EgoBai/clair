@@ -21,6 +21,8 @@ import {
   type ThesisStance,
 } from '../../store/useThesisStore';
 
+import { missingThesisItems } from '../../utils/thesisCheck';
+
 const { Text, Paragraph } = Typography;
 const { TextArea } = Input;
 
@@ -296,12 +298,7 @@ const StockThesisPanel: React.FC<StockThesisPanelProps> = ({ symbol, name }) => 
   const valuation = card?.valuation;
   const hasValuation = !!valuation && [valuation.buy, valuation.fair, valuation.sell].some((v) => typeof v === 'number');
   // 缺项只做提醒，不阻断保存（草稿可缺）。
-  const missingItems = card ? [
-    !card.thesis.trim() && '核心逻辑',
-    !card.invalidation.trim() && '证伪条件',
-    !card.reviewOn && '复查日',
-    !card.evidence.length && '证据引用',
-  ].filter((item): item is string => Boolean(item)) : [];
+  const missingItems = card ? missingThesisItems(card) : [];
   const historyHint = historyVersion
     ? `正在查看历史证据版本 ${historyVersion.slice(0, 12)}（不是当前快照，仅用于对照）`
     : '';

@@ -36,6 +36,21 @@ export const THESIS_CHECK_COLOR: Record<ThesisCheckVerdict, string> = {
 /** 超过这个天数未复核，即使价格仍支持观点也降为「存疑」。 */
 export const THESIS_STALE_DAYS = 90;
 
+/**
+ * 观点卡的缺项（与 StockThesisPanel 的缺项提醒同口径）。
+ * 任一缺项存在时，观点列表不显示自动判定（避免在缺证据/缺条件时给出「有效」）。
+ */
+export function missingThesisItems(
+  card: Pick<ThesisCard, 'thesis' | 'invalidation' | 'reviewOn' | 'evidence'>,
+): string[] {
+  return [
+    !card.thesis.trim() && '核心逻辑',
+    !card.invalidation.trim() && '证伪条件',
+    !card.reviewOn && '复查日',
+    !(card.evidence?.length) && '证据引用',
+  ].filter((item): item is string => Boolean(item));
+}
+
 export const THESIS_STANCE_RULE: Record<ThesisStance, string> = {
   bullish: '看多：触及卖出价即证伪；高于合理价存疑；其余有效',
   bearish: '看空：触及买入价即失去赔率；低于合理价空间收窄',

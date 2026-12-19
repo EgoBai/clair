@@ -1,6 +1,6 @@
 import React from 'react';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import ThesisListView from '../components/Research/ThesisListView';
 import { useThesisStore, type ThesisCard } from '../store/useThesisStore';
@@ -16,6 +16,7 @@ const makeCard = (overrides: Partial<ThesisCard>): ThesisCard => ({
   invalidation: '营收转负',
   valuation: { buy: 1200, fair: 1500, sell: 1800 },
   confidence: 'medium',
+  reviewOn: '2027-01-15',
   evidence: [{ type: 'data', label: '本页行情与财务数据', url: '/stocks/600519' }],
   research: [],
   revisions: [{ at: '2026-11-06T10:00:00.000Z', note: '创建观点卡' }],
@@ -118,5 +119,30 @@ describe('观点卡列表', () => {
     renderList();
     expect(screen.getByText('还没有观点卡')).toBeTruthy();
     expect(screen.getByRole('button', { name: /去个股写观点/ })).toBeTruthy();
+  });
+
+  it('缺证据或缺项时隐藏自动判定（不显示「观点检查」）', () => {
+    useThesisStore.setState({
+      cards: [
+        makeCard({ id: 'thesis_complete', symbol: '600519', name: '贵州茅台' }),
+        makeCard({ id: 'thesis_no_evidence', symbol: '000001', name: '平安银行', evidence: [] }),
+        makeCard({ id: 'thesis_no_review', symbol: '000002', name: '万科A', reviewOn: '' }),
+        makeCard({ id: 'thesis_no_invalidation', symbol: '000858', name: '五粮液', invalidation: '   ' }),
+        makeCard({ id: 'thesis_no_thesis', symbol: '000333', name: '美的集团', thesis: '' }),
+      ],
+    });
+    renderList();
+    const cardOf = (name: string) => {
+      const node = screen.getByText(name).closest('.ant-card');
+      expect(node).toBeTruthy();
+      return node as HTMLElement;
+    };
+    // 资料齐全的卡仍可显示自动判定（测试环境无行情 → 待验证，不伪造「有效」）
+    expect(within(cardOf('贵州茅台')).getByText(/观点检查/)).toBeTruthy();
+    // 缺证据或缺任一必填项：整个自动判定块隐藏，不出任何结论
+    for (const name of ['平安银行', '万科A', '五粮液', '美的集团']) {
+      expect(within(cardOf(name)).queryByText(/观点检查/)).toBeNull();
+    }
+    expect(screen.queryByText(/观点检查 · 有效/)).toBeNull();
   });
 });
