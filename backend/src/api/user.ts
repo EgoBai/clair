@@ -500,17 +500,21 @@ router.post('/user/register', registerRateLimit, async (req: Request, res: Respo
       lastLoginAt: now,
     };
 
+    // 生成 JWT token：先签发访问令牌，再与账号同事务写入刷新令牌。
+    // 注册必须原子：签发会话失败时不能留下一个"返回了 500 却已存在"的账号（重试会变成 409）。
+    const accessToken = signAccessToken({ sub: userId, email: email || '', roles: user.roles });
+    let refreshToken: string;
     if (useMemoryUserStore()) {
+      refreshToken = await generateRefreshToken(userId, email || '');
       users.set(userId, user);
     } else {
-      await db.connection('users').insert(userToRow(user));
+      refreshToken = await db.connection.transaction(async (trx: any) => {
+        await trx('users').insert(userToRow(user));
+        return generateRefreshToken(userId, email || '', trx);
+      });
     }
     tokens.set(token, userId);
     actionHistory.set(userId, []);
-
-    // 生成 JWT token
-    const accessToken = signAccessToken({ sub: userId, email: email || '', roles: user.roles });
-    const refreshToken = await generateRefreshToken(userId, email || '');
 
     sendHonest(
       res,

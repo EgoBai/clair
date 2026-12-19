@@ -214,14 +214,21 @@ export function verifyAccessToken(token: string): TokenPayload | null {
 /**
  * 签发刷新令牌
  */
-export async function generateRefreshToken(userId: string, email: string): Promise<string> {
+export async function generateRefreshToken(
+  userId: string,
+  email: string,
+  executor?: Knex | Knex.Transaction,
+): Promise<string> {
   const token = crypto.randomBytes(32).toString('hex');
   const entry: RefreshTokenEntry = {
     userId,
     email,
     expiresAt: Date.now() + REFRESH_TOKEN_EXPIRY,
   };
-  if (authTokenStoreConfigured()) {
+  if (executor) {
+    // 调用方给出事务时在事务内落库（注册时账号与刷新令牌要么同时成立、要么同时回滚）。
+    await persistRefreshToken(token, entry, executor);
+  } else if (authTokenStoreConfigured()) {
     await persistRefreshToken(token, entry);
   } else {
     refreshTokenStore.set(token, entry);

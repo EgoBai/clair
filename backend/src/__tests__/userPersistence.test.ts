@@ -81,7 +81,8 @@ vi.mock('../db/dbFactory', () => {
             return Promise.reject(err);
           }
         }
-        h.inserted.push(row);
+        // 仅记录 users 表插入（刷新令牌行由登录会话存储自己管理，不计入账号写入断言）
+        if (table === 'users') h.inserted.push(row);
         h.rows.push(row);
         return Promise.resolve([1]);
       },
@@ -106,6 +107,16 @@ vi.mock('../db/dbFactory', () => {
 
   const connection: any = (table: string) => makeQuery(table);
   connection.fn = { now: () => new Date().toISOString() };
+  // 与 Knex 事务语义对齐：回调抛错时回滚本事务内的行变化（注册的账号 + 刷新令牌同事务）。
+  connection.transaction = async (cb: (trx: any) => Promise<unknown>) => {
+    const snapshot = h.rows.map((r) => ({ ...r }));
+    try {
+      return await cb(connection);
+    } catch (error) {
+      h.rows = snapshot;
+      throw error;
+    }
+  };
 
   return {
     db: { connection },

@@ -67,9 +67,14 @@ export async function configureAuthTokenStore(knex?: Knex): Promise<void> {
 }
 
 /** 写入一条刷新令牌记录（明文 token 只在调用方内存里，落库的是摘要）。 */
-export async function persistRefreshToken(token: string, record: RefreshTokenRecord): Promise<void> {
-  if (!connection) return;
-  await connection('clair_auth_refresh_tokens').insert({
+export async function persistRefreshToken(
+  token: string,
+  record: RefreshTokenRecord,
+  executor?: Knex | Knex.Transaction,
+): Promise<void> {
+  const db = executor ?? connection;
+  if (!db) return;
+  await db('clair_auth_refresh_tokens').insert({
     token_hash: hashRefreshToken(token),
     user_id: record.userId,
     email: record.email,
