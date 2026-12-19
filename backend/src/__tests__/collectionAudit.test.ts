@@ -218,6 +218,49 @@ describe('采集审计：syncRealtimeQuotes 写 collection_logs', () => {
     expect(lastAuditRow().error_message).toContain('行情页缺证券');
   });
 
+  it('HTTP 200 空响应且无缓存 → unavailable / failed（不得误报 stale）', async () => {
+    axiosGetMock.mockResolvedValueOnce({ data: Buffer.alloc(0), status: 200 });
+    const result = await service.syncRealtimeQuotes(['600000.SH']);
+    expect(result).toMatchObject({
+      success: false,
+      dataSource: 'unavailable',
+      staleAsOf: null,
+      staleSkipped: 0,
+      quotesSaved: 0,
+      auditWritten: true,
+    });
+    const row = lastAuditRow();
+    expect(row.source).toBe('tencent');
+    expect(row.status).toBe('failed');
+    expect(row.status).not.toBe('stale');
+    expect(row.records_count).toBe(0);
+    expect(row.error_message).toContain('上游未返回可用行情');
+  });
+
+  it('首批真实写入、次批 HTTP 200 空响应 → partial（staleSkipped 仍为 0）', async () => {
+    axiosGetMock
+      .mockResolvedValueOnce(okResponse())
+      .mockResolvedValueOnce({ data: Buffer.alloc(0), status: 200 });
+    const delay = vi
+      .spyOn(service as unknown as { delay(n: number): Promise<void> }, 'delay')
+      .mockResolvedValue(undefined);
+    try {
+      const rows = Array.from({ length: 200 }, () => '600000.SH').concat('000001.SZ');
+      const result = await service.syncRealtimeQuotes(rows);
+      expect(result).toMatchObject({
+        success: false,
+        dataSource: 'partial',
+        staleAsOf: null,
+        staleSkipped: 0,
+        quotesSaved: 1,
+        auditWritten: true,
+      });
+      expect(lastAuditRow()).toMatchObject({ status: 'partial', records_count: 1 });
+    } finally {
+      delay.mockRestore();
+    }
+  });
+
   it('已有收盘回执的行保持原值，跳过不计新增', async () => {
     axiosGetMock.mockResolvedValueOnce(okResponse());
     vi.mocked(db.createDailyQuote).mockResolvedValueOnce(null);
