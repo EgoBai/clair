@@ -13,10 +13,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const insertMock = vi.fn();
+const hasColumn = vi.fn();
 const connectionMock = vi.fn((table: string) => {
   if (table === 'collection_logs') return { insert: insertMock };
   return { insert: vi.fn(), where: vi.fn() };
 });
+Object.assign(connectionMock, { schema: { hasColumn } });
 
 vi.mock('../db/dbFactory', () => ({
   db: {
@@ -91,6 +93,7 @@ describe('采集审计：syncRealtimeQuotes 写 collection_logs', () => {
 
   beforeEach(() => {
     axiosGetMock.mockReset();
+    hasColumn.mockReset().mockResolvedValue(true);
     insertMock.mockReset();
     insertMock.mockResolvedValue(undefined);
     connectionMock.mockClear();
@@ -122,6 +125,47 @@ describe('采集审计：syncRealtimeQuotes 写 collection_logs', () => {
     expect(row.error_message).toBeNull();
     expect(typeof row.duration_ms).toBe('number');
     expect(row.duration_ms).toBeGreaterThanOrEqual(0);
+    expect(hasColumn).toHaveBeenCalledWith('collection_logs', 'details');
+    expect(JSON.parse(insertMock.mock.calls[0][0].details)).toEqual({
+      sessionDates: ['2026-10-21'], dataSource: 'real', quotesSaved: 1,
+      unchanged: 0, staleSkipped: 0, errorCount: 0, skipReason: null,
+    });
+  });
+
+  it('旧日志表没有 details 仍写一条兼容回执，不执行迁移', async () => {
+    hasColumn.mockResolvedValueOnce(false);
+    axiosGetMock.mockResolvedValueOnce(okResponse());
+    expect(await service.syncRealtimeQuotes(['600000.SH'])).toMatchObject({
+      success: true, auditWritten: true, quotesSaved: 1,
+    });
+    expect(insertMock).toHaveBeenCalledOnce();
+    expect(lastAuditRow()).not.toHaveProperty('details');
+  });
+
+  it('失败审计和返回值不含地址、口令和 SQL 绑定值', async () => {
+    axiosGetMock.mockResolvedValueOnce(okResponse());
+    vi.mocked(db.createDailyQuote).mockRejectedValueOnce(
+      Error("insert into daily_quotes values ('private') - rejected postgres://example.invalid/db?token=private"),
+    );
+    const result = await service.syncRealtimeQuotes(['600000.SH']);
+    expect(result.errors[0]).toContain('rejected');
+    expect(JSON.stringify([lastAuditRow(), result])).not.toMatch(/private|example.invalid|postgres:\/\//);
+  });
+
+  it('写入成功而审计被拒：保留旁路语义，下一轮可继续，告警不含认证信息', async () => {
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      axiosGetMock.mockResolvedValue(okResponse());
+      insertMock.mockRejectedValueOnce(Error('rejected {"token":"private"} Authorization: Bearer private'));
+      expect(await service.syncRealtimeQuotes(['600000.SH'])).toMatchObject({
+        success: true, quotesSaved: 1, auditWritten: false,
+      });
+      expect(service.isSyncing()).toBe(false);
+      expect(await service.syncRealtimeQuotes(['600000.SH'])).toMatchObject({ auditWritten: true });
+      expect(JSON.stringify(warning.mock.calls)).not.toContain('private');
+    } finally {
+      warning.mockRestore();
+    }
   });
 
   it('上游失败走缓存降级 → status 必须如实为 stale（不得写 success）', async () => {
@@ -147,6 +191,9 @@ describe('采集审计：syncRealtimeQuotes 写 collection_logs', () => {
     const row = lastAuditRow();
     expect(row.source).toBe('tencent');
     expect(row.status).toBe('stale');
+    expect(JSON.parse(insertMock.mock.calls[0][0].details)).toMatchObject({
+      sessionDates: ['2026-10-21'], dataSource: 'stale', staleSkipped: 1, quotesSaved: 0,
+    });
     expect(row.status).not.toBe('success');
     expect(row.records_count).toBe(0);
     expect(typeof row.error_message).toBe('string');
@@ -175,6 +222,9 @@ describe('采集审计：syncRealtimeQuotes 写 collection_logs', () => {
       const row = lastAuditRow();
       expect(row.source).toBe('tencent');
       expect(row.status).toBe('skipped');
+      expect(JSON.parse(insertMock.mock.calls[0][0].details)).toMatchObject({
+        sessionDates: [], skipReason: 'busy',
+      });
       expect(row.records_count).toBe(0);
       expect(typeof row.error_message).toBe('string');
     } finally {
@@ -235,6 +285,9 @@ describe('采集审计：syncRealtimeQuotes 写 collection_logs', () => {
     expect(row.status).not.toBe('stale');
     expect(row.records_count).toBe(0);
     expect(row.error_message).toContain('上游未返回可用行情');
+    expect(JSON.parse(insertMock.mock.calls[0][0].details)).toMatchObject({
+      sessionDates: [], dataSource: 'unavailable', errorCount: 1, quotesSaved: 0,
+    });
   });
 
   it('首批真实写入、次批 HTTP 200 空响应 → partial（staleSkipped 仍为 0）', async () => {
@@ -267,6 +320,9 @@ describe('采集审计：syncRealtimeQuotes 写 collection_logs', () => {
     const result = await service.syncRealtimeQuotes(['600000.SH']);
     expect(result).toMatchObject({ unchanged: 1, quotesSaved: 0, success: true });
     expect(lastAuditRow()).toMatchObject({ records_count: 0, status: 'skipped' });
+    expect(JSON.parse(insertMock.mock.calls[0][0].details)).toMatchObject({
+      sessionDates: ['2026-10-21'], skipReason: 'already_verified', unchanged: 1,
+    });
   });
 
   it('停止定时器后首轮不会迟到，禁写模式也不访问行情', async () => {

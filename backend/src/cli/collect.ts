@@ -12,6 +12,7 @@ import { LOCAL_PG_QUERY, requireLocalPostgres } from '../db/localPostgres';
 import 'dotenv/config';
 import { initDatabase } from '../db/dbFactory';
 import { dataSyncService } from '../data-sync/DataSyncService';
+import { collectionError } from '../data-sync/collectionError';
 
 const DRY_RUN = process.argv.includes('--dry-run');
 
@@ -41,36 +42,37 @@ async function main(): Promise<number> {
       return 1;
     }
 
-    const result = await dataSyncService.syncRealtimeQuotes();
+    const { realtime: result, realtimeError, close, closeError } =
+      await dataSyncService.runCollection(process.env.CLAIR_SYNC_MODE !== 'realtime');
+    const success = !realtimeError && !closeError;
     console.log('[collect] 采集完成，摘要：');
     console.log(
       JSON.stringify(
         {
-          success: result.success && result.auditWritten === true,
-          auditWritten: result.auditWritten,
-          dataSource: result.dataSource,
-          staleAsOf: result.staleAsOf,
-          stocksCreated: result.stocksCreated,
-          quotesSaved: result.quotesSaved,
-          unchanged: result.unchanged,
-          staleSkipped: result.staleSkipped,
-          errors: result.errors,
-          durationMs: result.duration,
+          success,
+          realtimeError,
+          auditWritten: result?.auditWritten ?? false,
+          dataSource: result?.dataSource ?? 'unavailable',
+          staleAsOf: result?.staleAsOf ?? null,
+          stocksCreated: result?.stocksCreated ?? null,
+          quotesSaved: result?.quotesSaved ?? null,
+          unchanged: result?.unchanged ?? null,
+          staleSkipped: result?.staleSkipped ?? null,
+          errors: result?.errors ?? [],
+          durationMs: result?.duration ?? null,
+          close,
+          closeError,
         },
         null,
         2,
       ),
     );
-    if (process.env.CLAIR_SYNC_MODE !== 'realtime') {
-      const {ensureClose} = await import('../data-sync/ensureClose');
-      console.log('[collect] 收盘核验',await ensureClose(db.connection));
-    }
-    return result.success && result.auditWritten === true ? 0 : 1;
+    return success ? 0 : 1;
   } finally {
     try {
       await db.close();
     } catch (error) {
-      console.warn('[collect] 关闭数据库连接失败:', (error as Error).message);
+      console.warn('[collect] 关闭数据库连接失败:', collectionError(error));
     }
   }
 }
@@ -80,6 +82,6 @@ main()
     process.exit(code);
   })
   .catch((error) => {
-    console.error('[collect] 采集失败:', error instanceof Error ? error.message : error);
+    console.error('[collect] 采集失败:', collectionError(error));
     process.exit(1);
   });

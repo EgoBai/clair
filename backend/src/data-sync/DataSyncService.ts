@@ -4,6 +4,7 @@
  */
 
 import { LOCAL_PG_QUERY, requireLocalPostgres } from '../db/localPostgres';
+import { collectionError } from './collectionError';
 import { normalizeVolumeToLots, parseExDividend, type ExDividendInfo } from './quoteUnits';
 export type { ExDividendInfo } from './quoteUnits';
 import axios from 'axios';
@@ -75,7 +76,11 @@ function deriveCollectionAuditStatus(
 export interface SyncState {
   running: boolean;
   lastSyncAt: string | null;
-  lastSyncCount: number;
+  lastSyncCount: number | null;
+  /** 最近一次实际收盘核验的完成时间和结果。核验失败时新增量未知。 */
+  lastCloseAt: string | null;
+  lastCloseVerified: boolean | null;
+  lastCloseInserted: number | null;
   lastSyncError: string | null;
   totalSyncs: number;
   nextSyncAt: number | null;  // timestamp ms
@@ -218,11 +223,15 @@ export class DataSyncService {
   private isRunning: boolean = false;
   private initialTimer: ReturnType<typeof setTimeout> | null = null;
   private closeCheckAfter = 0;
+  private lastCloseError: string | null = null;
   private syncTimer: ReturnType<typeof setInterval> | null = null;
   private syncState: SyncState = {
     running: false,
     lastSyncAt: null,
-    lastSyncCount: 0,
+    lastSyncCount: null,
+    lastCloseAt: null,
+    lastCloseVerified: null,
+    lastCloseInserted: null,
     lastSyncError: null,
     totalSyncs: 0,
     nextSyncAt: null,
@@ -300,33 +309,70 @@ export class DataSyncService {
     return { ...this.syncState, running: this.isRunning || this.syncState.running };
   }
 
+  /** 仅在调用方已确认本机库后核验收盘。两路独立，保留实时写入量与各自的失败原因。 */
+  async runCollection(checkClose: boolean) {
+    if (process.env.CLAIR_SYNC_MODE === 'off') throw Error('行情写入已关闭');
+    let realtime: SyncResult | null = null;
+    const errors: string[] = [];
+    try {
+      realtime = await this.syncRealtimeQuotes();
+      if (!realtime.success) errors.push(realtime.errors[0] || '实时行情未完成');
+      if (realtime.auditWritten !== true) errors.push('实时采集审计未写入');
+    } catch (error) {
+      errors.push(`实时采集失败：${collectionError(error)}`);
+    }
+
+    let close: Awaited<ReturnType<typeof import('./ensureClose').ensureClose>> | null = null;
+    let closeError: string | null = null;
+    if (checkClose) {
+      try {
+        const { ensureClose } = await import('./ensureClose');
+        close = await ensureClose(db.connection);
+        if (!close.verified) throw Error('收盘复核失败');
+      } catch (error) {
+        closeError = `收盘核验失败：${collectionError(error)}`;
+      }
+    }
+    return { realtime, realtimeError: errors.join('；') || null, close, closeError };
+  }
+
   private async runScheduledSync(): Promise<void> {
     if (this.syncState.running || this.isRunning || process.env.CLAIR_SYNC_MODE === 'off') return;
+    const full = process.env.CLAIR_SYNC_MODE === 'full';
+    this.syncState.running = true;
     try {
-      this.syncState.running = true;
-      if (process.env.CLAIR_SYNC_MODE === 'full') {
+      if (full) {
         const { rows } = await db.connection.raw(LOCAL_PG_QUERY);
         requireLocalPostgres(rows[0]);
       }
-      const result = await this.syncRealtimeQuotes();
-      this.syncState.lastSyncAt = new Date().toISOString();
-      this.syncState.lastSyncCount = result.quotesSaved;
-      this.syncState.lastSyncError = result.errors.length > 0 ? result.errors[0] : null;
-      if (result.auditWritten === false) this.syncState.lastSyncError = '行情已尝试，采集审计未写入';
-      if (process.env.CLAIR_SYNC_MODE === 'full' && Date.now() >= this.closeCheckAfter) {
-        // 故障时限频，不在每次五分钟轮询中重复下载全市场。
-        this.closeCheckAfter = Date.now() + 60 * 60 * 1000;
-        const { ensureClose } = await import('./ensureClose');
-        await ensureClose(db.connection);
-        this.closeCheckAfter = Date.now() + 15 * 60 * 1000;
+      const checkClose = full && Date.now() >= this.closeCheckAfter;
+      const { realtime, realtimeError, close, closeError } = await this.runCollection(checkClose);
+      if (checkClose) {
+        // 限频从核验结束算起。退避期间实时成功不能清掉尚未复验的收盘故障。
+        this.lastCloseError = closeError;
+        this.syncState.lastCloseAt = new Date().toISOString();
+        this.syncState.lastCloseVerified = close?.verified === true;
+        this.syncState.lastCloseInserted = close?.verified ? close.inserted : null;
+        this.closeCheckAfter = Date.now() + (closeError ? 60 : 15) * 60 * 1000;
       }
+      this.syncState.lastSyncAt = new Date().toISOString();
+      this.syncState.lastSyncCount = realtime?.quotesSaved ?? null;
+      this.syncState.dataSource = realtime?.dataSource ?? 'unavailable';
+      this.syncState.staleAsOf = realtime?.staleAsOf ?? null;
+      this.syncState.lastSyncError = [realtimeError, full && this.lastCloseError]
+        .filter(Boolean).join('；') || null;
       this.syncState.totalSyncs++;
-      this.syncState.nextSyncAt = Date.now() + this.syncState.intervalSeconds * 1000;
-      console.log(`[DataSync] 定时同步完成: ${result.quotesSaved} 条, ${result.errors.length} 错误`);
+      const summary = {
+        quotesSaved: this.syncState.lastSyncCount,
+        ...(checkClose ? { inserted: this.syncState.lastCloseInserted, verified: this.syncState.lastCloseVerified } : {}),
+      };
+      if (this.syncState.lastSyncError) console.warn('[DataSync] 定时同步不完整', this.syncState.lastSyncError, summary);
+      else console.log('[DataSync] 定时同步完成', summary);
     } catch (error) {
-      this.syncState.lastSyncError = (error as Error).message;
-      console.error('[DataSync] 定时同步失败:', error);
+      this.syncState.lastSyncError = collectionError(error);
+      console.error('[DataSync] 定时同步失败:', this.syncState.lastSyncError);
     } finally {
+      this.syncState.nextSyncAt = Date.now() + this.syncState.intervalSeconds * 1000;
       this.syncState.running = false;
     }
   }
@@ -346,6 +392,7 @@ export class DataSyncService {
         dataSource: this.syncState.dataSource,
         staleAsOf: this.syncState.staleAsOf,
         staleSkipped: 0,
+        unchanged: 0,
       };
       // 提前返回路径也必须记账（跳过 ≠ 没发生），写审计失败不阻塞返回
       busyResult.auditWritten = await this.writeCollectionAudit('skipped', busyResult);
@@ -369,6 +416,7 @@ export class DataSyncService {
     result.unchanged = 0;
     let realBatches = 0;
     let staleBatches = 0;
+    const observedDates = new Set<string>();
 
     try {
       const targetSymbols = symbols || await this.getDefaultSymbols();
@@ -379,6 +427,7 @@ export class DataSyncService {
         try {
           const fetched = await this.fetchTencentQuotesWithMeta(batch);
           const quotes = fetched.quotes;
+          for (const quote of quotes) observedDates.add(quote.sessionDate);
 
           // ── 诚实红线：降级/缓存回放的旧快照**绝不写库、绝不推送、绝不计数** ──
           // 修复前：这里拿到 fromCache() 的旧行情后照常写库并计入 quotesSaved，
@@ -500,7 +549,7 @@ export class DataSyncService {
                 });
               } catch (e) { console.warn('[DataSync] WebSocket推送失败:', e); }
             } catch (error) {
-              result.errors.push(`保存失败 ${quote.symbol}: ${(error as Error).message}`);
+              result.errors.push(`保存失败 ${quote.symbol}: ${collectionError(error)}`);
             }
           }
 
@@ -509,7 +558,7 @@ export class DataSyncService {
             await this.delay(500);
           }
         } catch (error) {
-          result.errors.push(`批量获取失败: ${(error as Error).message}`);
+          result.errors.push(`批量获取失败: ${collectionError(error)}`);
         }
       }
 
@@ -529,9 +578,8 @@ export class DataSyncService {
         result.dataSource = 'unavailable';
       }
     } catch (error) {
-      result.errors.push(`同步失败: ${(error as Error).message}`);
+      result.errors.push(`同步失败: ${collectionError(error)}`);
     } finally {
-      this.isRunning = false;
       result.duration = Date.now() - startTime;
       // 同步状态对外暴露同一口径（上游恢复后自然回到 real）
       this.syncState.dataSource = result.dataSource;
@@ -542,7 +590,13 @@ export class DataSyncService {
 
       // D3 采集审计：真实采集路径每次运行后向 collection_logs 写一行。
       // 放在 finally 里保证任何返回路径都记账；写失败只 warn，不阻塞主流程。
-      result.auditWritten = await this.writeCollectionAudit(deriveCollectionAuditStatus(result), result);
+      try {
+        result.auditWritten = await this.writeCollectionAudit(
+          deriveCollectionAuditStatus(result), result, [...observedDates].sort(),
+        );
+      } finally {
+        this.isRunning = false;
+      }
     }
 
     return result;
@@ -556,7 +610,8 @@ export class DataSyncService {
    */
   private async writeCollectionAudit(
     status: CollectionAuditStatus,
-    result: Pick<SyncResult, 'dataSource' | 'quotesSaved' | 'errors' | 'duration'>,
+    result: SyncResult,
+    sessionDates: string[] = [],
   ): Promise<boolean> {
     try {
       let errorMessage =
@@ -564,7 +619,19 @@ export class DataSyncService {
       if (errorMessage === null && status === 'failed') {
         errorMessage = `采集未写入任何记录（dataSource=${result.dataSource}，quotesSaved=${result.quotesSaved}）`;
       }
+      // 实时旁路不迁移旧库，仅记录上游日期与汇总，不能拿它充当收盘日覆盖凭证。
+      const hasDetails = await db.connection.schema?.hasColumn('collection_logs', 'details');
+      const details = {
+        sessionDates,
+        dataSource: result.dataSource,
+        quotesSaved: result.quotesSaved,
+        unchanged: result.unchanged,
+        staleSkipped: result.staleSkipped,
+        errorCount: result.errors.length,
+        skipReason: status === 'skipped' ? (result.unchanged ? 'already_verified' : 'busy') : null,
+      };
       await db.connection('collection_logs').insert({
+        ...(hasDetails ? { details: JSON.stringify(details) } : {}),
         source: 'tencent',
         status,
         records_count: result.quotesSaved,
@@ -575,7 +642,7 @@ export class DataSyncService {
     } catch (error) {
       console.warn(
         '[DataSync] 采集审计写入 collection_logs 失败（不阻塞主流程）:',
-        (error as Error).message,
+        collectionError(error),
       );
       return false;
     }
@@ -763,7 +830,7 @@ export class DataSyncService {
    * 获取同步状态
    */
   isSyncing(): boolean {
-    return this.isRunning;
+    return this.isRunning || this.syncState.running;
   }
 
   /**
@@ -946,7 +1013,7 @@ export class DataSyncService {
 
       console.error(
         `[DataSync] 腾讯API请求失败 (${this.tencentFailureCount}/${this.MAX_CONSECUTIVE_FAILURES}):`,
-        (error as Error).message
+        collectionError(error)
       );
 
       // 连续失败达到阈值：自动降级
