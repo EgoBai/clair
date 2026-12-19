@@ -4,7 +4,7 @@
  */
 
 import { Router, Response } from 'express';
-import { db } from '../db/dbFactory';
+import { db, getDbStatus } from '../db/dbFactory';
 import { StockSearchParams } from '../models/Stock';
 import { validateQuery, validateBody, validateParams, schemas } from '../middleware/validation';
 import { asyncHandler, sendPaginated, sendNotFound, sendHonest } from '../utils/apiResponse';
@@ -12,7 +12,19 @@ import { queryCache } from '../utils/queryCache';
 import { normalizeSymbol } from '../utils/symbolUtils';
 import { dataSyncService } from '../data-sync/DataSyncService';
 import { AppError } from '../middleware/errorHandler';
-import { resolveMarketQueryDate, localDayKey, type MarketQueryDate } from '../utils/tradingCalendar';
+import {
+  resolveMarketQueryDate,
+  localDayKey,
+  dateInMarketTz,
+  type MarketQueryDate,
+} from '../utils/tradingCalendar';
+import {
+  FRESHNESS_MAX_LAG,
+  FRESHNESS_WINDOW_TRADING_DAYS,
+  evaluateDataFreshness,
+  freshnessCalendar,
+  loadFreshnessRaw,
+} from '../services/dataFreshness';
 import { WAN_TO_YUAN } from '../utils/turnoverUnit';
 
 /**
@@ -731,57 +743,98 @@ router.post('/tech/batch', asyncHandler(async (req, res) => {
 // ==================== 数据新鲜度 ====================
 
 router.get('/data/freshness', asyncHandler(async (_req, res) => {
-  const cacheKey = 'data:freshness';
-  const result = await queryCache.query(cacheKey, async () => {
-    // 查询最新交易日
-    const latestDateRow = await db.connection('daily_quotes')
-      .max('trade_date as latest_date')
-      .first();
-    const latestTradeDate: string | null = latestDateRow?.latest_date
-      ? new Date(latestDateRow.latest_date).toISOString().slice(0, 10)
-      : null;
+  const now = new Date();
+  const gate = {
+    windowTradingDays: FRESHNESS_WINDOW_TRADING_DAYS,
+    maxLag: FRESHNESS_MAX_LAG,
+  };
+  // 应到日/窗口来自交易日历（与 data:validate 同源），不依赖库内已有行。
+  const calendar = freshnessCalendar(now, gate.windowTradingDays);
+  const syncState = dataSyncService.getSyncState();
+  const syncFields = {
+    syncInterval: syncState.intervalSeconds,
+    lastSyncAt: syncState.lastSyncAt,
+    totalSyncs: syncState.totalSyncs,
+    isSyncing: syncState.running,
+    degraded: syncState.degraded || false,
+  };
+  // 无法核对库内事实时：只给日历可确定的部分，其余显式 null + 中文原因。
+  // 不得用 0 / 空数组冒充「无缺口」。
+  const unavailableBase = {
+    latestTradeDate: null,
+    expectedTradeDate: calendar.expectedTradeDate,
+    lagTradingDays: null,
+    missingTradingDays: null,
+    gapTradingDays: null,
+    coverageMismatch: null,
+    unverifiedDays: null,
+    windowTradingDays: calendar.windowTradingDays,
+    maxLag: gate.maxLag,
+    calendarPrecision: calendar.calendarPrecision,
+    nowInMarketTz: calendar.nowInMarketTz,
+    marketTz: calendar.marketTz,
+    verdict: null,
+    evaluatedAt: now.toISOString(),
+    stockCount: null,
+    quotesToday: null,
+    ...syncFields,
+  };
 
-    // 查询今日行情数量
-    const today = new Date().toISOString().slice(0, 10);
-    const todayRow = await db.connection('daily_quotes')
-      .where('trade_date', '>=', today)
-      .count('* as cnt')
-      .first();
-    const quotesToday = Number(todayRow?.cnt || 0);
+  const dbStatus = getDbStatus();
+  if (dbStatus.type !== 'postgres') {
+    const reason = '本地 PostgreSQL 未连接（当前为内存降级），无法核对最新有效交易日、缺口与收盘回执';
+    sendHonest(
+      res,
+      'unavailable',
+      { ...unavailableBase, reason, stockCount: dbStatus.stockCount, degraded: true },
+      reason,
+    );
+    return;
+  }
 
-    // 查询活跃股票数量
-    const stockRow = await db.connection('stocks')
-      .where('is_active', true)
-      .count('* as cnt')
-      .first();
-    const stockCount = Number(stockRow?.cnt || 0);
+  try {
+    const result = await queryCache.query('data:freshness', async () => {
+      const raw = await loadFreshnessRaw(db.connection, calendar);
+      const evaluation = evaluateDataFreshness({
+        now,
+        raw,
+        windowTradingDays: gate.windowTradingDays,
+        maxLag: gate.maxLag,
+      });
+      // 今日行情条数按上海交易日计，不再用 UTC 日期切片（CST 0–8 点会错位一天）
+      const todayRow = await db.connection('daily_quotes')
+        .where('trade_date', dateInMarketTz(now))
+        .count('* as cnt')
+        .first();
+      const stockRow = await db.connection('stocks')
+        .where('is_active', true)
+        .count('* as cnt')
+        .first();
+      const toCount = (value: unknown): number => {
+        const n = Number(value);
+        return Number.isFinite(n) && n >= 0 ? n : 0;
+      };
+      return {
+        ...evaluation,
+        stockCount: toCount(stockRow?.cnt),
+        quotesToday: toCount(todayRow?.cnt),
+        ...syncFields,
+      };
+    }, 60000); // 60秒缓存
 
-    // 同步状态
-    const syncState = dataSyncService.getSyncState();
-
-    return {
-      latestTradeDate,
-      stockCount,
-      quotesToday,
-      syncInterval: syncState.intervalSeconds,
-      lastSyncAt: syncState.lastSyncAt,
-      totalSyncs: syncState.totalSyncs,
-      isSyncing: syncState.running,
-      degraded: syncState.degraded || false,
-    };
-  }, 60000); // 60秒缓存
-
-  // 数据新鲜度本身即「真实库有无数据」的如实反映：无任何真实行时置 unavailable
-  // 注意：latestTradeDate / stockCount 声明在 queryCache.query() 闭包**内部**，
-  // 闭包外不可见（此前直接引用致请求命中即 ReferenceError → HTTP 500）。
-  // 正确做法：取闭包返回值 result 上的同名字段。
-  const hasRealRows = result.latestTradeDate !== null || result.stockCount > 0;
-  sendHonest(res, hasRealRows ? 'real' : 'unavailable', {
-    ...result,
-    ...(hasRealRows
-      ? {}
-      : { message: '本地真实行情库为空（无最新交易日、无活跃股票），以下计数均为 0 而非行情数据' }),
-  });
+    // 数据新鲜度本身即「真实库有无数据」的如实反映：无任何真实行时置 unavailable
+    const hasRealRows = result.latestTradeDate !== null || result.stockCount > 0;
+    sendHonest(res, hasRealRows ? 'real' : 'unavailable', {
+      ...result,
+      ...(hasRealRows
+        ? {}
+        : { message: '本地真实行情库为空（无最新交易日、无活跃股票），以下计数均为 0 而非行情数据' }),
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '未知错误';
+    const reason = `数据新鲜度查询失败：${message}`;
+    sendHonest(res, 'unavailable', { ...unavailableBase, reason, degraded: true }, reason);
+  }
 }));
 
 export default router;

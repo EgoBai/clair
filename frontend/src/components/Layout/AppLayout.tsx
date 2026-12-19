@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { NotDeployedBanner } from '../Common/ApiStatusNotice';
+import { DataFreshnessBanner } from '../Common/DataFreshnessBanner';
 import { useWatchlistSync } from '../../hooks/useWatchlistSync';
 import NavigationMenu from './NavigationMenu';
 import TabBar from './TabBar';
@@ -193,6 +194,8 @@ export const AppLayout: React.FC<{ children?: React.ReactNode }> = ({ children }
               确认过的「未部署」结论串到当前页。
             */}
             <NotDeployedBanner key={location.pathname} />
+            {/* 全局数据新鲜度（N0-3/N1-5）：PASS 一行日期；缺口醒目列出缺几日；不可达如实说无法确认 */}
+            <DataFreshnessBanner />
             {children || <Outlet />}
           </div>
         </main>
