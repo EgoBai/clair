@@ -7,7 +7,18 @@
 
 import { Request, Response, NextFunction } from 'express';
 import crypto from 'crypto';
+import type { Knex } from 'knex';
 import { createLogger } from '../utils/logger';
+import {
+  authTokenStoreConfigured,
+  configureAuthTokenStore,
+  loadActiveRevokedJtis,
+  persistRefreshToken,
+  persistRevokedJti,
+  purgeExpiredAuthRecords,
+  revokeAllUserRefreshTokens,
+  takeRefreshToken,
+} from '../db/authTokenStore';
 
 const log = createLogger('Auth');
 
@@ -75,16 +86,38 @@ export interface AuthenticatedRequest extends Request {
 
 // ==================== Token 管理存储 ====================
 
-/** 已撤销的 JWT (jti -> revokedAt) — 生产环境应使用 Redis */
+/**
+ * 已撤销的 JWT (jti -> 该访问令牌的过期时刻，毫秒时间戳)。
+ * 同步验签直接读这份内存表；接入持久化后由 configureAuthSessionStore 启动时
+ * 从未过期的落库记录重新载入，登出时同时写内存与落库（N1-4）。
+ */
 const revokedTokens = new Map<string, number>();
 
-/** 刷新令牌存储 (refreshToken -> { userId, email, expiresAt }) */
+/** 刷新令牌存储 (refreshToken -> { userId, email, expiresAt })，仅未接持久化或降级态使用 */
 interface RefreshTokenEntry {
   userId: string;
   email: string;
   expiresAt: number;
 }
 const refreshTokenStore = new Map<string, RefreshTokenEntry>();
+
+/**
+ * 配置登录会话持久化（N1-4）。
+ * - 传入连接：刷新令牌与 jti 撤销记录落库，启动时把未过期的撤销记录载回内存；
+ * - 不传：退回进程内存（测试与降级态）。
+ */
+export async function configureAuthSessionStore(connection?: Knex): Promise<void> {
+  await configureAuthTokenStore(connection);
+  const now = Date.now();
+  for (const [jti, expiresAt] of revokedTokens) {
+    if (now > expiresAt) revokedTokens.delete(jti);
+  }
+  if (!connection || !authTokenStoreConfigured()) return;
+  const active = await loadActiveRevokedJtis(now);
+  for (const { jti, expiresAt } of active) {
+    revokedTokens.set(jti, expiresAt);
+  }
+}
 
 // ==================== JWT 编解码（简化实现）====================
 
@@ -173,13 +206,18 @@ export function verifyAccessToken(token: string): TokenPayload | null {
 /**
  * 签发刷新令牌
  */
-export function generateRefreshToken(userId: string, email: string): string {
+export async function generateRefreshToken(userId: string, email: string): Promise<string> {
   const token = crypto.randomBytes(32).toString('hex');
-  refreshTokenStore.set(token, {
+  const entry: RefreshTokenEntry = {
     userId,
     email,
     expiresAt: Date.now() + REFRESH_TOKEN_EXPIRY,
-  });
+  };
+  if (authTokenStoreConfigured()) {
+    await persistRefreshToken(token, entry);
+  } else {
+    refreshTokenStore.set(token, entry);
+  }
   return token;
 }
 
@@ -187,21 +225,22 @@ export function generateRefreshToken(userId: string, email: string): string {
  * 验证并消费刷新令牌
  * 返回新的一组 token (access + refresh)
  */
-export function consumeRefreshToken(token: string): { accessToken: string; refreshToken: string; userId: string; email: string } | null {
-  const entry = refreshTokenStore.get(token);
+export async function consumeRefreshToken(token: string): Promise<{ accessToken: string; refreshToken: string; userId: string; email: string } | null> {
+  let entry: RefreshTokenEntry | null;
+  if (authTokenStoreConfigured()) {
+    // 取出即删除：并发刷新同一个令牌只有一方能拿到记录。
+    entry = await takeRefreshToken(token);
+  } else {
+    entry = refreshTokenStore.get(token) ?? null;
+    refreshTokenStore.delete(token);
+  }
   if (!entry) return null;
 
-  // 检查过期
-  if (Date.now() > entry.expiresAt) {
-    refreshTokenStore.delete(token);
-    return null;
-  }
-
-  // 消费旧token，签发新token对
-  refreshTokenStore.delete(token);
+  // 检查过期（过期的记录已在上一步被移除）
+  if (Date.now() > entry.expiresAt) return null;
 
   const accessToken = signAccessToken({ sub: entry.userId, email: entry.email });
-  const newRefreshToken = generateRefreshToken(entry.userId, entry.email);
+  const newRefreshToken = await generateRefreshToken(entry.userId, entry.email);
 
   return {
     accessToken,
@@ -214,22 +253,28 @@ export function consumeRefreshToken(token: string): { accessToken: string; refre
 /**
  * 撤销 JWT (通过 jti)
  */
-export function revokeToken(jti: string): void {
-  revokedTokens.set(jti, Date.now());
+export async function revokeToken(jti: string, expiresAt?: number): Promise<void> {
+  // 撤销记录只需保留到该访问令牌自身过期；未给出时按访问令牌默认有效期计。
+  const recordExpiresAt = expiresAt ?? Date.now() + ACCESS_TOKEN_EXPIRY;
+  revokedTokens.set(jti, recordExpiresAt);
+  if (authTokenStoreConfigured()) {
+    await persistRevokedJti(jti, Date.now(), recordExpiresAt);
+  }
 
-  // 清理过期条目（简单实现，仅在撤销时触发）
+  // 清理已过期条目（撤销表只保留到访问令牌过期）
   const now = Date.now();
-  for (const [key, time] of revokedTokens) {
-    if (now - time > ACCESS_TOKEN_EXPIRY * 2) {
-      revokedTokens.delete(key);
-    }
+  for (const [key, expires] of revokedTokens) {
+    if (now > expires) revokedTokens.delete(key);
   }
 }
 
 /**
  * 撤销用户的所有刷新令牌（强制重新登录）
  */
-export function revokeAllUserTokens(userId: string): number {
+export async function revokeAllUserTokens(userId: string): Promise<number> {
+  if (authTokenStoreConfigured()) {
+    return revokeAllUserRefreshTokens(userId);
+  }
   let count = 0;
   for (const [token, entry] of refreshTokenStore) {
     if (entry.userId === userId) {
@@ -248,6 +293,14 @@ setInterval(() => {
     if (now > entry.expiresAt) {
       refreshTokenStore.delete(token);
     }
+  }
+  for (const [jti, expiresAt] of revokedTokens) {
+    if (now > expiresAt) revokedTokens.delete(jti);
+  }
+  if (authTokenStoreConfigured()) {
+    purgeExpiredAuthRecords(now).catch((error) => {
+      log.warn(`清理过期登录会话记录失败: ${String(error)}`);
+    });
   }
 }, 60000); // 每分钟清理
 
@@ -359,7 +412,7 @@ export function requireRole(...allowedRoles: string[]) {
  * POST /api/auth/refresh
  * 使用刷新令牌获取新的访问令牌
  */
-export function handleTokenRefresh(req: Request, res: Response): void {
+export async function handleTokenRefresh(req: Request, res: Response): Promise<void> {
   const { refreshToken } = req.body;
 
   if (!refreshToken || typeof refreshToken !== 'string') {
@@ -372,7 +425,7 @@ export function handleTokenRefresh(req: Request, res: Response): void {
     return;
   }
 
-  const result = consumeRefreshToken(refreshToken);
+  const result = await consumeRefreshToken(refreshToken);
   if (!result) {
     res.status(401).json({
       success: false,
@@ -400,10 +453,10 @@ export function handleTokenRefresh(req: Request, res: Response): void {
  * POST /api/auth/logout
  * 撤销当前访问令牌
  */
-export function handleLogout(req: Request, res: Response): void {
+export async function handleLogout(req: Request, res: Response): Promise<void> {
   const aReq = req as AuthenticatedRequest;
   if (aReq.tokenPayload?.jti) {
-    revokeToken(aReq.tokenPayload.jti);
+    await revokeToken(aReq.tokenPayload.jti, aReq.tokenPayload.exp ? aReq.tokenPayload.exp * 1000 : undefined);
   }
 
   res.json({

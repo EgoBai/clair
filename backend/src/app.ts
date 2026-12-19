@@ -289,7 +289,7 @@ app.get('/api/csrf-token', csrfTokenEndpoint);
 app.post('/api/auth/refresh', tokenRefreshRateLimit, asyncHandler(async (req, res) => handleTokenRefresh(req, res)));
 app.post('/api/auth/logout', authMiddleware, asyncHandler(async (req, res) => {
   const { handleLogout } = await import('./middleware/auth');
-  handleLogout(req, res);
+  await handleLogout(req, res);
 }));
 
 // ==================== CORS 状态端点 ====================

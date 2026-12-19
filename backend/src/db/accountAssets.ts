@@ -2,6 +2,7 @@ import type { Knex } from 'knex';
 import type { Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import { LOCAL_PG_QUERY, requireLocalPostgres } from './localPostgres';
+import { configureAuthSessionStore } from '../middleware/auth';
 
 type Collection = 'alerts' | 'portfolio' | 'inbox' | 'activity' | 'filters' | 'advanced-filters';
 let database: Knex | undefined;
@@ -19,6 +20,9 @@ export async function configureAccountAssets(connection?: Knex) {
     payload jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (owner_id, collection)
   )`);
+  // 同一次本机 PG 启动装配里一并接通登录会话持久化（刷新令牌 + 登出撤销记录，N1-4）。
+  // 建表或载入失败会抛出，由 index.ts 的启动 try/catch 记为「存储未就绪」。
+  await configureAuthSessionStore(connection);
   database = connection;
   unavailable = false;
 }

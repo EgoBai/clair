@@ -7,8 +7,9 @@
  * - 用户主数据：PostgreSQL `users` 表（见 db/migrations/006_users.sql）为唯一真源；
  * - 内存库降级态（isMemoryMode() === true，含未初始化 DB 的测试环境）：
  *   退回进程内 `users` Map（与改造前行为一致），响应 storageNote 如实说明未落库；
- * - 登录令牌仍在进程内，操作历史在本机账号存储启用后持久化，
- *   重启后需重新登录（JWT accessToken 本身无状态，可校验签名直接使用）。
+ * - 旧格式登录令牌（随机串）仍在进程内，重启后失效；
+ * - 刷新令牌与登出撤销记录随本机账号存储装配落库（N1-4），重启后可用 refreshToken
+ *   续期、旧 accessToken 的登出撤销仍生效（JWT accessToken 本身无状态，可校验签名直接使用）。
  */
 
 import { NextFunction, Request, Response, Router } from 'express';
@@ -22,6 +23,7 @@ import {
   revokeToken,
 } from '../middleware/auth';
 import { assetStorage, readAsset, saveAssets } from '../db/accountAssets';
+import { authTokenStoreConfigured } from '../db/authTokenStore';
 import { revision, requireRevision } from '../utils/assetRevision';
 import { validateBody, validateQuery, schemas } from '../middleware/validation';
 import { loginRateLimit, registerRateLimit } from '../middleware/rateLimit';
@@ -79,10 +81,18 @@ const STORAGE_NOTE_MEMORY =
   '用户数据存于服务进程内存（未落库），服务重启即丢失；返回的是当前进程内的真实用户数据';
 const STORAGE_NOTE_DB =
   '用户数据已持久化到 PostgreSQL users 表（服务重启不丢失）；登录令牌与操作历史仍存于服务进程内存，重启后需重新登录';
+const STORAGE_NOTE_SESSION_DB =
+  '用户数据已持久化到 PostgreSQL users 表（服务重启不丢失）；刷新令牌与登出撤销记录已落库，重启后登录态可经刷新令牌续期、已登出令牌仍被拒绝；旧格式登录令牌与操作历史仍存于服务进程内存';
 
 function storageNote(): string {
-  return isMemoryMode() ? STORAGE_NOTE_MEMORY :
-    assetStorage(STORAGE_NOTE_DB, '用户设置与操作历史存于本机 PostgreSQL，登录令牌重启后可能失效');
+  if (isMemoryMode()) return STORAGE_NOTE_MEMORY;
+  if (authTokenStoreConfigured()) {
+    return assetStorage(
+      STORAGE_NOTE_SESSION_DB,
+      '用户设置与操作历史存于本机 PostgreSQL；刷新令牌与登出撤销记录已落库，旧格式登录令牌重启后失效',
+    );
+  }
+  return assetStorage(STORAGE_NOTE_DB, '用户设置与操作历史存于本机 PostgreSQL，登录令牌重启后可能失效');
 }
 
 /**
@@ -501,7 +511,7 @@ router.post('/user/register', registerRateLimit, async (req: Request, res: Respo
 
     // 生成 JWT token
     const accessToken = signAccessToken({ sub: userId, email: email || '', roles: user.roles });
-    const refreshToken = generateRefreshToken(userId, email || '');
+    const refreshToken = await generateRefreshToken(userId, email || '');
 
     sendHonest(
       res,
@@ -604,7 +614,7 @@ router.post('/user/login', loginRateLimit, async (req: Request, res: Response) =
 
     // 生成 JWT token（新格式）
     const accessToken = signAccessToken({ sub: foundUser.id, email: foundUser.email, roles: foundUser.roles });
-    const refreshToken = generateRefreshToken(foundUser.id, foundUser.email);
+    const refreshToken = await generateRefreshToken(foundUser.id, foundUser.email);
 
     // 对敏感字段脱敏再返回
     const safeUser = {
@@ -790,13 +800,16 @@ router.get('/user/history', authMiddleware, async (req: Request, res: Response) 
  * 登出
  * POST /api/user/logout
  */
-router.post('/user/logout', authMiddleware, (req: Request, res: Response) => {
+router.post('/user/logout', authMiddleware, async (req: Request, res: Response) => {
   const token = req.headers.authorization?.replace('Bearer ', '');
-  if (token) {
-    tokens.delete(token);
-    // 若为 JWT accessToken，一并按 jti 撤销（middleware/auth 的撤销表）
-    const payload = verifyAccessToken(token);
-    if (payload?.jti) revokeToken(payload.jti);
+  try {
+    // 若为 JWT accessToken，先按 jti 写撤销记录（持久化模式下落库），再删旧格式令牌
+    const payload = token ? verifyAccessToken(token) : null;
+    if (payload?.jti) await revokeToken(payload.jti, payload.exp ? payload.exp * 1000 : undefined);
+    if (token) tokens.delete(token);
+  } catch (error) {
+    console.error('登出失败:', error);
+    return sendUnavailable(res, 503, '登出记录未能保存，请稍后重试');
   }
   sendHonest(res, 'real', { message: '已登出' }, 200, { message: '已登出' });
 });
