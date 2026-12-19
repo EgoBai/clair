@@ -185,8 +185,17 @@ for (const company of COMPANIES) {
     const dialog = page.getByRole('dialog');
     if (company.cite) {
       await expect(dialog).toContainText('行情日 2026-12-16', { timeout: 15000 });
-      await dialog.getByRole('combobox').click();
-      await page.locator('.ant-select-item-option').filter({ hasText: company.cite.optionText }).click();
+      // 弹窗缩放过程中就打开浮层可能令首个选项短暂移出视口。等实际动画结束再点击。
+      await dialog.evaluate(async el => {
+        await Promise.allSettled(el.getAnimations().map(animation => animation.finished));
+      });
+      const field = dialog.getByRole('combobox', { name: '引用基本面字段' });
+      await field.click();
+      await expect(field).toHaveAttribute('aria-expanded', 'true');
+      const option = page.getByTitle(company.cite.optionText, { exact: true });
+      await expect(option).toBeInViewport();
+      await option.click();
+      await expect(dialog).toContainText(company.cite.cardValue);
     } else {
       await expect(dialog).toContainText('快照不可用，仍可保存自己的判断。', { timeout: 15000 });
       await expect(dialog.getByRole('combobox')).toBeDisabled();
