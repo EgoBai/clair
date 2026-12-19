@@ -17,7 +17,7 @@
 
 ## 短期 · 下一个 1–14 个工作日
 
-按顺序执行。一个主写者同时只推进一个会改变共享状态的目标。日期是预算，前项延误时顺延，不按时间自动转段。表内数值均为本轮建议验收阈值。
+按前置条件执行。三方平等认领，每项改动同时由一方写入，无交集的任务可以并行。日期是预算，前项延误时顺延。表内数值均为本轮建议验收阈值。
 
 ### L1　让本地历史行情可核对 · 已补齐，待连续观察
 
@@ -84,6 +84,8 @@
 | N0-4 审计覆盖 | realtime/close 两路径都写 `collection_logs`（source/status/records/duration/details）；每应到日有成功记录 | 连续 n 日有审计，空表=0 |
 | N0-5 五日观察 | 12-19 起连续 5 个应到日 19:05 后 `data:validate` PASS（补数不计入观察） | 连续 5/5 真实回执 |
 
+> 在途（2026-12-19 13:40）：N0-2/N0-4 由 AGY 在隔离库只读复验（停进程跨 2 个应到日后，启动或手工采集；实时上游失败、实时审计写入失败是否仍执行收盘追补；实际退出码与 `collection_logs` 回执）。证据回报前保留采集文件域（`backend/src/index.ts`、`backend/src/cli/{collect,close}.ts`、`backend/src/data-sync/{DataSyncService,ensureClose,reconcile,closeStore,dailyClose,closeSource}.ts`、`scripts/dev/up.sh`、`scripts/guard/data-freshness.ts` 及对应测试），不派实现写者；WorkBuddy 复核首个失败、实际调用链与审计回执后，再定最小修复、唯一写者与精确文件范围。
+
 ### N1 · 技术与数据能力补全（P1，N0 进行中可并行文件域零交集）
 | 任务 | 内容 | 验收 |
 |---|---|---|
@@ -105,7 +107,7 @@
 
 ### N3 · 验收与监督机制（贯穿）
 - 每任务：E3 红→绿 + 独立复验（不信自报）+ 四证；改动文件域零交集；不新增 warning 豁免。
-- 多 Agent：主 Agent（决策/合并/收口）＋监工（台账/复验/打回）＋子 Agent 工单制；单通道；每轮收口 commit+push 看 CI。
+- 多 Agent 依 D83 平等协作。按任务约定文件域和验收，逐次安排集成者。推送后根据实际触发的工作流核对 CI。详情见 [协作约定](docs/harness/CO-AGENT-CONTRACT.md)。
 - 硬指标：`data:validate` 连续 5 日 PASS；后端/前端全量测试与 e2e 只升不降；评测新旧口径并列不降。
 
 ## 中期 · 第 3–8 周
