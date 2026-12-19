@@ -14,8 +14,6 @@
     "data:collect": "tsx src/cli/collect.ts"
   },
   "dependencies": {
-    "@types/compression": "^1.8.1",
-    "@types/helmet": "^0.0.48",
     "axios": "^1.15.0",
     "bcryptjs": "^3.0.3",
     "compression": "^1.8.1",
@@ -41,10 +39,11 @@
     "esbuild": "0.27.4",
     "eslint": "^10.2.0",
     "supertest": "^7.2.2",
-    "ts-node": "^10.9.2",
     "typescript": "^5.2.2",
     "typescript-eslint": "^8.58.0",
-    "vitest": "^1.0.4"
+    "vitest": "^1.0.4",
+    "@types/compression": "^1.8.1",
+    "@types/helmet": "^0.0.48"
   },
   "engines": {
     "node": ">=18.0.0"
