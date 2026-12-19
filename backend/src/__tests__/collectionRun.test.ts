@@ -179,7 +179,7 @@ describe('data:collect', () => {
   });
 
   it('默认两路成功退出 0', async () => {
-    vi.stubEnv('CLAIR_SYNC_MODE', undefined);
+    delete process.env.CLAIR_SYNC_MODE;
     expect((await invoke('collect')).code).toBe(0);
     expect(ensureClose).toHaveBeenCalledOnce();
   });
