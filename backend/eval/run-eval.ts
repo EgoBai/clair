@@ -78,7 +78,7 @@ async function computeTruth(database: EvaluationDatabase, symbol: string, profit
 /** 调真实 /api/ai/chat，把 SSE 流拼成完整文本 */
 async function askLLM(c: EvalCase, observed:{id:string|null}, apiBase: string): Promise<EvalAnswer | null> {
   try {
-    const resp = await fetch(`${API_BASE}/api/ai/chat`, {
+    const resp = await fetch(`${apiBase}/api/ai/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ message: `${c.symbol} ${c.name}：${c.question}`, stream: true }),
@@ -141,7 +141,7 @@ async function main() {
     set,
     limit: LIMIT,
     outputPath: OUT,
-    apiBase: API_BASE,
+    apiBase: REQUESTED_API_BASE,
     scorerVersion: SCORER_VERSION,
     dryRun: DRY_RUN,
   });
@@ -164,7 +164,7 @@ async function main() {
   }
   const cases = selectEvalCases(set.cases, LIMIT);
   console.log(`评测用例: ${cases.length} / ${set.cases.length}`);
-  console.log(`LLM 端点: ${API_BASE}/api/ai/chat`);
+  console.log(`LLM 端点: ${preflight.apiBase}/api/ai/chat`);
 
   // 预热真值缓存（同 symbol 只查一次）
   const truthCache = new Map<string, TruthRow>();
@@ -189,7 +189,7 @@ async function main() {
   const selfCheckInputs = [];
   for (const c of cases) {
     const observed:{id:string|null}={id:null};
-    const answer = await askLLM(c,observed);
+    const answer = await askLLM(c,observed,preflight.apiBase);
     const truth = truthCache.get(c.symbol)!;
     const snapshot = financials.get(c.symbol);
     if (answer && snapshot && observed.id!==snapshot.id)
@@ -235,7 +235,7 @@ async function main() {
     scorerVersion: SCORER_VERSION,
     fundamentalAudit:audit,
     evalSetVersion: `${set.version}@${set.generatedAt}`,
-    llmEndpoint: `${API_BASE}/api/ai/chat`,
+    llmEndpoint: `${preflight.apiBase}/api/ai/chat`,
     total: scored.length,
     skipped: scored.length - valid.length,
     citationCoverage: Number(citation.toFixed(4)),
