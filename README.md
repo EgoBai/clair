@@ -4,8 +4,6 @@
 
 [开发计划](PLAN.md) · [设计基线](DESIGN.md) · [产品方向](design/research-first-reframe.md) · [协作入口](AGENTS.md) · [历史决策](DECISION_LOG.md)
 
-本机 IDE 和 Agent 统一打开 `/Users/ego_bai/Projects/Clair`。在访达打开个人目录，再进入 `Projects → Clair`。本机历史复盘与原始复验材料的索引位于 `docs/_archive/local/README.md`，随本机归档保存。
-
 ## 本地运行
 
 - `frontend/` 为 React、Vite 与 TypeScript 前端，`backend/` 为本地 Express API，持久数据用 PostgreSQL。`shared/` 存放共享契约。`clair-worker/` 有独立路由和数据源。Pages 构建为展示模式，不能验证本地后台或个人数据同步。
@@ -22,11 +20,14 @@ bash scripts/dev/down.sh
 
 ## 本机行情采集
 
-`CLAIR_SYNC_MODE=off bash scripts/dev/up.sh` 可在不采集行情的情况下浏览，其他功能仍可写库。默认本机启动脚本以 `full` 模式运行，连接 PostgreSQL 后沿用原来的 10 秒首轮、5 分钟轮询。进程停止期间没有后台作业。再次启动时核对近 12 个应到日，完整则跳过日线请求，缺失才从最早未核验日查到最近收盘。正常复查至少间隔 15 分钟，失败后间隔 1 小时。直接启动后端请显式设置 `CLAIR_SYNC_MODE=full` 以启用这一行为。`realtime` 只刷新实时行情。默认不创建系统定时任务；需要工作日 19:05 自动收盘追补时，可按下方「工作日收盘追补」显式安装本机 LaunchAgent（可随时卸载）。
+`CLAIR_SYNC_MODE=off bash scripts/dev/up.sh` 可在不采集行情的情况下浏览，其他功能仍可写库。默认本机启动脚本以 `full` 模式运行，连接 PostgreSQL 后沿用原来的 10 秒首轮、5 分钟轮询。进程停止期间没有后台作业。再次启动时核对近 12 个应到日，完整则跳过日线请求，缺失才从最早未核验日查到最近收盘。正常复查至少间隔 15 分钟，失败后间隔 1 小时。直接启动后端请显式设置 `CLAIR_SYNC_MODE=full` 以启用这一行为。`realtime` 只刷新实时行情。以上都不创建系统定时任务。
 
-- `npm run data:collect -- --dry-run` 验证 PostgreSQL 接线，不请求行情、不写入审计。`npm run data:collect` 在本机实际请求并写入，默认同时核对收盘；实时上游或审计失败仍会尝试核对收盘，任一路失败退出 1。实时写入和收盘核对分别写 `collection_logs`（`source` 为 `tencent` / `tencent_close`），摘要中的 `realtimeError` / `auditWritten` / `close` / `closeError` 分别对应两路结果；收盘核对的成功记录与行情差量同一事务。
-- `npm run data:catchup -- --database clair` 只核验并追补已收盘日（可能写库，须传唯一且与实际连接匹配的 `--database`）。核验通过退出 0，完整重放新增 0；失败退出 1，不会把未知写入量记成 0。
-- `npm run data:validate -- --db clair --json` 只读验收。上海时间 19 时前截至前一交易日（19 时后计入当日收盘）。检查近 12 个应到日、缺日、逐日证券 ID 集合与最近成功收盘回执的摘要，并给出 `quotesLatestDate`、`fundamentalsAsOf`、`clockSkewDays`、`fundamentalsStatus`；行情 `PASS` 只证明日期和覆盖通过。
+先用只读命令确认库名和缺口。采集、追补和回放会访问行情源或写库，正式库操作须事先授权。以下以本机 `clair` 为例。
+
+- `npm run data:validate -- --db clair --json` 只读验收。`--db` 断言实际连接的库名，不能切换连接。上海时间 19 时前按上一交易日，之后计入当日收盘。核对近 12 个应到日、异常日期及逐日证券 ID 集合与最近成功收盘回执的摘要。核验范围为本机股票池内的沪深 A 股。行情 `PASS` 只证明日期和覆盖通过，基本面另看 `fundamentalsStatus` 和匹配数。
+- `npm run data:collect -- --dry-run` 只验证本机 PostgreSQL 接线。`npm run data:collect` 默认执行实时和收盘两路。实时上游或审计失败仍会尝试核对收盘，任一路失败退出 1，全部完成退出 0。对照 `realtimeError`、`auditWritten`、`quotesSaved`、`close`、`closeError` 和 `collection_logs`。实时审计失败可能已有写入，收盘成功回执与差量同事务提交。
+- `npm run data:catchup -- --database clair` **只追补收盘，可能直接写库**。必须恰好传一次 `--database` 并与本机连接一致。核验通过退出 0，完整重放新增 0。休市伪行、未来日期、锁冲突或核验失败退出 1。跨上海 19 时重新核验应到窗口，若提交后复核失败，`inserted: null` 表示新增量未知。先查回执并重跑只读验收，再决定是否重放。
+- 单标的 `POST /api/sync/kline/:symbol` 未全部完成返回 503。批量 `POST /api/history/backfill` 按标的汇总，检查 `dataSource`、`failed`、`totalQuotes`、`unchanged` 和 `errors`。同日重复、价格无法无损入库或原有收盘价冲突会拒收，有可用行时报 `partial`。重放只在同日收盘价核对一致后计作未变更。前收缺失时不计算涨跌。该接口不生成收盘覆盖回执。
 - 手工排障优先预演。根目录运行下例，核实本机目标库、应到区间、原始来源、预计条数和备份后再用原始目录及输出的 `sourceSha256` 回放。日线以腾讯不复权 `day` 为准，成交量存手，成交额存元。跨停复牌不假设前收，估值只取同日同证券同价同量的收盘快照。已有行情冲突、空档缺证、未确认日历会阻止提交。首次提交会按需增加 `collection_logs.details jsonb`。云端 KV、`daily_quotes_hist` 与本地日线独立。
 
 ```bash
@@ -67,7 +68,7 @@ bash scripts/dev/install-launchd.sh --uninstall  # 卸载并移除 plist
 - 未登录可查看公共筛选预设。组合页可设置首个组合和初始现金，风控读同账号首个持久化组合。当天无价格时保留持仓和成本，暂停相关汇总。收益使用各标的共同有报价的日期，可能跨多日。通知保存不代表外部渠道送达。浏览器不支持 Web Locks 时仅有写前复核，同账号不要同时编辑同一记录。若网页提示另一标签页已有修改，复制草稿后刷新，确认原文再提交。
 ## 本机基本面快照
 
-先核对 `npm run data:validate -- --json` 与数据库身份。收盘日更新后，在下一交易日盘口滚动前手工取同日快照。此流程未加入轮询。缺少同日证据时筛选停用相应字段，AI 不得推算，原引用按版本查看。行情、基本面、年度财务报表的时间粒度不同。
+先核对 `npm run data:validate -- --db clair --json` 中的 `quotesLatestDate`、`fundamentalsAsOf`、`clockSkewDays` 以及 `fundamentalsMatched` / `fundamentalsUniverse`。交易日差为正表示快照滞后，无法核实时为 `null`。收盘日更新后，在下一交易日盘口滚动前手工取同日快照。此流程未加入轮询。缺少同日证据时筛选停用相应字段，AI 不得推算，原引用按版本查看。行情、基本面、年度财务报表的时间粒度不同。
 
 - 普通和高级筛选入参及结果的总市值、流通市值用元。`daily_quotes.market_cap` 和沿用行情契约的自然语言筛选总市值用万元，腾讯原始市值用亿元。股本按股直接取报值，以收盘价和市值校验。百分数 5 表示 5%，0 和负数有效，未披露留空。
 - [11 项字段](shared/fundamentals.ts)包括累积基本每股收益、加权 ROE、两项报表同比。`debt_to_equity` 仅为旧键，含义为总负债除以总资产。`roa` 是累计归母净利润除以同期期末总资产，未年化。市销率用当日总市值除以近十二个月营业总收入，非年末按本期累计加上年全年减上年同期。近一年股息率用左开右闭除权日区间的已实施每十股税前现金之和除以 10 再除以收盘价，送转或无法核实留空。来源列与计算见[采集计算](scripts/data/fundamental-values.cjs)。
@@ -102,7 +103,7 @@ node scripts/guard/reachability.mjs
 (cd backend && ./node_modules/.bin/tsc --noEmit && npm test && npm run build:prod)
 (cd frontend && ./node_modules/.bin/tsc --noEmit && npm test && npm run guard)
 npm run lint
-node --require ./clair-worker/test/block-network.cjs clair-worker/test/worker-contract.test.mjs
+node clair-worker/test/worker-contract.test.mjs
 (cd frontend && npm run typecheck:e2e && ./node_modules/.bin/playwright test --project=chromium --retries=0)
 ```
 
