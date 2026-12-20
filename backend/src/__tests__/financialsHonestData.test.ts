@@ -181,6 +181,13 @@ describe('financials 路由 (honest-data)', () => {
       expect(res.body.data.values[0].value).toBeCloseTo(34.0, 1);
     });
 
+    it('asOf 通过 Joi 后仍以 ISO 日期字符串传给服务层', async () => {
+      (getFinancialIndicators as any).mockResolvedValue([{ reportDate: '2023-12-31', roe: 8, eps: 1, netMargin: 2, grossMargin: 3, revenueGrowth: 4, profitGrowth: 5, parentNetProfit: 10 }]);
+      const res = await request(buildApp()).get('/api/financials/trends?symbol=600519&metric=roe&asOf=2024-12-18');
+      expect(res.status).toBe(200);
+      expect(getFinancialIndicators).toHaveBeenCalledWith('600519', 8, 'annual', '2024-12-18');
+    });
+
     it('metric=eps 时返回真实 EPS 时序', async () => {
       (getFinancialIndicators as any).mockResolvedValue([
         { reportDate: '2025-12-31', dataYear: '2025', eps: 65.66 },

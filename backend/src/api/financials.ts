@@ -42,7 +42,7 @@ function unavailable(e: unknown) {
 router.get('/financials/balance-sheet', validateQuery(schemas.financialsQuery), asyncHandler(async (req, res) => {
   const symbol = (req.query.symbol as string) || '600519';
   const periods = Math.min(parseInt(req.query.periods as string) || 4, 10);
-  const asOf = req.query.asOf as string | undefined;
+  const asOf = req.query.asOf ? String(req.query.asOf).slice(0, 10) : undefined;
   try {
     const data = await (asOf ? getBalanceSheet(symbol, periods, asOf) : getBalanceSheet(symbol, periods));
     sendSuccess(res, {
@@ -66,7 +66,7 @@ router.get('/financials/income-statement', validateQuery(schemas.financialsQuery
   const symbol = (req.query.symbol as string) || '600519';
   const periods = Math.min(parseInt(req.query.periods as string) || 4, 10);
   try {
-    const asOf = req.query.asOf as string | undefined;
+    const asOf = req.query.asOf ? String(req.query.asOf).slice(0, 10) : undefined;
     const data = await (asOf ? getIncomeStatement(symbol, periods, asOf) : getIncomeStatement(symbol, periods));
     sendSuccess(res, {
       symbol,
@@ -89,7 +89,7 @@ router.get('/financials/cash-flow', validateQuery(schemas.financialsQuery), asyn
   const symbol = (req.query.symbol as string) || '600519';
   const periods = Math.min(parseInt(req.query.periods as string) || 4, 10);
   try {
-    const asOf = req.query.asOf as string | undefined;
+    const asOf = req.query.asOf ? String(req.query.asOf).slice(0, 10) : undefined;
     const data = await (asOf ? getCashFlow(symbol, periods, asOf) : getCashFlow(symbol, periods));
     sendSuccess(res, {
       symbol,
@@ -110,7 +110,7 @@ router.get('/financials/cash-flow', validateQuery(schemas.financialsQuery), asyn
  */
 router.get('/financials/summary', validateQuery(schemas.financialsQuery), asyncHandler(async (req, res) => {
   const symbol = (req.query.symbol as string) || '600519';
-  const asOf = req.query.asOf as string | undefined;
+  const asOf = req.query.asOf ? String(req.query.asOf).slice(0, 10) : undefined;
   try {
     const summary = await getFinancialSummary(symbol, asOf);
     sendSuccess(res, {
@@ -144,7 +144,7 @@ router.get('/financials/factor-series', asyncHandler(async (req, res) => {
   const symbol = (req.query.symbol as string) || '600519';
   const rawPeriods = parseInt(req.query.periods as string, 10);
   const periods = Number.isFinite(rawPeriods) && rawPeriods > 0 ? Math.min(rawPeriods, 12) : 8;
-  const asOf = req.query.asOf as string | undefined;
+  const asOf = req.query.asOf ? String(req.query.asOf).slice(0, 10) : undefined;
   const cacheKey = `financials:factor-series:${symbol}:${periods}:${asOf ?? 'now'}`;
 
   try {
@@ -186,7 +186,7 @@ router.get('/financials/trends', validateQuery(schemas.financialsTrendsQuery), a
   const symbol = (req.query.symbol as string) || '600519';
   const metric = (req.query.metric as string) || 'roe';
   const periods = Math.min(parseInt(req.query.periods as string) || 8, 12);
-  const asOf = req.query.asOf as string | undefined;
+  const asOf = req.query.asOf ? String(req.query.asOf).slice(0, 10) : undefined;
 
   if (!VALID_METRICS.includes(metric)) {
     return sendValidationError(res, `无效指标，可选: ${VALID_METRICS.join(', ')}`);
