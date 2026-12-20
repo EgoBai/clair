@@ -39,7 +39,7 @@ async function commonReturns(symbols: string[], asOf: string): Promise<{ days: s
     .whereIn('q.trade_date',db.connection('daily_quotes').distinct('trade_date')
       .where('trade_date','<=',asOf).orderBy('trade_date','desc').limit(TRADING_DAYS + 1))
     .select('q.trade_date','q.close_price','s.symbol').orderBy('q.trade_date','asc');
-  const points = rows.map((row: { symbol: string; trade_date: unknown; close_price: unknown }) => ({
+  const points = rows.map((row: { symbol: string; trade_date: Date | string; close_price: unknown }) => ({
     symbol: row.symbol,
     date: toDateString(row.trade_date),
     value: Number(row.close_price),
