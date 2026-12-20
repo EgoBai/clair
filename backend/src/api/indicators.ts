@@ -9,6 +9,25 @@ import { calculateAllIndicators, OHLCV } from '../indicators/technical';
 import { validateQuery, validateParams, schemas } from '../middleware/validation';
 import { AppError } from '../middleware/errorHandler';
 import { asyncHandler, sendSuccess, sendNotFound, sendInternalError, sendHonest } from '../utils/apiResponse';
+import { splitQuoteSeriesByTradingGap } from '../utils/quoteContinuity';
+import { tradingDaysBetween } from '../utils/tradingCalendar';
+
+type IndicatorQuote = { tradeDate: string };
+type IndicatorGap = { date: string; reason: 'missing-day' | 'duplicate-date' };
+
+function mapIndicatorSegments<T extends IndicatorQuote, R>(points: T[], calculate: (segment: T[]) => R[]): { values: R[]; gaps: IndicatorGap[] } {
+  if (points.length === 0) return { values: [], gaps: [] };
+  const sorted = [...points].sort((a, b) => a.tradeDate.localeCompare(b.tradeDate));
+  const days = tradingDaysBetween(sorted[0].tradeDate, sorted[sorted.length - 1].tradeDate);
+  const split = splitQuoteSeriesByTradingGap(sorted, days);
+  return { values: split.segments.flatMap(calculate), gaps: split.gaps };
+}
+
+function continuityPayload(gaps: IndicatorGap[], label: string) {
+  return gaps.length
+    ? { status: 'partial', gaps, message: `行情存在缺失交易日，${label}已按连续区间分别计算` }
+    : { status: 'complete', gaps: [] };
+}
 
 // 诚实红线契约（datapath R0'-3 / 契约偏差修正）：
 // 在「生产环境 + 内存库降级态」下，db 层读行情的方法（如 getDailyQuotes）会抛
@@ -70,12 +89,13 @@ router.get('/indicators/:symbol', validateParams(schemas.stockSymbol), validateQ
       volume: Number(q.volume),
     }));
 
-    const indicators = calculateAllIndicators(ohlcvData);
+    const segmented = mapIndicatorSegments(ohlcvData, calculateAllIndicators);
 
     sendHonest(res, 'real', {
       stock: { symbol: stock.symbol, name: stock.name },
-      indicators,
-      count: indicators.length,
+      indicators: segmented.values,
+      count: segmented.values.length,
+      continuity: continuityPayload(segmented.gaps, '指标'),
     });
   } catch (error) {
     if (FORWARD_APP_ERROR(error, next)) return;
@@ -125,17 +145,13 @@ router.get('/indicators/:symbol/ma', validateParams(schemas.stockSymbol), valida
       new Date(a.tradeDate).getTime() - new Date(b.tradeDate).getTime()
     );
 
-    const closePrices = sorted.map(q => Number(q.closePrice));
     const { calculateMA } = await import('../indicators/technical');
-    const maValues = calculateMA(closePrices, period);
+    const segmented = mapIndicatorSegments(sorted.map(q => ({ ...q, tradeDate: new Date(q.tradeDate).toISOString().split('T')[0] })), segment => {
+      const values = calculateMA(segment.map(q => Number(q.closePrice)), period);
+      return segment.map((q, i) => ({ tradeDate: q.tradeDate, close: Number(q.closePrice), ma: values[i] }));
+    });
 
-    const result = sorted.map((q, i) => ({
-      tradeDate: new Date(q.tradeDate).toISOString().split('T')[0],
-      close: Number(q.closePrice),
-      ma: maValues[i],
-    }));
-
-    sendHonest(res, 'real', { symbol, period, values: result });
+    sendHonest(res, 'real', { symbol, period, values: segmented.values, continuity: continuityPayload(segmented.gaps, '均线') });
   } catch (error) {
     if (FORWARD_APP_ERROR(error, next)) return;
     console.error('获取MA失败:', error);
@@ -182,19 +198,13 @@ router.get('/indicators/:symbol/macd', validateParams(schemas.stockSymbol), vali
       new Date(a.tradeDate).getTime() - new Date(b.tradeDate).getTime()
     );
 
-    const closePrices = sorted.map(q => Number(q.closePrice));
     const { calculateMACD } = await import('../indicators/technical');
-    const macd = calculateMACD(closePrices);
+    const segmented = mapIndicatorSegments(sorted.map(q => ({ ...q, tradeDate: new Date(q.tradeDate).toISOString().split('T')[0] })), segment => {
+      const macd = calculateMACD(segment.map(q => Number(q.closePrice)));
+      return segment.map((q, i) => ({ tradeDate: q.tradeDate, close: Number(q.closePrice), dif: macd.macd[i], dea: macd.signal[i], histogram: macd.histogram[i] }));
+    });
 
-    const result = sorted.map((q, i) => ({
-      tradeDate: new Date(q.tradeDate).toISOString().split('T')[0],
-      close: Number(q.closePrice),
-      dif: macd.macd[i],
-      dea: macd.signal[i],
-      histogram: macd.histogram[i],
-    }));
-
-    sendHonest(res, 'real', { symbol, values: result });
+    sendHonest(res, 'real', { symbol, values: segmented.values, continuity: continuityPayload(segmented.gaps, 'MACD') });
   } catch (error) {
     if (FORWARD_APP_ERROR(error, next)) return;
     console.error('获取MACD失败:', error);
@@ -241,21 +251,13 @@ router.get('/indicators/:symbol/kdj', validateParams(schemas.stockSymbol), valid
       new Date(a.tradeDate).getTime() - new Date(b.tradeDate).getTime()
     );
 
-    const highPrices = sorted.map(q => Number(q.highPrice));
-    const lowPrices = sorted.map(q => Number(q.lowPrice));
-    const closePrices = sorted.map(q => Number(q.closePrice));
     const { calculateKDJ } = await import('../indicators/technical');
-    const kdj = calculateKDJ(highPrices, lowPrices, closePrices);
+    const segmented = mapIndicatorSegments(sorted.map(q => ({ ...q, tradeDate: new Date(q.tradeDate).toISOString().split('T')[0] })), segment => {
+      const kdj = calculateKDJ(segment.map(q => Number(q.highPrice)), segment.map(q => Number(q.lowPrice)), segment.map(q => Number(q.closePrice)));
+      return segment.map((q, i) => ({ tradeDate: q.tradeDate, close: Number(q.closePrice), k: kdj.k[i], d: kdj.d[i], j: kdj.j[i] }));
+    });
 
-    const result = sorted.map((q, i) => ({
-      tradeDate: new Date(q.tradeDate).toISOString().split('T')[0],
-      close: Number(q.closePrice),
-      k: kdj.k[i],
-      d: kdj.d[i],
-      j: kdj.j[i],
-    }));
-
-    sendHonest(res, 'real', { symbol, values: result });
+    sendHonest(res, 'real', { symbol, values: segmented.values, continuity: continuityPayload(segmented.gaps, 'KDJ') });
   } catch (error) {
     if (FORWARD_APP_ERROR(error, next)) return;
     console.error('获取KDJ失败:', error);
@@ -303,17 +305,13 @@ router.get('/indicators/:symbol/rsi', validateParams(schemas.stockSymbol), valid
       new Date(a.tradeDate).getTime() - new Date(b.tradeDate).getTime()
     );
 
-    const closePrices = sorted.map(q => Number(q.closePrice));
     const { calculateRSI } = await import('../indicators/technical');
-    const rsiValues = calculateRSI(closePrices, period);
+    const segmented = mapIndicatorSegments(sorted.map(q => ({ ...q, tradeDate: new Date(q.tradeDate).toISOString().split('T')[0] })), segment => {
+      const values = calculateRSI(segment.map(q => Number(q.closePrice)), period);
+      return segment.map((q, i) => ({ tradeDate: q.tradeDate, close: Number(q.closePrice), rsi: values[i] }));
+    });
 
-    const result = sorted.map((q, i) => ({
-      tradeDate: new Date(q.tradeDate).toISOString().split('T')[0],
-      close: Number(q.closePrice),
-      rsi: rsiValues[i],
-    }));
-
-    sendHonest(res, 'real', { symbol, period, values: result });
+    sendHonest(res, 'real', { symbol, period, values: segmented.values, continuity: continuityPayload(segmented.gaps, 'RSI') });
   } catch (error) {
     if (FORWARD_APP_ERROR(error, next)) return;
     console.error('获取RSI失败:', error);
@@ -361,19 +359,13 @@ router.get('/indicators/:symbol/boll', validateParams(schemas.stockSymbol), vali
       new Date(a.tradeDate).getTime() - new Date(b.tradeDate).getTime()
     );
 
-    const closePrices = sorted.map(q => Number(q.closePrice));
     const { calculateBollingerBands } = await import('../indicators/technical');
-    const boll = calculateBollingerBands(closePrices, period);
+    const segmented = mapIndicatorSegments(sorted.map(q => ({ ...q, tradeDate: new Date(q.tradeDate).toISOString().split('T')[0] })), segment => {
+      const boll = calculateBollingerBands(segment.map(q => Number(q.closePrice)), period);
+      return segment.map((q, i) => ({ tradeDate: q.tradeDate, close: Number(q.closePrice), upper: boll.upper[i], middle: boll.middle[i], lower: boll.lower[i] }));
+    });
 
-    const result = sorted.map((q, i) => ({
-      tradeDate: new Date(q.tradeDate).toISOString().split('T')[0],
-      close: Number(q.closePrice),
-      upper: boll.upper[i],
-      middle: boll.middle[i],
-      lower: boll.lower[i],
-    }));
-
-    sendHonest(res, 'real', { symbol, period, values: result });
+    sendHonest(res, 'real', { symbol, period, values: segmented.values, continuity: continuityPayload(segmented.gaps, '布林带') });
   } catch (error) {
     if (FORWARD_APP_ERROR(error, next)) return;
     console.error('获取布林带失败:', error);
