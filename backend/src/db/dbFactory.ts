@@ -388,7 +388,8 @@ interface DatabaseProxy {
   }>>;
   getStocksBySubIndustry(subName: string): Promise<Array<{
     symbol: string; name: string; l1: string; l2: string;
-    price: number; changePercent: number; peRatio: number | null; turnoverRate: number; marketCap: number;
+    price: number | null; changePercent: number | null; peRatio: number | null;
+    turnoverRate: number | null; marketCap: number | null;
   }>>;
   cleanupOldData(retentionDays: number): Promise<{ dailyQuotes: number; minuteQuotes: number }>;
   rebuildIndexes(): Promise<void>;

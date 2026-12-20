@@ -445,7 +445,7 @@ export interface NewsItem {
   summary: string;
   source: string;
   url: string;
-  publishTime: string;
+  publishTime: string | null;
   category: NewsCategory;
   sentiment: NewsSentiment;
   sentimentScore: number;

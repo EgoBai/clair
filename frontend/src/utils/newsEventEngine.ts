@@ -23,7 +23,7 @@ export interface NewsEvent {
   id: string;
   title: string;
   content: string;
-  publishTime: string;
+  publishTime: string | null;
   source: string;
   relatedStocks: string[];
   category?: NewsCategory;

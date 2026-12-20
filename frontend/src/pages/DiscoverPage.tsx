@@ -51,6 +51,30 @@ const COLOR_UP = THEME.up;
 const COLOR_DOWN = THEME.down;
 const ACCENT = THEME.accent;
 
+type DiscoverNewsItem = {
+  publishTime?: string | null;
+  time?: string | null;
+  title?: string;
+  url?: string;
+  sentiment?: string;
+};
+
+/** 新闻日期只接受完整且可解析的日期。旧 Worker 没有 publishTime 时才读取 time。 */
+function formatDiscoverNewsDate(item: DiscoverNewsItem): string {
+  const hasPublishTime = Object.prototype.hasOwnProperty.call(item, 'publishTime');
+  const raw = hasPublishTime ? item.publishTime : item.time;
+  if (typeof raw !== 'string' || raw.trim() === '') return '未知日期';
+  const timestamp = new Date(raw).getTime();
+  if (!Number.isFinite(timestamp)) return '未知日期';
+  return new Date(timestamp).toISOString().slice(0, 10);
+}
+
+function formatDiscoverNewsTitle(item: DiscoverNewsItem): string {
+  const title = typeof item.title === 'string' ? item.title : '';
+  if (!title) return '未知标题';
+  return title.length > 40 ? `${title.slice(0, 40)}...` : title;
+}
+
 /**
  * 首页研究入口（P1）：从行情看板第一屏直接进入研究工作流。
  * 只做导航，不展示计数/推荐，不新增数据请求——入口不能伪装成结论。
@@ -396,7 +420,7 @@ const DiscoverPage: React.FC = () => {
   const [sectorType, setSectorType] = useState<'industry' | 'concept'>('industry');
   const [industryLevel, setIndustryLevel] = useState<1 | 2>(1);
   const [l2Industries, setL2Industries] = useState<Array<{parent?: string; name: string; stock_count: number; avg_change: string; avg_turnover: string; total_cap: string}>>([]);
-  const [news, setNews] = useState<any[]>([]);
+  const [news, setNews] = useState<DiscoverNewsItem[]>([]);
   // 资讯请求失败/来源不可用：必须显式提示，不能整块消失冒充「今天没有资讯」
   const [newsFailed, setNewsFailed] = useState(false);
   const [loadError, setLoadError] = useState(false);
@@ -1512,10 +1536,10 @@ const DiscoverPage: React.FC = () => {
                       {item.sentiment === 'positive' ? '利好' : item.sentiment === 'negative' ? '利空' : '中性'}
                     </Tag>
                     <div style={{ fontSize: 12, color: TEXT, lineHeight: 1.5, flex: 1 }}>
-                      {item.title?.length > 40 ? item.title.slice(0, 40) + '...' : item.title}
+                      {formatDiscoverNewsTitle(item)}
                     </div>
                   </div>
-                  <div style={{ fontSize: 10, color: TEXT_SEC, marginTop: 4 }}>{item.time?.slice(0, 10) || ''}</div>
+                  <div style={{ fontSize: 10, color: TEXT_SEC, marginTop: 4 }}>{formatDiscoverNewsDate(item)}</div>
                 </div>
               ))}
             </div>

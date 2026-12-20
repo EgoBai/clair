@@ -248,7 +248,7 @@ export function generateOpenAPISpec(options?: {
             source: { type: 'string' },
             category: { type: 'string' },
             sentiment: { type: 'string', enum: ['positive', 'negative', 'neutral'] },
-            publishedAt: { type: 'string', format: 'date-time' },
+            publishTime: { type: 'string', format: 'date-time', nullable: true },
             url: { type: 'string' },
           },
         },

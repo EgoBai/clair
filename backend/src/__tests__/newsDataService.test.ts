@@ -121,9 +121,8 @@ describe('newsDataService (honest-data)', () => {
       expect(second.summary).toBe('业绩下滑承压');
       // 「亏损/下滑/承压/不及预期」→ negative
       expect(second.sentiment).toBe('negative');
-      // showTime 无日期 → publishTime 为合法 ISO 当前时间
-      expect(() => new Date(second.publishTime)).not.toThrow();
-      expect(second.publishTime).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+      // showTime 只有时分，没有可信日期 → 保留未知日期，不回填当前时间
+      expect(second.publishTime).toBeNull();
     });
 
     it('个股公告映射正确（source/relatedSymbols/tags）', async () => {

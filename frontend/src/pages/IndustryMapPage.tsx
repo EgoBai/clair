@@ -303,6 +303,45 @@ const CHAT_DEGRADE_OPTS = {
   notDeployedMessage: CHAT_FALLBACK_MESSAGE['not-deployed'],
 };
 
+function normalizeIndustryName(value: unknown): string {
+  return String(value ?? '').trim().toLocaleLowerCase().replace(/\s+/g, '');
+}
+
+function normalizeCompanySymbol(value: unknown): string {
+  return String(value ?? '').trim().toUpperCase().replace(/\.(SH|SZ|BJ)$/, '');
+}
+
+/** 跨产业链环节按规范化股票代码去重，并优先保留可用行情与龙头身份。 */
+function deduplicateCompanies(companies: ChainCompany[]): ChainCompany[] {
+  const bySymbol = new Map<string, ChainCompany>();
+  companies.forEach((company, index) => {
+    if (!company) return;
+    const symbol = normalizeCompanySymbol(company.symbol);
+    // 缺少代码时无法证明两条记录是同一家公司，保留各自记录。
+    const key = symbol || `__missing_symbol_${index}`;
+    const previous = bySymbol.get(key);
+    if (!previous) {
+      bySymbol.set(key, company);
+      return;
+    }
+
+    const changePercent = Number.isFinite(company.changePercent)
+      ? company.changePercent
+      : previous.changePercent;
+    const marketCap = Number.isFinite(company.marketCap)
+      ? company.marketCap
+      : previous.marketCap;
+    bySymbol.set(key, {
+      ...previous,
+      ...company,
+      position: previous.position === 'leader' || company.position === 'leader' ? 'leader' : company.position,
+      ...(changePercent !== undefined ? { changePercent } : {}),
+      ...(marketCap !== undefined ? { marketCap } : {}),
+    });
+  });
+  return Array.from(bySymbol.values());
+}
+
 // ============= 主页面组件 =============
 const IndustryMapPage: React.FC = () => {
   const navigate = useNavigate();
@@ -313,10 +352,12 @@ const IndustryMapPage: React.FC = () => {
   const [selectedSegment, setSelectedSegment] = useState<ChainSegment | null>(null);
   const detailAnchorRef = useRef<HTMLDivElement>(null);
   const [chains, setChains] = useState<IndustryChainSummary[]>(HOT_CHAINS);
+  const [chainsLoaded, setChainsLoaded] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);    // 首次加载
   const [chainLoading, setChainLoading] = useState(false);       // 切换链加载（不遮挡整体）
   // 详情失败原因：失败时不再用硬编码链条冒充，改由错误态 + 重试承接
   const [chainError, setChainError] = useState<string | null>(null);
+  const detailRequestRef = useRef(0);
   /**
    * 展示模式（VITE_SHOWCASE=1）降级标记：
    * chainDemo / sectorsDemo 为 true 时渲染的是演示数据，**必须**同时渲染「演示数据」标识。
@@ -331,17 +372,29 @@ const IndustryMapPage: React.FC = () => {
   const [asking, setAsking] = useState(false);
   const watchlistStore = useWatchlistStore();
   
-  // 获取产业链列表
+  // 获取产业链列表。带 industry 参数时，必须等列表确定后再判定参数是否合法。
   useEffect(() => {
+    let active = true;
+    const controller = new AbortController();
     const fetchChains = async () => {
       try {
-        const response = await fetch(`${API_BASE}/api/industry-chains`);
+        const response = await fetch(`${API_BASE}/api/industry-chains`, { signal: controller.signal });
         const data = await response.json();
         const list = data?.data?.chains;
-        if (data?.success && Array.isArray(list)) setChains(list);
-      } catch { /* fallback to HOT_CHAINS */ }
+        if (active && data?.success && Array.isArray(list)) {
+          setChains(list);
+        }
+      } catch {
+        // 保留已知的本地列表作为候选，API 失败后仍要完成匹配判定。
+      } finally {
+        if (active) setChainsLoaded(true);
+      }
     };
-    fetchChains();
+    void fetchChains();
+    return () => {
+      active = false;
+      controller.abort();
+    };
   }, []);
 
   // 获取实时板块景气度
@@ -379,40 +432,52 @@ const IndustryMapPage: React.FC = () => {
     fetchHotSectors();
   }, []);
   
-  // 根据 industry 参数匹配产业链 ID
-  const matchChainId = useCallback((industryName: string): string => {
-    const name = industryName.toLowerCase();
-    const exact = chains.find(c => c.name === industryName);
+  // 根据 industry 参数匹配产业链 ID。匹配不到时返回 null，不能静默切换到另一条链。
+  const matchChainId = useCallback((industryName: string): string | null => {
+    const name = normalizeIndustryName(industryName);
+    if (!name) return null;
+
+    const exact = chains.find(c =>
+      normalizeIndustryName(c.id) === name || normalizeIndustryName(c.name) === name,
+    );
     if (exact) return exact.id;
-    const fuzzy = chains.find(c => c.name.includes(industryName) || industryName.includes(c.name));
+
+    const fuzzy = chains.find(c => {
+      const id = normalizeIndustryName(c.id);
+      const chainName = normalizeIndustryName(c.name);
+      return id.includes(name) || name.includes(id) || chainName.includes(name) || name.includes(chainName);
+    });
     if (fuzzy) return fuzzy.id;
+
     const keywords: Record<string, string> = {
-      "电子": "semiconductor", "计算机": "ai-computing", "通信": "ai-computing",
-      "半导体": "semiconductor", "芯片": "semiconductor",
-      "电力设备": "photovoltaic", "光伏": "photovoltaic",
-      "新能源": "new-energy-vehicle", "汽车": "new-energy-vehicle",
-      "机器人": "ai-robot", "自动化": "ai-robot",
-      "ai算力": "ai-computing", "新能源汽车": "new-energy-vehicle",
+      '电子': 'semiconductor', '计算机': 'ai-computing', '通信': 'ai-computing',
+      '半导体': 'semiconductor', '芯片': 'semiconductor',
+      '电力设备': 'photovoltaic', '光伏': 'photovoltaic',
+      '新能源': 'new-energy-vehicle', '汽车': 'new-energy-vehicle',
+      '机器人': 'ai-robot', '自动化': 'ai-robot',
+      'ai算力': 'ai-computing', '新能源汽车': 'new-energy-vehicle',
     };
-    for (const [kw, id] of Object.entries(keywords)) {
-      if (name.includes(kw)) return id;
+    for (const [keyword, id] of Object.entries(keywords)) {
+      if (name.includes(normalizeIndustryName(keyword))) {
+        const matched = chains.find(c => normalizeIndustryName(c.id) === id);
+        if (matched) return matched.id;
+      }
     }
-    return "ai-computing";
+    return null;
   }, [chains]);
   
-  // 获取产业链详情
+  // 获取产业链详情。请求序号用于丢弃参数变化后的过期响应。
   const fetchChainDetail = useCallback(async (chainId: string) => {
+    const requestId = ++detailRequestRef.current;
     setChainLoading(true);
-    // 不在请求开始时清空 chainError：否则列表刷新（chains 变化）会先闪一帧空态
     try {
       const response = await fetch(`${API_BASE}/api/industry-chains/${chainId}`);
       const data = await response.json();
+      if (requestId !== detailRequestRef.current) return;
       /**
        * 后端存在两种返回形态，必须都认：
        *   本地 backend  → { success, data: { chain: {...} } }
        *   线上 worker   → { success, data: { ...chain } }（无 chain 包裹层）
-       * 旧写法只认第一种：线上拿到 undefined → selectedChain 为 undefined →
-       * 页面 `chain.description` 抛 "Cannot read properties of undefined (reading 'description')"。
        */
       const payload = data?.data;
       const chain = payload?.chain ?? (payload && Array.isArray(payload.layers) ? payload : null);
@@ -421,7 +486,6 @@ const IndustryMapPage: React.FC = () => {
         setChainError(null);
         setChainDemo(false);
       } else if (isShowcaseBuild()) {
-        // 展示模式：详情不可用 → 演示产业链（带「演示数据」标识）
         setSelectedChain(DEMO_INDUSTRY_CHAIN as unknown as IndustryChain);
         setChainError(null);
         setChainDemo(true);
@@ -430,8 +494,8 @@ const IndustryMapPage: React.FC = () => {
         setChainError('产业链详情加载失败：接口返回数据不完整');
       }
     } catch (error) {
+      if (requestId !== detailRequestRef.current) return;
       if (isShowcaseBuild()) {
-        // 展示模式：无后端 → 演示产业链（带「演示数据」标识）
         console.warn('[showcase] 产业链详情接口不可达，展示演示数据');
         setSelectedChain(DEMO_INDUSTRY_CHAIN as unknown as IndustryChain);
         setChainError(null);
@@ -442,17 +506,49 @@ const IndustryMapPage: React.FC = () => {
         setChainError('产业链详情加载失败：接口未响应或返回异常');
       }
     } finally {
-      setChainLoading(false);
-      // 与 chainError/selectedChain 同一次批处理内结束首屏加载，避免先闪一帧空态再变错误态
-      setInitialLoading(false);
+      if (requestId === detailRequestRef.current) {
+        setChainLoading(false);
+        setInitialLoading(false);
+      }
     }
   }, []);
-  
-  // 初始加载 + industry 参数变化时拉取
+
+  // 没有 industry 参数时直接请求默认产业链，不等待列表接口。
   useEffect(() => {
-    const chainId = industryParam ? matchChainId(industryParam) : 'ai-computing';
+    if (industryParam) return;
+    setSelectedChain(null);
+    setChainError(null);
+    setInitialLoading(true);
+    void fetchChainDetail('ai-computing');
+  }, [industryParam, fetchChainDetail]);
+
+  // 有 industry 参数时，等列表加载完成后再判定，避免异步列表尚未到达就误报未知。
+  useEffect(() => {
+    if (!industryParam) return;
+    if (!chainsLoaded) {
+      ++detailRequestRef.current;
+      setSelectedChain(null);
+      setChainError(null);
+      setChainLoading(false);
+      setInitialLoading(true);
+      return;
+    }
+
+    const chainId = matchChainId(industryParam);
+    if (!chainId) {
+      ++detailRequestRef.current;
+      setSelectedChain(null);
+      setChainError(`未找到匹配的产业链：${industryParam.trim() || '（空参数）'}`);
+      setChainLoading(false);
+      setInitialLoading(false);
+      return;
+    }
+
+    setSelectedChain(null);
+    setChainError(null);
+    setInitialLoading(true);
     void fetchChainDetail(chainId);
-  }, [industryParam, chains]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [industryParam, chainsLoaded, matchChainId, fetchChainDetail]);
   
   // React Flow 状态
   const { nodes: initialNodes, edges: initialEdges } = useMemo(
@@ -489,17 +585,18 @@ const IndustryMapPage: React.FC = () => {
       };
     }
     const allCompanies = selectedChain.layers.flatMap(l => l?.segments?.flatMap(s => s?.companies || []) || []);
-    const totalCompanies = allCompanies.length;
-    const leaders = allCompanies.filter(c => c.position === 'leader').length;
+    const uniqueCompanies = deduplicateCompanies(allCompanies);
+    const totalCompanies = uniqueCompanies.length;
+    const leaders = uniqueCompanies.filter(c => c.position === 'leader').length;
     // 诚实红线（2026-12-13）：原实现用 (c.changePercent || 0) 把「接口没给行情」
     // 当成「涨跌幅 0」参与均值——线上产业链详情无行情字段时，均涨会算成 0.00%，
     // 用户看到「整个产业链没涨没跌」。改为只用有真实行情的公司算均值，
     // 并把覆盖率一并返回（quoteCoverage），让页面能如实标注「N/M 家有行情」。
-    const withQuote = allCompanies.filter(c => typeof c.changePercent === 'number' && Number.isFinite(c.changePercent));
+    const withQuote = uniqueCompanies.filter(c => typeof c.changePercent === 'number' && Number.isFinite(c.changePercent));
     const avgChange = withQuote.length > 0
       ? withQuote.reduce((sum, c) => sum + (c.changePercent as number), 0) / withQuote.length
       : null;
-    const withCap = allCompanies.filter(c => typeof c.marketCap === 'number' && Number.isFinite(c.marketCap));
+    const withCap = uniqueCompanies.filter(c => typeof c.marketCap === 'number' && Number.isFinite(c.marketCap));
     const totalMarketCap = withCap.length > 0
       ? withCap.reduce((sum, c) => sum + (c.marketCap as number), 0)
       : null;
@@ -520,22 +617,23 @@ const IndustryMapPage: React.FC = () => {
     setAiAnswer('');
     setAiDegraded(null);
     
-    const allCompanies = chain.layers?.flatMap(l => 
+    const allCompanies = chain.layers?.flatMap(l =>
       l.segments?.flatMap(s => s.companies || []) || []
     ) || [];
-    
-    const leaders = allCompanies.filter(c => c.position === 'leader');
+    const uniqueCompanies = deduplicateCompanies(allCompanies);
+
+    const leaders = uniqueCompanies.filter(c => c.position === 'leader');
     // 诚实红线（2026-12-13）：原实现把「接口没给行情」当成 0 参与统计，
     // 再把结果注入 LLM prompt —— AI 会收到「均涨 0.00%」「涨 undefined%」
     // 并据此编造「产业链平淡」的结论。这是把谎报喂给 AI 让它放大。
     // 改为：只统计有真实行情的公司；无行情时显式告知 AI 不可用，禁止推断。
-    const withQuote = allCompanies.filter(c => typeof c.changePercent === 'number' && Number.isFinite(c.changePercent));
+    const withQuote = uniqueCompanies.filter(c => typeof c.changePercent === 'number' && Number.isFinite(c.changePercent));
     const upCount = withQuote.filter(c => (c.changePercent as number) > 0).length;
     const downCount = withQuote.filter(c => (c.changePercent as number) < 0).length;
     const avgChangeVal = withQuote.length > 0
       ? (withQuote.reduce((sum, c) => sum + (c.changePercent as number), 0) / withQuote.length).toFixed(2)
       : null;
-    const withCap = allCompanies.filter(c => typeof c.marketCap === 'number' && Number.isFinite(c.marketCap));
+    const withCap = uniqueCompanies.filter(c => typeof c.marketCap === 'number' && Number.isFinite(c.marketCap));
     const totalMc = withCap.length > 0
       ? withCap.reduce((sum, c) => sum + (c.marketCap as number), 0)
       : null;
@@ -558,14 +656,14 @@ const IndustryMapPage: React.FC = () => {
     const quoteUnavailable = avgChangeVal == null;
     const marketContext = `
 【实时市场数据】
-- 总计 ${allCompanies.length} 家公司，其中龙头 ${leaders.length} 家
+- 总计 ${uniqueCompanies.length} 家公司，其中龙头 ${leaders.length} 家
 ${quoteUnavailable
-  ? `- ⚠️ 行情数据不可用：${allCompanies.length} 家公司均未取得涨跌幅数据。
+  ? `- ⚠️ 行情数据不可用：${uniqueCompanies.length} 家公司均未取得涨跌幅数据。
 - 禁止基于「无行情」推断产业链涨跌、景气度或资金动向；请仅基于环节结构与成分股名单分析，并明确说明缺少行情数据。`
-  : `- 有行情数据 ${withQuote.length}/${allCompanies.length} 家（其余公司未取得行情，不参与统计）
+  : `- 有行情数据 ${withQuote.length}/${uniqueCompanies.length} 家（其余公司未取得行情，不参与统计）
 - 今日上涨 ${upCount} 家，下跌 ${downCount} 家（仅统计有行情的公司）
 - 平均涨跌幅: ${avgChangeVal}%（仅统计有行情的公司）
-- 总市值: ${totalMc == null ? '不可用' : `${(totalMc / 10000).toFixed(2)}万亿元（${withCap.length}/${allCompanies.length} 家）`}
+- 总市值: ${totalMc == null ? '不可用' : `${(totalMc / 10000).toFixed(2)}万亿元（${withCap.length}/${uniqueCompanies.length} 家）`}
 - 龙头公司: ${leaders.map(c => {
     const ch = typeof c.changePercent === 'number' && Number.isFinite(c.changePercent)
       ? `涨${c.changePercent}%` : '行情不可用';
@@ -769,6 +867,7 @@ ${marketContext}
   }
   
   const chain = selectedChain as IndustryChain | undefined;
+  const retryChainId = industryParam ? matchChainId(industryParam) : 'ai-computing';
   
   // 数据缺失兜底：详情接口不可用/形态异常时给出空态，而不是让页面抛异常
   if (!chain) {
@@ -782,7 +881,7 @@ ${marketContext}
           {chainError ? (
             <ErrorState
               message={chainError}
-              onRetry={() => fetchChainDetail(industryParam ? matchChainId(industryParam) : 'ai-computing')}
+              onRetry={retryChainId ? () => fetchChainDetail(retryChainId) : undefined}
             />
           ) : (
             <EmptyState

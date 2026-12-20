@@ -150,7 +150,52 @@ describe('DiscoverPage · 资讯失败不得冒充「没有资讯」', () => {
       () => expect(document.body.textContent).toContain('两市成交额连续放大'),
       { timeout: 8000 },
     );
+    expect(document.body.textContent).toContain('2026-12-14');
     expect(screen.queryByTestId('discover-news-failed')).toBeNull();
+  }, 15000);
+
+  it('后端 publishTime 优先于旧 Worker 的 time 字段显示日期', async () => {
+    stubFetch(
+      discoverBaseRoutes({
+        body: {
+          success: true,
+          dataSource: 'real',
+          data: [{
+            title: '后端时间字段资讯',
+            sentiment: 'neutral',
+            publishTime: '2026-12-14T01:30:00.000Z',
+            time: '2025-01-01 00:00:00',
+            url: 'https://example.com/news/backend-time',
+          }],
+        },
+      }),
+    );
+    renderDiscover();
+
+    await waitFor(() => expect(document.body.textContent).toContain('后端时间字段资讯'), { timeout: 8000 });
+    expect(document.body.textContent).toContain('2026-12-14');
+    expect(document.body.textContent).not.toContain('2025-01-01');
+  }, 15000);
+
+  it('资讯没有有效日期时明确显示未知日期', async () => {
+    stubFetch(
+      discoverBaseRoutes({
+        body: {
+          success: true,
+          dataSource: 'real',
+          data: [{
+            title: '未知日期资讯',
+            sentiment: 'neutral',
+            publishTime: null,
+            url: 'https://example.com/news/unknown-time',
+          }],
+        },
+      }),
+    );
+    renderDiscover();
+
+    await waitFor(() => expect(document.body.textContent).toContain('未知日期资讯'), { timeout: 8000 });
+    expect(document.body.textContent).toContain('未知日期');
   }, 15000);
 });
 

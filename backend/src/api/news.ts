@@ -58,13 +58,33 @@ function titleSimilarity(a: string, b: string): number {
   return union.size > 0 ? intersection.size / union.size : 0;
 }
 
+function publishTimeMs(value: string | null | undefined): number | null {
+  if (typeof value !== 'string' || value.trim() === '') return null;
+  const timestamp = new Date(value).getTime();
+  return Number.isFinite(timestamp) ? timestamp : null;
+}
+
+function comparePublishTimeDescending(a: NewsItem, b: NewsItem): number {
+  const aTime = publishTimeMs(a.publishTime);
+  const bTime = publishTimeMs(b.publishTime);
+  if (aTime === null && bTime === null) return 0;
+  if (aTime === null) return 1;
+  if (bTime === null) return -1;
+  return bTime - aTime;
+}
+
 function deduplicateNews(news: NewsItem[]): NewsItem[] {
   const seen: NewsItem[] = [];
   return news.filter(item => {
-    const isDuplicate = seen.some(existing =>
-      titleSimilarity(item.title, existing.title) > 0.7 &&
-      Math.abs(new Date(item.publishTime).getTime() - new Date(existing.publishTime).getTime()) < 86400000
-    );
+    const itemTime = publishTimeMs(item.publishTime);
+    const isDuplicate = seen.some(existing => {
+      const existingTime = publishTimeMs(existing.publishTime);
+      // 未知日期不能被当成 Unix 纪元参与去重。只有两条都具备有效日期时，
+      // 才能用时间窗口判断它们是否来自同一条资讯。
+      return titleSimilarity(item.title, existing.title) > 0.7 &&
+        itemTime !== null && existingTime !== null &&
+        Math.abs(itemTime - existingTime) < 86400000;
+    });
     if (!isDuplicate) seen.push(item);
     return !isDuplicate;
   });
@@ -73,9 +93,11 @@ function deduplicateNews(news: NewsItem[]): NewsItem[] {
 // ==================== Bloomberg级: 相关性评分 ====================
 
 function relevanceScore(news: NewsItem): number {
-  const now = Date.now();
-  const ageHours = Math.max(0, (now - new Date(news.publishTime).getTime()) / 3600000);
-  const timeScore = Math.exp(-ageHours / 24);
+  const publishTime = publishTimeMs(news.publishTime);
+  // 日期未知时不给时效性分数，避免把 null 当成 1970 年或当前时间。
+  const timeScore = publishTime === null
+    ? 0
+    : Math.exp(-Math.max(0, (Date.now() - publishTime) / 3600000) / 24);
   const credScore = getSourceCredibility(news.source);
   const viewScore = Math.min(1, Math.log10(Math.max(1, news.viewCount)) / 5);
   const sentimentBoost = 1 + Math.abs(news.sentimentScore) * 0.3;
@@ -155,7 +177,8 @@ router.get('/news', validateQuery(schemas.newsQuery), asyncHandler(async (req: R
   if (sortBy === 'relevance') {
     filtered.sort((a, b) => relevanceScore(b) - relevanceScore(a));
   } else {
-    filtered.sort((a, b) => new Date(b.publishTime).getTime() - new Date(a.publishTime).getTime());
+    // 有效日期优先降序，未知日期稳定地排在末尾。
+    filtered.sort(comparePublishTimeDescending);
   }
 
   // 注入源可信度字段

@@ -26,7 +26,7 @@ export interface NewsItem {
   summary: string;
   source: string;
   url: string;
-  publishTime: string; // ISO 时间
+  publishTime: string | null; // ISO 时间，无法确认日期时为 null
   category: NewsCategory;
   sentiment: 'positive' | 'negative' | 'neutral';
   sentimentScore: number;
@@ -133,6 +133,14 @@ function sentimentHeuristic(title: string, summary: string): { sentiment: 'posit
 
 const fastNewsCache = { ts: 0, items: [] as NewsItem[] };
 
+/** 只有原始值含可信日期时才转成 ISO，时分或非法值保持未知。 */
+function toIsoPublishTime(value: unknown): string | null {
+  const raw = String(value ?? '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}(?:[ T]|$)/.test(raw)) return null;
+  const parsed = new Date(raw.replace(' ', 'T'));
+  return Number.isFinite(parsed.getTime()) ? parsed.toISOString() : null;
+}
+
 async function fetchFastNews(limit: number): Promise<NewsItem[]> {
   const url =
     `https://np-listapi.eastmoney.com/comm/web/getFastNewsList` +
@@ -148,9 +156,7 @@ async function fetchFastNews(limit: number): Promise<NewsItem[]> {
     const { sentiment, sentimentScore } = sentimentHeuristic(title, summary);
     const showTime = String(item.showTime || '');
     // showTime 形如 "2026-08-12 02:30:00" 或 "10:30"
-    const publishTime = /^\d{4}-\d{2}-\d{2}/.test(showTime)
-      ? new Date(showTime.replace(' ', 'T')).toISOString()
-      : new Date().toISOString();
+    const publishTime = toIsoPublishTime(showTime);
     return {
       id: String(item.code || item.realSort || ''),
       title,
@@ -184,9 +190,7 @@ async function fetchStockAnnouncements(digits: string, limit: number): Promise<N
     const summary = String(item.title_ch || item.title || '').substring(0, 200);
     const { sentiment, sentimentScore } = sentimentHeuristic(title, summary);
     const noticeDate = String(item.notice_date || item.display_time || '');
-    const publishTime = /^\d{4}-\d{2}-\d{2}/.test(noticeDate)
-      ? new Date(noticeDate.replace(' ', 'T').split('.')[0]).toISOString()
-      : new Date().toISOString();
+    const publishTime = toIsoPublishTime(noticeDate.split('.')[0]);
     const artCode = String(item.art_code || '');
     const codes: any[] = item.codes ?? [];
     const stockCode = codes[0]?.stock_code || digits;
@@ -256,14 +260,13 @@ export async function getStockNews(symbol: string, limit: number = 20): Promise<
     const content = strip(it.content);
     const { sentiment, sentimentScore } = sentimentHeuristic(title, content);
     const rawTime = String(it.date || '');
-    const parsed = rawTime ? new Date(rawTime.replace(' ', 'T')) : null;
     return {
       id: String(it.code || ''),
       title,
       summary: content.length > 120 ? content.slice(0, 120) + '…' : content,
       source: String(it.mediaName || '东方财富'),
       url: String(it.url || ''),
-      publishTime: parsed && Number.isFinite(parsed.getTime()) ? parsed.toISOString() : rawTime,
+      publishTime: toIsoPublishTime(rawTime),
       category: 'company' as NewsCategory,
       sentiment,
       sentimentScore,

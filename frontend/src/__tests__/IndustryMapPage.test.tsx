@@ -137,6 +137,25 @@ const LOCAL_DETAIL_RESP = {
   data: { chain: ONLINE_DETAIL_RESP.data },
 };
 
+const DUPLICATE_DETAIL_RESP = {
+  success: true,
+  data: {
+    ...ONLINE_DETAIL_RESP.data,
+    layers: ONLINE_DETAIL_RESP.data.layers.map((layer) => ({
+      ...layer,
+      segments: layer.segments.map((segment) => segment.id === 'optical-chip'
+        ? {
+            ...segment,
+            companies: [
+              { symbol: '300308', name: '中际旭创', position: 'challenger' as const, changePercent: 3.5, marketCap: 120 },
+              ...segment.companies,
+            ],
+          }
+        : segment),
+    })),
+  },
+};
+
 const CHAINS_LIST_RESP = {
   success: true,
   data: {
@@ -148,6 +167,23 @@ const CHAINS_LIST_RESP = {
         theme: 'AI',
         hotLevel: 95,
         segmentCount: 7,
+      },
+    ],
+  },
+};
+
+const CUSTOM_CHAINS_LIST_RESP = {
+  success: true,
+  data: {
+    chains: [
+      ...CHAINS_LIST_RESP.data.chains,
+      {
+        id: 'quantum-research',
+        name: 'Quantum Research Chain',
+        description: '自定义研究链',
+        theme: 'research',
+        hotLevel: 50,
+        segmentCount: 1,
       },
     ],
   },
@@ -183,15 +219,19 @@ function sseResponse(frames: unknown[]): Response {
   } as unknown as Response;
 }
 
-const renderPage = () =>
+const renderPage = (initialEntry = '/industry-map') =>
   render(
-    <MemoryRouter initialEntries={['/industry-map']}>
+    <MemoryRouter initialEntries={[initialEntry]}>
       <IndustryMapPage />
     </MemoryRouter>
   );
 
 /** 按 URL 分派真实响应；未命中的路径返回 200 空成功（不编造业务数据） */
-const installFetchMock = (detailResp: unknown, chatResponse?: Response) => {
+const installFetchMock = (
+  detailResp: unknown,
+  chatResponse?: Response,
+  chainsResp: unknown = CHAINS_LIST_RESP,
+) => {
   const fetchMock = vi.fn(async (url: string) => {
     const u = String(url);
     if (u.includes('/api/ai/chat')) {
@@ -199,7 +239,7 @@ const installFetchMock = (detailResp: unknown, chatResponse?: Response) => {
     }
     const body =
       u.includes('/api/industry-chains/') ? detailResp
-      : u.includes('/api/industry-chains') ? CHAINS_LIST_RESP
+      : u.includes('/api/industry-chains') ? chainsResp
       : u.includes('/api/sectors/momentum') ? { success: true, data: [] }
       : { success: true, data: null };
     return {
@@ -288,5 +328,61 @@ describe('IndustryMapPage 渲染防御', () => {
 
     await screen.findByText('真实 AI 产业链解读');
     expect(screen.queryByText('AI 解读不可用')).toBeNull();
+  });
+
+  it('显式未知 industry 参数进入错误态，且不请求默认 AI 算力详情', async () => {
+    const fetchMock = installFetchMock(ONLINE_DETAIL_RESP);
+    renderPage('/industry-map?industry=不存在的产业链');
+
+    await screen.findByText(/未找到匹配的产业链/);
+    const detailUrls = fetchMock.mock.calls
+      .map(([url]) => String(url))
+      .filter((url) => url.includes('/api/industry-chains/'));
+    expect(detailUrls).toEqual([]);
+  });
+
+  it('缺少 industry 参数仍默认请求 ai-computing', async () => {
+    const fetchMock = installFetchMock(ONLINE_DETAIL_RESP);
+    renderPage();
+
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/api/industry-chains/ai-computing'))).toBe(true);
+    });
+  });
+
+  it('industry 参数会去除空白并按大小写归一后匹配已返回的产业链', async () => {
+    const fetchMock = installFetchMock(ONLINE_DETAIL_RESP, undefined, CUSTOM_CHAINS_LIST_RESP);
+    renderPage('/industry-map?industry=%20quantum%20research%20chain%20');
+
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/api/industry-chains/quantum-research'))).toBe(true);
+    });
+  });
+
+  it('全局统计按规范化 symbol 去重，分段计数仍保留重复归属', async () => {
+    const fetchMock = installFetchMock(DUPLICATE_DETAIL_RESP, sseResponse([]));
+    renderPage();
+
+    await screen.findByPlaceholderText('询问产业链相关问题...');
+    await waitFor(() => {
+      const involvedCard = screen.getByText('涉及公司').closest('.ant-card');
+      expect(involvedCard?.textContent).toContain('8家');
+      const leaderCard = screen.getAllByText('龙头企业')[0].closest('.ant-card');
+      expect(leaderCard?.textContent).toContain('6家');
+    });
+    expect(document.body.textContent).toContain('1家公司 · 龙头0家');
+    expect(document.body.textContent).toContain('2家公司 · 龙头1家');
+
+    const input = screen.getByPlaceholderText('询问产业链相关问题...');
+    fireEvent.change(input, { target: { value: '请统计产业链公司' } });
+    fireEvent.click(screen.getByRole('button', { name: /提问/ }));
+
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/api/ai/chat'))).toBe(true);
+    });
+    const chatCall = fetchMock.mock.calls.find(([url]) => String(url).includes('/api/ai/chat'));
+    const requestBody = JSON.parse(String(chatCall?.[1]?.body));
+    expect(requestBody.message).toContain('总计 8 家公司，其中龙头 6 家');
+    expect(requestBody.message).toContain('有行情数据 1/8');
   });
 });

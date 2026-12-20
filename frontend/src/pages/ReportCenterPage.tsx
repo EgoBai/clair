@@ -50,7 +50,7 @@ interface BackendReport {
 }
 interface BackendNewsItem {
   id: string; title: string; summary: string; source: string; url: string;
-  publishTime: string; category?: string; sentiment?: string;
+  publishTime: string | null; category?: string; sentiment?: string;
   sentimentScore?: number; relatedSymbols?: string[]; tags?: string[]; viewCount?: number;
 }
 

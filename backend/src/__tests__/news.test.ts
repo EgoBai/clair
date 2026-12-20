@@ -130,6 +130,33 @@ describe('News API (honest-data)', () => {
       expect(res.body.data.items).toHaveLength(1);
       expect(res.body.data.items[0].title).toContain('美股');
     });
+
+    it('未知日期不参与日期去重，不能被 Unix 纪元误判为重复', async () => {
+      const sameTitle = '同标题但日期口径不同';
+      (getNews as any).mockResolvedValue([
+        { ...realFastNews, id: 'dated-epoch', title: sameTitle, publishTime: '1970-01-01T00:00:00.000Z' },
+        { ...realFastNews, id: 'undated', title: sameTitle, publishTime: null },
+      ]);
+      const app = buildApp();
+      const res = await request(app).get('/api/news?sortBy=time&pageSize=20');
+
+      expect(res.status).toBe(200);
+      expect(res.body.data.items).toHaveLength(2);
+      expect(res.body.data.items[1].publishTime).toBeNull();
+    });
+
+    it('相关性排序不会把未知日期当成当前资讯', async () => {
+      (getNews as any).mockResolvedValue([
+        { ...realFastNews, id: 'dated', title: '有可信日期的资讯', publishTime: new Date().toISOString(), viewCount: 1 },
+        { ...realFastNews, id: 'undated', title: '日期未知的资讯', publishTime: null, viewCount: 1 },
+      ]);
+      const app = buildApp();
+      const res = await request(app).get('/api/news?sortBy=relevance&pageSize=20');
+
+      expect(res.status).toBe(200);
+      expect(res.body.data.items[0].id).toBe('dated');
+      expect(res.body.data.items[1].id).toBe('undated');
+    });
   });
 
   describe('GET /api/news/stock/:symbol (个股公告)', () => {

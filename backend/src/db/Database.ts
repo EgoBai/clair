@@ -853,11 +853,17 @@ export class Database {
       ) dq ON dq.stock_id = s.id
       WHERE s.is_active = true
     `);
-    const toNum = (v: unknown): number => (v === null || v === undefined ? 0 : parseFloat(String(v)));
     const map = new Map<string, {
       parent: string; count: number; totalChange: number; totalTurnover: number; totalCap: number;
     }>();
     for (const r of rows.rows as Array<Record<string, unknown>>) {
+      // LEFT JOIN 下没有最新行情的股票仍会有一行身份记录，但不能进入行情聚合。
+      // 这里要求聚合所需三列都是真实有限数值，合法 0 仍然有效。
+      const changePercent = num(r.change_percent);
+      const turnoverRate = num(r.turnover_rate);
+      const marketCapWan = num(r.market_cap_wan);
+      if (changePercent === null || turnoverRate === null || marketCapWan === null) continue;
+
       const rawL1 = (r.industry && r.industry !== '综合' && r.industry !== '未分类') ? String(r.industry) : undefined;
       const { industry, subIndustry } = classifyStock(rawL1, String(r.name));
       const key = subIndustry || '未分类';
@@ -865,9 +871,9 @@ export class Database {
       if (!map.has(key)) map.set(key, { parent, count: 0, totalChange: 0, totalTurnover: 0, totalCap: 0 });
       const e = map.get(key)!;
       e.count++;
-      e.totalChange += toNum(r.change_percent);
-      e.totalTurnover += toNum(r.turnover_rate);
-      e.totalCap += toNum(r.market_cap_wan) * 10000; // 万元 → 元
+      e.totalChange += changePercent;
+      e.totalTurnover += turnoverRate;
+      e.totalCap += marketCapWan * 10000; // 万元 → 元
     }
     return Array.from(map.entries()).map(([name, d]) => ({
       parent: d.parent,
@@ -897,7 +903,6 @@ export class Database {
       ) dq ON dq.stock_id = s.id
       WHERE s.is_active = true
     `);
-    const toNum = (v: unknown): number => (v === null || v === undefined ? 0 : parseFloat(String(v)));
     const result: Array<{
       symbol: string; name: string; l1: string; l2: string;
       price: number | null; changePercent: number | null; peRatio: number | null; turnoverRate: number | null; marketCap: number | null;
@@ -906,19 +911,26 @@ export class Database {
       const rawL1 = (r.industry && r.industry !== '综合' && r.industry !== '未分类') ? String(r.industry) : undefined;
       const { industry, subIndustry } = classifyStock(rawL1, String(r.name));
       if (subIndustry !== subName) continue;
+
+      const marketCapWan = num(r.market_cap_wan);
       result.push({
         symbol: String(r.symbol),
         name: String(r.name),
         l1: industry,
         l2: subIndustry,
-        price: toNum(r.close_price),
-        changePercent: toNum(r.change_percent),
-        peRatio: r.pe_ratio != null ? toNum(r.pe_ratio) : null,
-        turnoverRate: toNum(r.turnover_rate),
-        marketCap: toNum(r.market_cap_wan) * 10000, // 万元 → 元
+        price: num(r.close_price),
+        changePercent: num(r.change_percent),
+        peRatio: num(r.pe_ratio),
+        turnoverRate: num(r.turnover_rate),
+        marketCap: marketCapWan === null ? null : marketCapWan * 10000, // 万元 → 元
       });
     }
-    return result.sort((a, b) => (b.marketCap ?? 0) - (a.marketCap ?? 0));
+    return result.sort((a, b) => {
+      if (a.marketCap === null && b.marketCap === null) return a.symbol.localeCompare(b.symbol);
+      if (a.marketCap === null) return 1;
+      if (b.marketCap === null) return -1;
+      return (b.marketCap - a.marketCap) || a.symbol.localeCompare(b.symbol);
+    });
   }
 
   /**
