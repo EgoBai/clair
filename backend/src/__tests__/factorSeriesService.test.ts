@@ -142,6 +142,14 @@ describe('factorSeriesService (honest-data)', () => {
       }
     });
 
+    it('asOf 截止日保持日期与价格前缀配对', async () => {
+      stubFetch();
+      const res = await getFactorSeries('600519', 8, '2025-12-31');
+      expect(res.periods).toHaveLength(1);
+      expect(res.periods[0].date).toBe('2025-04-21');
+      expect(res.periods[0].ep).toBeCloseTo(68.64 / 1605, 6);
+    });
+
     it('仅年报被采纳（季报被过滤）', async () => {
       stubFetch();
       const res = await getFactorSeries('600519', 8);

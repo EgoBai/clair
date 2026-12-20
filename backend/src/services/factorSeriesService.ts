@@ -90,7 +90,7 @@ export async function getFactorSeries(symbol: string, periods: number = 8, asOf?
   const { dates, prices } = kline;
   const cutoff = asOf ?? new Date(Date.now() + 28800000).toISOString().slice(0, 10);
   const visibleDates = dates.filter((date) => date <= cutoff);
-  const visiblePrices = prices.slice(dates.length - visibleDates.length);
+  const visiblePrices = prices.slice(0, visibleDates.length);
 
   // 3. 逐期推导（indicators 为倒序，先按倒序产出再翻转为升序）
   const out: FactorSeriesPeriod[] = [];
