@@ -1,6 +1,7 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {compute,number,day,statements,checkQuote,cashYield}=require('./fundamental-values.cjs');
+const {rejectFutureDisclosures}=require('./backfill-fundamentals.cjs');
 const stock={id:1,symbol:'000061.SZ',day:'2026-12-16',cap:1060000,close:5.34};
 const qt={3:'5.34',30:'20261216161436',44:'95.82',45:'106.00',72:'1794313488',73:'1984961198',82:'CNY'};
 const event={EX_DIVIDEND_DATE:'2026-06-26',NOTICE_DATE:'2026-06-22',ASSIGN_PROGRESS:'实施分配',PRETAX_BONUS_RMB:0.6};
@@ -8,6 +9,10 @@ const income={REPORTDATE:'2026-09-30',NOTICE_DATE:'2026-10-31',PARENT_NETPROFIT:
 const balance={REPORT_DATE:income.REPORTDATE,NOTICE_DATE:income.NOTICE_DATE,TOTAL_ASSETS:200,TOTAL_LIABILITIES:50};
 const make=(r=income,b=balance,q=qt)=>compute(stock,[r],[b],[event],q);
 
+test('回放拒绝行情日后的财报披露',()=>{
+  assert.throws(() => rejectFutureDisclosures({date:'2026-12-18',reports:[{REPORTDATE:'2026-09-30',NOTICE_DATE:'2026-12-19'}],balances:[]}), /行情日后的财报披露/);
+  assert.doesNotThrow(() => rejectFutureDisclosures({date:'2026-12-18',reports:[{REPORTDATE:'2026-12-31',NOTICE_DATE:'2026-12-19'}],balances:[]}));
+});
 test('未知、非法值、非日历日都不能入选，零和负值保留',()=>{
   for(const v of [null,undefined,true,'',' ','0x1','90%','1亿元',NaN,Infinity]) assert.equal(number(v),null);
   assert.equal(day('2026-02-30'),null);

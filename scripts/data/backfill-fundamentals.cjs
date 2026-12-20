@@ -237,8 +237,22 @@ async function capture() {
 
 const fields = ['roe','roa','ps_ratio','eps','dividend_yield','circulating_market_cap','debt_to_equity',
   'revenue_growth','profit_growth','float_shares','total_shares'];
+function rejectFutureDisclosures(input) {
+  const date = day(input.date);
+  if (!date) throw Error('行情日无效');
+  for (const [rows, periodKey] of [[input.reports, 'REPORTDATE'], [input.balances, 'REPORT_DATE']]) {
+    for (const row of rows) {
+      const period = day(row[periodKey]);
+      const notice = day(row.NOTICE_DATE);
+      if (period && notice && period <= date && notice > date)
+        throw Error('存在行情日后的财报披露，拒绝发布');
+    }
+  }
+}
+
 function prepare(input) {
   const {date,targets,start,fetchedAt,quotes}=input;
+  rejectFutureDisclosures(input);
   const [ind,bal,pay]=[input.reports,input.balances,input.dividends].map(groupBySecucode);
   const records=targets.map(t=>{
     if (t.day!==date) throw Error('行情日不统一');
@@ -342,7 +356,7 @@ async function main() {
     console.log('已提交，内容不变的行不重复写入');
   } else console.log('干跑，未写入。版本样本',rows[0]?.evidence_id);
 }
-module.exports={capture,prepare,publish,fields};
+module.exports={capture,prepare,publish,fields,rejectFutureDisclosures};
 if (require.main===module) main().catch(e=>{
   console.error('[fundamentals]',String(e.stderr||e.message).slice(0,480));
   process.exitCode=1;
