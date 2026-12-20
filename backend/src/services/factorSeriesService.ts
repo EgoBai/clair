@@ -98,7 +98,7 @@ export async function getFactorSeries(symbol: string, periods: number = 8, asOf?
     if (!ind.disclosedOn || ind.eps==null || ind.bps==null || ind.roe==null ||
         ind.revenueGrowth==null || ind.profitGrowth==null) continue;
     const availableAfter=[ind.disclosedOn,ind.revisedOn || ind.disclosedOn].sort()[1];
-    const index=dates.findIndex(d=>d>availableAfter);
+    const index=visibleDates.findIndex(d=>d>availableAfter);
     // 日级披露无盘中时间。首根即在披露后时无法证明中间没有截去的行情。
     if (index<=0 || visibleDates[index]>cutoff) continue;
     const close=visiblePrices[index];
