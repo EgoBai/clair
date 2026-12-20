@@ -73,6 +73,29 @@ const TEMPLATE_PARTIAL = {
   timestamp: '2026-12-13T00:00:00.000Z',
 };
 
+/** 基本面快照日与行情日错位：双时钟门控停用基本面字段 */
+const TEMPLATE_FUNDAMENTAL_CLOCK = {
+  success: true,
+  dataSource: 'unavailable',
+  unavailableReason:
+    '基本面快照日 2026-12-16 与行情最新日 2026-12-18 不一致或无法核验，相关字段已停用；空结果不代表「没有符合条件的股票」',
+  data: {
+    dataSource: 'unavailable',
+    unavailableReason:
+      '基本面快照日 2026-12-16 与行情最新日 2026-12-18 不一致或无法核验，相关字段已停用；空结果不代表「没有符合条件的股票」',
+    unsupportedFields: ['roe'],
+    fundamentalFreshness: {
+      quotesLatestDate: '2026-12-18',
+      fundamentalsAsOf: '2026-12-16',
+      fundamentalsStatus: 'mismatch',
+    },
+    template: { id: 'value_stocks', name: '价值股', nameEn: 'Value', description: '', category: 'value', icon: '🏛️' },
+    stocks: [],
+    pagination: { page: 1, pageSize: 100, totalCount: 0, totalPages: 0 },
+  },
+  timestamp: '2026-12-20T00:00:00.000Z',
+};
+
 // ── fetch 桩 ────────────────────────────────────────────────────────────
 
 type Hit = { body?: unknown; status?: number };
@@ -203,5 +226,27 @@ describe("dataSource:'partial' —— 必须明说结果不完整", () => {
     await waitFor(() => expect(screen.getByTestId('screener-partial')).toBeTruthy());
 
     expect(document.body.textContent).not.toContain('未找到匹配股票');
+  });
+});
+
+// ── 场景四：基本面双时钟错位 —— 显示两张表日期并停用基本面字段 ─────────────
+
+describe('基本面快照日与行情日错位 —— 页面必须显示两张表日期和原因', () => {
+  beforeEach(() => {
+    routeFetch(baseRoutes({ body: TEMPLATE_FUNDAMENTAL_CLOCK }));
+  });
+
+  it('显示 2026-12-16 / 2026-12-18 与不可用字段，不说「未找到匹配股票」', async () => {
+    renderPage('value_stocks');
+    await waitFor(() => expect(screen.getByTestId('screener-unavailable')).toBeTruthy());
+
+    const panel = screen.getByTestId('screener-unavailable');
+    expect(panel.textContent).toContain('2026-12-16');
+    expect(panel.textContent).toContain('2026-12-18');
+    expect(panel.textContent).toContain('roe');
+
+    const body = document.body.textContent ?? '';
+    expect(body).not.toContain('未找到匹配股票');
+    expect(body).not.toContain('建议尝试放宽筛选条件');
   });
 });
