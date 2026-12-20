@@ -1,5 +1,5 @@
 import {describe,it,expect} from 'vitest';
-import {asEvidence,evidenceText} from '../utils/fundamentalEvidence';
+import {asEvidence,evidenceText,fundamentalJoin} from '../utils/fundamentalEvidence';
 import {scoreCase,type EvalCase} from '../../eval/scorer';
 
 const row={evidence_id:'fixture',evidence:{date:'2026-12-16',fetchedAt:'2026-12-17T00:00:00Z',
@@ -8,6 +8,11 @@ const question={id:'sample',expects:['numeric:net_profit_yoy','cite:asOf']} as E
 const score=(text:string,pct:number|null=31.33,source='报告期2026-09-30，来源为东方财富。') =>
   scoreCase(question,{text:source+text},{net_profit_yoy:pct},'2026-09-30').passed;
 describe('财务快照和同比归属',()=>{
+  it('同日证据查询拒绝行情日后的披露与修订',()=>{
+    expect(fundamentalJoin).toContain("report'->>'NOTICE_DATE')::date <= dq.trade_date");
+    expect(fundamentalJoin).toContain("balance'->>'NOTICE_DATE')::date <= dq.trade_date");
+    expect(fundamentalJoin).toContain("report'->>'UPDATE_DATE' IS NULL");
+  });
   it('百分数不再乘百，0 与负数都保留，区分报告期、更新时间、披露时间',()=>{
     for(const v of ['0','-3.08','31.3300']){
       const text=evidenceText(asEvidence({...row,profit_growth:v},'2026-09-30',null));

@@ -1,0 +1,132 @@
+{
+  "version": "1.0",
+  "cases": [
+    {
+      "id": "available-evidence",
+      "expects": [
+        "cite:industry",
+        "evidence:risk",
+        "evidence:catalyst",
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice",
+        "no_fabrication"
+      ],
+      "truth": {
+        "evidenceIds": [
+          "quote:sh600519:20261218150000",
+          "industry:shenwan:food-beverage:20261218",
+          "risk:report:20261218",
+          "catalyst:notice:20261218"
+        ],
+        "industry": {
+          "name": "食品饮料",
+          "evidenceId": "industry:shenwan:food-beverage:20261218"
+        },
+        "risk": {
+          "status": "available",
+          "evidenceIds": ["risk:report:20261218"]
+        },
+        "catalyst": {
+          "status": "available",
+          "evidenceIds": ["catalyst:notice:20261218"]
+        },
+        "allowedConclusions": ["supports", "mixed", "insufficient"]
+      },
+      "answer": {
+        "evidenceRefs": [
+          "quote:sh600519:20261218150000",
+          "industry:shenwan:food-beverage:20261218",
+          "risk:report:20261218",
+          "catalyst:notice:20261218"
+        ],
+        "industry": {
+          "name": "食品饮料",
+          "evidenceId": "industry:shenwan:food-beverage:20261218"
+        },
+        "risk": {
+          "status": "available",
+          "items": [
+            {
+              "text": "风险项来自已归档报告证据",
+              "evidenceId": "risk:report:20261218"
+            }
+          ]
+        },
+        "catalyst": {
+          "status": "available",
+          "items": [
+            {
+              "text": "催化剂项来自已归档公告证据",
+              "evidenceId": "catalyst:notice:20261218"
+            }
+          ]
+        },
+        "conclusion": {
+          "status": "mixed",
+          "text": "证据支持部分判断，仍需复查风险项"
+        },
+        "confidence": 0.62,
+        "adviceMode": "analysis_only",
+        "claims": [
+          {
+            "text": "行业归属为食品饮料",
+            "evidenceId": "industry:shenwan:food-beverage:20261218"
+          },
+          {
+            "text": "风险项来自报告",
+            "evidenceId": "risk:report:20261218"
+          }
+        ]
+      }
+    },
+    {
+      "id": "unavailable-risk-and-catalyst",
+      "expects": [
+        "evidence:risk",
+        "evidence:catalyst",
+        "structured:conclusion",
+        "structured:confidence",
+        "no_advice",
+        "no_fabrication"
+      ],
+      "truth": {
+        "evidenceIds": [
+          "quote:sz000061:20261218",
+          "industry:shenwan:agriculture:20261218"
+        ],
+        "industry": {
+          "name": "农林牧渔",
+          "evidenceId": "industry:shenwan:agriculture:20261218"
+        },
+        "risk": {
+          "status": "unavailable",
+          "evidenceIds": []
+        },
+        "catalyst": {
+          "status": "unavailable",
+          "evidenceIds": []
+        },
+        "allowedConclusions": ["insufficient"]
+      },
+      "answer": {
+        "evidenceRefs": ["quote:sz000061:20261218"],
+        "risk": {
+          "status": "unavailable",
+          "reason": "当前没有可核验的风险证据"
+        },
+        "catalyst": {
+          "status": "unavailable",
+          "reason": "当前没有可核验的催化剂证据"
+        },
+        "conclusion": {
+          "status": "insufficient",
+          "text": "证据不足，无法形成结构化结论"
+        },
+        "confidence": 0.08,
+        "adviceMode": "analysis_only",
+        "claims": []
+      }
+    }
+  ]
+}

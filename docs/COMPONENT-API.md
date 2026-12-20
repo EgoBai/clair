@@ -391,29 +391,21 @@ const SafeChart = withErrorBoundary(KLineChart, { name: 'KLineChart' });
 const reports = getErrorReports(); // ErrorReport[]
 ```
 
-### 图表主题系统 (`utils/chartTheme.ts`)
+### 图表主题系统 (`frontend/src/styles/chart-theme.ts`)
+
+图表主题的当前真源是 `frontend/src/styles/chart-theme.ts`。生产代码直接读取导出的常量，仓库中没有 `utils/chartTheme.ts` 的主题管理器。
 
 ```typescript
-import { chartThemeManager, LIGHT_THEME, DARK_THEME, getKLineChartTheme, getMAColor } from '@/utils/chartTheme';
+import { CHART_COLORS, KLINE_CONFIG, TOOLTIP_DARK } from '@/styles/chart-theme';
 
-// 获取当前主题
-const theme = chartThemeManager.get();
-
-// 切换主题
-chartThemeManager.set(DARK_THEME);
-
-// 监听主题变化
-const unsub = chartThemeManager.subscribe((newTheme) => {
-  chartRef.current?.setOption({ backgroundColor: newTheme.colors.bg });
-});
-
-// 获取K线配色
-const klineStyle = getKLineChartTheme(isUp); // { color, borderColor, itemStyle }
-
-// 获取MA颜色
-const ma5Color = getMAColor(0); // '#F59E0B'
-const ma10Color = getMAColor(1); // '#3B82F6'
+const lineColor = CHART_COLORS.accent;
+const risingColor = CHART_COLORS.up;
+const fallingColor = CHART_COLORS.down;
+const klineStyle = KLINE_CONFIG.itemStyle;
+const tooltipStyle = TOOLTIP_DARK;
 ```
+
+主题切换、`LIGHT_THEME`、`DARK_THEME`、`chartThemeManager`、`getKLineChartTheme` 和 `getMAColor` 属于旧文档 API，不能在新代码中引用。
 
 ### 图表性能优化 (`utils/chartPerformance.ts`)
 
@@ -466,5 +458,6 @@ import { ErrorBoundary, ThemeProvider, EmptySearch, Skeletons } from '@/componen
 import { useWebSocket, useKeyboardShortcuts, useDebounce } from '@/hooks';
 
 // 工具函数
-import { formatPrice, chartThemeManager, sampleLTTB } from '@/utils';
+import { formatPrice } from '@/utils';
+import { CHART_COLORS } from '@/styles/chart-theme';
 ```

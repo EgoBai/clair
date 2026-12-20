@@ -22,6 +22,8 @@
     "data:close": "cd backend && node --import tsx src/cli/close.ts",
     "data:catchup": "cd backend && node --import tsx src/cli/catchup.ts",
     "data:validate": "cd backend && node --import tsx ../scripts/guard/data-freshness.ts --window 12 --max-lag 0 --require-coverage",
+    "eval:score": "cd backend && npm run eval:score",
+    "eval:dry-run": "cd backend && npm run eval:dry-run",
     "guard:honesty": "node scripts/guard/honesty-scan.mjs"
   },
   "keywords": [

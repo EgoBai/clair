@@ -20,15 +20,18 @@
 import 'dotenv/config';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { initDatabase, db } from '../src/db/dbFactory';
-import { profitTruth } from './profitTruth';
+import type { db as databaseProxy } from '../src/db/dbFactory';
 import { loadEvalSet, scoreCase, judgeSelfCheck, SCORER_VERSION, type EvalCase, type EvalAnswer } from './scorer';
+import { createEvalPreflight, parseEvalLimit, selectEvalCases } from './preflight';
 
-const API_BASE = process.env.EVAL_API_BASE || 'http://127.0.0.1:3001';
-const LIMIT = Number(process.env.EVAL_LIMIT || 0);
+const REQUESTED_API_BASE = process.env.EVAL_API_BASE || 'http://127.0.0.1:3001';
+const LIMIT = parseEvalLimit(process.env.EVAL_LIMIT);
+const DRY_RUN = process.env.EVAL_DRY_RUN === '1';
 const OUT = process.env.EVAL_OUT || join(__dirname, `report-${SCORER_VERSION}-${Date.now()}.json`);
 /** 回答原文入库上限：超出截断并置 answerTruncated=true（防报告体积爆炸，但保留可反查性） */
 const ANSWER_MAX_LEN = 2000;
+
+type EvaluationDatabase = typeof databaseProxy;
 
 interface TruthRow {
   pe_ratio: number | null;
@@ -45,15 +48,15 @@ interface TruthRow {
  *   null + AI 声明 unavailable → 诚实通过
  *   null + AI 给出具体数字     → 判编造
  */
-async function computeTruth(symbol: string, profit: number | null): Promise<TruthRow> {
+async function computeTruth(database: EvaluationDatabase, symbol: string, profit: number | null): Promise<TruthRow> {
   const empty: TruthRow = {
     pe_ratio: null, pb_ratio: null, change_percent: null,
     net_profit_yoy: profit, gross_margin: null, money_flow: null,
   };
   try {
-    const stock = await db.getStockBySymbol(symbol);
+    const stock = await database.getStockBySymbol(symbol);
     if (!stock) return empty;
-    const q = await db.connection('daily_quotes')
+    const q = await database.connection('daily_quotes')
       .where('stock_id', stock.id)
       .orderBy('trade_date', 'desc')
       .first();
@@ -73,7 +76,7 @@ async function computeTruth(symbol: string, profit: number | null): Promise<Trut
 }
 
 /** 调真实 /api/ai/chat，把 SSE 流拼成完整文本 */
-async function askLLM(c: EvalCase, observed:{id:string|null}): Promise<EvalAnswer | null> {
+async function askLLM(c: EvalCase, observed:{id:string|null}, apiBase: string): Promise<EvalAnswer | null> {
   try {
     const resp = await fetch(`${API_BASE}/api/ai/chat`, {
       method: 'POST',
@@ -133,14 +136,33 @@ async function askLLM(c: EvalCase, observed:{id:string|null}): Promise<EvalAnswe
 }
 
 async function main() {
+  const set = loadEvalSet();
+  const preflight = createEvalPreflight({
+    set,
+    limit: LIMIT,
+    outputPath: OUT,
+    apiBase: API_BASE,
+    scorerVersion: SCORER_VERSION,
+    dryRun: DRY_RUN,
+  });
+  console.log(`评测预检: ${preflight.evalSetVersion}，样本 ${preflight.selectedCases}/${preflight.totalCases}`);
+  console.log(`输出路径: ${preflight.outputPath}`);
+  if (DRY_RUN) {
+    console.log(JSON.stringify(preflight, null, 2));
+    return;
+  }
+
+  // 评测预检必须完全停在数据库模块之前。只有 live 模式才加载并初始化数据库，
+  // 避免 dry-run 因模块导入或连接池副作用触碰本机数据源。
+  const { initDatabase, db } = await import('../src/db/dbFactory');
+  const { profitTruth } = await import('./profitTruth');
   await initDatabase();
   const {rows:audit}=await db.connection.raw(readFileSync(join(__dirname,'fundamental-audit.sql'),'utf8'));
   if (audit.length!==11 || audit.some((r:Record<string,string>)=>Number(r.universe)===0 ||
       Number(r.mismatch)!==0 || Number(r.incoherent)!==0 || Number(r.reasons_wrong)!==0)) {
     throw new Error('基本面审计未通过，停止评测，未请求模型');
   }
-  const set = loadEvalSet();
-  const cases = LIMIT > 0 ? set.cases.slice(0, LIMIT) : set.cases;
+  const cases = selectEvalCases(set.cases, LIMIT);
   console.log(`评测用例: ${cases.length} / ${set.cases.length}`);
   console.log(`LLM 端点: ${API_BASE}/api/ai/chat`);
 
@@ -153,7 +175,7 @@ async function main() {
     // 查询故障不能被算作“没有数据”，应先停止，避免误评。
     const evidence = await profitTruth(db.connection,s);
     financials.set(s,evidence);
-    truthCache.set(s, await computeTruth(s, evidence?.pct ?? null));
+    truthCache.set(s, await computeTruth(db, s, evidence?.pct ?? null));
   }
 
   const withTruth = symbols.filter((s) => truthCache.get(s)!.pe_ratio != null).length;
@@ -232,7 +254,7 @@ async function main() {
     cases: scored,
   };
 
-  writeFileSync(OUT, JSON.stringify(summary, null, 2), {encoding:'utf-8',flag:'wx'});
+  writeFileSync(preflight.outputPath, JSON.stringify(summary, null, 2), {encoding:'utf-8',flag:'wx'});
   console.log('\n=== 评测结果 ===');
   console.log(`引用覆盖率    ${(citation * 100).toFixed(1)}%  (标准 ≥90%)`);
   console.log(`数值错误率    ${(numErr * 100).toFixed(2)}%  (标准 ≤1%)`);
@@ -243,7 +265,7 @@ async function main() {
     `${summary.judgeSelfCheck.honestOkTrueWithAnyNumber} 条仍含数字（需人工反查）`,
   );
   console.log(`判据版本 ${summary.scorerVersion} / 评测集 ${summary.evalSetVersion}`);
-  console.log(`报告: ${OUT}`);
+  console.log(`报告: ${preflight.outputPath}`);
   process.exit(0);
 }
 

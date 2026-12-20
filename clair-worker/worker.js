@@ -4752,8 +4752,8 @@ function extractJsonObject(text) {
 // 全部打到 Worker；此前无路由 → 必 404。Worker 无 Express 后端可转发，故在此复用
 // callDeepSeek 同源的 DeepSeek 调用 + 真实行情（腾讯）注入，严格对齐 Express 契约：
 //   · body { message, context?:[{role,content}], stream?:boolean(默认true), symbol?, symbols? }
-//   · stream:false → JSON { success, dataSource, content, model, usage, timestamp }
-//   · stream:true  → SSE  data:{"content":...}\n\n … 终止帧 … data: [DONE]\n\n
+//   · stream:false → JSON { success, dataSource, evidenceId, quoteEvidenceId, content, model, usage, timestamp }
+//   · stream:true  → SSE data:{"content":...}\n\n … 终止帧含 dataSource/evidenceId/quoteEvidenceId … data: [DONE]\n\n
 //   · 失败一律 HTTP 200 + success:false + dataSource:'unavailable' + code + 中文 message，
 //     且**绝不携带 content**（前端 readSseFrame/readAiResponse 会把 warning 当正文的概率降到零）。
 
@@ -4782,16 +4782,58 @@ function chatQuoteAsOf(quoteTime) {
   return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
 }
 
+/**
+ * 以行情源、市场代码和源时间组成稳定证据标识。
+ * 同一快照可按该标识回查，缺少源时间时不能宣称 real。
+ */
+function chatQuoteEvidenceId(tencentKey, quoteTime) {
+  const key = String(tencentKey || '').trim().toLowerCase();
+  const stamp = String(quoteTime || '').trim();
+  return /^((sh|sz|bj)\d{6}):\d{14}$/.test(`${key}:${stamp}`)
+    ? `quote:${key}:${stamp}`
+    : null;
+}
+
 const AI_CHAT_UNAVAILABLE_MESSAGE = 'AI 对话服务暂时不可用，未生成任何回答，请稍后再试。';
-function aiChatUnavailableBody(error) {
+const AI_CHAT_EVIDENCE_UNSUPPORTED_MESSAGE = '当前服务无法核对所请求的固定基本面快照，请重新查询最新证据。';
+function aiChatUnavailableBody(error, quoteEvidenceId = null) {
   return {
     success: false,
     dataSource: 'unavailable',
     code: 'UPSTREAM_UNAVAILABLE',
     error: error || 'AI 服务暂时不可用',
     message: AI_CHAT_UNAVAILABLE_MESSAGE,
+    reason: AI_CHAT_UNAVAILABLE_MESSAGE,
+    evidenceId: null,
+    quoteEvidenceId,
     timestamp: new Date().toISOString(),
   };
+}
+
+function aiChatEvidenceUnsupportedResponse(stream) {
+  const body = {
+    success: false,
+    dataSource: 'unavailable',
+    code: 'EVIDENCE_UNSUPPORTED',
+    error: AI_CHAT_EVIDENCE_UNSUPPORTED_MESSAGE,
+    message: AI_CHAT_EVIDENCE_UNSUPPORTED_MESSAGE,
+    reason: AI_CHAT_EVIDENCE_UNSUPPORTED_MESSAGE,
+    evidenceId: null,
+    quoteEvidenceId: null,
+    timestamp: new Date().toISOString(),
+  };
+  if (!stream) return json(body, 409, { 'Cache-Control': 'no-store' });
+  const frame = { ...body, content: '', done: true };
+  return new Response(`data: ${JSON.stringify(frame)}\n\ndata: [DONE]\n\n`, {
+    status: 409,
+    headers: {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type',
+    },
+  });
 }
 
 /** 多轮消息版 DeepSeek 调用（callDeepSeek 只支持 system+user 两条，chat 需带 context 历史） */
@@ -4878,6 +4920,12 @@ async function handleAiChat(request, env) {
     return json({ success: false, error: 'Message is required', message: '请提供对话内容。' }, 400);
   }
   const stream = body.stream !== false;
+  const requestedEvidenceId = body.evidenceId == null ? '' : String(body.evidenceId).trim();
+  if (requestedEvidenceId) {
+    // Worker 没有 stock_fundamental_history，不能核对 Express 生成的固定快照。
+    // 在任何行情或模型调用前拒绝，避免回显未验证 ID 或把 live quote 当成固定证据。
+    return aiChatEvidenceUnsupportedResponse(stream);
+  }
   const context = Array.isArray(body.context) ? body.context.slice(-20) : [];
   const messages = context
     .filter(m => m && typeof m.content === 'string' && ['user', 'assistant', 'system'].includes(m.role))
@@ -4886,10 +4934,13 @@ async function handleAiChat(request, env) {
   // 个股上下文注入：优先显式 symbol，其次从自然语言识别；真实行情来自腾讯，
   // 缺失字段写「不可用」而非 0，且显式给出 asOf 与来源，禁止模型编造数值。
   let stockContext = '';
+  let quoteEvidenceId = null;
+  let evidenceReason = '未提供个股代码，未注入可回查行情证据。';
   try {
     const explicit = typeof body.symbol === 'string' && body.symbol.trim() ? body.symbol.trim() : null;
     const symbol = explicit || extractChatSymbol(message);
     if (symbol) {
+      evidenceReason = `未获得 ${symbol} 的可回查行情证据。`;
       const key = chatSymbolToTencentKey(symbol);
       let q = null;
       if (key) {
@@ -4897,6 +4948,10 @@ async function handleAiChat(request, env) {
         q = map[key] || null;
       }
       if (q && Number(q.price) > 0) {
+        quoteEvidenceId = chatQuoteEvidenceId(key, q.quoteTime);
+        if (!quoteEvidenceId) {
+          evidenceReason = '行情快照缺少可回查时间标识，不能标记为 real。';
+        }
         const fmt = (v, unit = '') => (v == null || v === '' || !Number.isFinite(Number(v)) || Number(v) <= 0 ? '不可用' : `${v}${unit}`);
         stockContext = `\n\n【当前股票真实行情】${q.name || symbol}(${q.symbol || symbol})`
           + `\n- 现价 ${fmt(q.price, '元')}，涨跌幅 ${fmt(q.changePercent, '%')}`
@@ -4910,13 +4965,18 @@ async function handleAiChat(request, env) {
     const symbols = Array.isArray(body.symbols) ? body.symbols.slice(0, 30).map(String) : [];
     if (symbols.length) {
       stockContext += `\n\n【用户自选股代码】${symbols.join('、')}（仅代码，未取得行情，不得据此推断涨跌）`;
+      if (!quoteEvidenceId) evidenceReason = '用户自选股行情未注入，未获得可回查行情证据。';
     }
   } catch (e) {
     // 数据注入失败不阻塞对话，但**不写任何伪造数值**。
+    quoteEvidenceId = null;
+    evidenceReason = '行情数据注入失败，未获得可回查证据。';
     console.warn('[ai/chat] 个股上下文注入失败:', e);
   }
 
   const system = `${stockContext}
+
+【证据状态】${quoteEvidenceId ? `可回查行情证据 ID：${quoteEvidenceId}` : evidenceReason}；无证据时不得将回答标为 real，也不得编造行情数值。
 
 你是澄观智能投顾的A股对话助手。请基于可用数据回答用户问题，必须遵守：
 1. 凡引用上方注入的数值（价格、PE、PB、市值、涨跌幅等），必须标注数据日期（asOf）与来源；标注为「不可用」或缺省的字段不得给出任何具体数值，也不得用行业常识估算后当成该股数据。
@@ -4930,11 +4990,17 @@ async function handleAiChat(request, env) {
   if (!stream) {
     try {
       const r = await callDeepSeekMessages(env, messages, { temperature: 0.7, maxTokens: 1200 });
-      return json({ success: true, dataSource: 'real', content: r.content, model: r.model, usage: r.usage, timestamp: new Date().toISOString() });
+      const dataSource = quoteEvidenceId ? 'real' : 'partial';
+      const evidenceFields = { evidenceId: null, quoteEvidenceId };
+      if (!quoteEvidenceId) Object.assign(evidenceFields, { reason: evidenceReason, message: evidenceReason });
+      return json({ success: true, dataSource, ...evidenceFields, content: r.content, model: r.model, usage: r.usage, timestamp: new Date().toISOString() }, 200, quoteEvidenceId ? {
+        'X-Clair-Quote-Evidence': quoteEvidenceId,
+        'Access-Control-Expose-Headers': 'X-Clair-Quote-Evidence',
+      } : {});
     } catch (e) {
       console.error('[ai/chat] 非流式失败:', e && e.message ? e.message : String(e));
       // 业务性降级：HTTP 200（前端 if(!res.ok) throw 会绕过 body 的诚实标注）。
-      return json(aiChatUnavailableBody('AI 对话失败: ' + (e && e.message ? e.message : String(e))), 200);
+      return json(aiChatUnavailableBody('AI 对话失败: ' + (e && e.message ? e.message : String(e)), quoteEvidenceId), 200);
     }
   }
 
@@ -4949,6 +5015,9 @@ async function handleAiChat(request, env) {
     code: 'UPSTREAM_UNAVAILABLE',
     error: 'AI 服务暂时不可用',
     message: AI_CHAT_UNAVAILABLE_MESSAGE,
+    reason: AI_CHAT_UNAVAILABLE_MESSAGE,
+    evidenceId: null,
+    quoteEvidenceId,
   });
   const sseBody = new ReadableStream({
     async start(controller) {
@@ -4962,7 +5031,10 @@ async function handleAiChat(request, env) {
           // 上游断流且无任何内容 → 结构化降级，绝不把半截流当成功。
           controller.enqueue(degradedFrame());
         } else {
-          controller.enqueue(frame({ content: '', done: true, dataSource: 'real' }));
+          const dataSource = quoteEvidenceId ? 'real' : 'partial';
+          const evidenceFields = { evidenceId: null, quoteEvidenceId };
+          if (!quoteEvidenceId) Object.assign(evidenceFields, { reason: evidenceReason, message: evidenceReason });
+          controller.enqueue(frame({ content: '', done: true, dataSource, ...evidenceFields }));
         }
       } catch (e) {
         console.error('[ai/chat] 流式失败:', e && e.message ? e.message : String(e));
@@ -4978,6 +5050,10 @@ async function handleAiChat(request, env) {
     headers: {
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-cache',
+      ...(quoteEvidenceId ? {
+        'X-Clair-Quote-Evidence': quoteEvidenceId,
+        'Access-Control-Expose-Headers': 'X-Clair-Quote-Evidence',
+      } : {}),
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
       'Access-Control-Allow-Headers': 'Content-Type',

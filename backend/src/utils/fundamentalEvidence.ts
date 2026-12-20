@@ -9,6 +9,12 @@ export const fundamentalJoin=`
     AND f.evidence->>'date'=dq.trade_date::text
     AND (f.evidence->>'close')::numeric=dq.close_price
     AND (f.evidence->>'cap')::numeric IS NOT DISTINCT FROM dq.market_cap
+    AND (f.evidence->'report'->>'NOTICE_DATE')::date IS NOT NULL
+    AND (f.evidence->'report'->>'NOTICE_DATE')::date <= dq.trade_date
+    AND (f.evidence->'balance'->>'NOTICE_DATE')::date IS NOT NULL
+    AND (f.evidence->'balance'->>'NOTICE_DATE')::date <= dq.trade_date
+    AND (f.evidence->'report'->>'UPDATE_DATE' IS NULL
+      OR (f.evidence->'report'->>'UPDATE_DATE')::date <= dq.trade_date)
     AND (f.evidence->>'fetchedAt')::timestamptz<=CURRENT_TIMESTAMP
     AND dq.trade_date <= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai')::date
     AND f.evidence_id IS NOT NULL

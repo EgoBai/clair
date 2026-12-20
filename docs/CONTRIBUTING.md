@@ -12,39 +12,37 @@
 
 ```bash
 # 克隆仓库
-git clone <repo-url>
-cd a-stock-website
-
-# 安装后端依赖
-cd backend/src && npm install
-
-# 安装前端依赖
-cd frontend && npm install
+git clone <repo-url> Clair
+cd Clair
 
 # 安装根目录工具
-cd .. && npm install
+npm install
+
+# 安装后端依赖
+cd backend && npm install
+
+# 安装前端依赖
+cd ../frontend && npm install
 ```
 
 ### 启动开发环境
 
 ```bash
-# 启动数据库 (需提前创建数据库)
-psql -U postgres -c "CREATE DATABASE a_stock_db;"
+# 配置本机 PostgreSQL 和 backend/.env
+# 数据库表由应用现有启动/迁移通路维护，仓库没有 db:init 或 db:seed 脚本
 
-# 初始化数据库表
-cd backend/src && npm run db:init
+# 从仓库根目录同时启动后端（端口 3001）和前端（端口 5173）
+npm run dev
 
-# 启动后端 (端口 3001)
-cd backend/src && npm run dev
-
-# 启动前端 (端口 5173)
-cd frontend && npm run dev
+# 也可以分别启动
+npm run dev:backend
+npm run dev:frontend
 ```
 
 ## 项目结构
 
 ```
-a-stock-website/
+Clair/
 ├── backend/src/           # 后端 Express + TypeScript
 │   ├── api/               # API 路由
 │   ├── middleware/         # 中间件 (验证、限流、安全)
@@ -110,17 +108,18 @@ docs(readme): 更新安装说明
 
 ### 分支策略
 
-- `main` - 生产分支，只接受 PR merge
-- `develop` - 开发主分支
-- `feature/*` - 功能分支
+- `main` - 当前主工作树与集成基线
+- `feature/*` - 需要独立 worktree 的功能变更
 - `fix/*` - 修复分支
-- `hotfix/*` - 紧急修复
+- `chore/*` - 文档、工具和维护变更
+
+提交、推送、Pages 展示、Worker 部署和生产写入分别判断。不要把分支名称当成已经授权发布。
 
 ### 测试
 
 ```bash
 # 运行后端测试
-cd backend/src && npm test
+cd backend && npm test
 
 # 运行前端测试
 cd frontend && npm test
@@ -129,7 +128,7 @@ cd frontend && npm test
 cd frontend && npx playwright test
 
 # 测试覆盖率
-cd backend/src && npm test -- --coverage
+cd backend && npm test -- --coverage
 ```
 
 **测试覆盖率目标**: 80%+

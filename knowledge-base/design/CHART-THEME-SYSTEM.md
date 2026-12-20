@@ -67,26 +67,19 @@ ChartThemeManager (单例)
 ## 使用方式
 
 ```tsx
-// 组件中获取主题
-import { chartThemeManager, getKLineChartTheme } from '@/utils/chartTheme';
+// 组件中读取当前图表主题
+import { CHART_COLORS, KLINE_CONFIG } from '@/styles/chart-theme';
 
-// 监听主题变化
-useEffect(() => {
-  return chartThemeManager.subscribe((theme) => {
-    chartRef.current?.setOption({ ... });
-  });
-}, []);
-
-// 获取K线配色
-const klineTheme = getKLineChartTheme(isUp); // isUp: 是否上涨
-// klineTheme.itemStyle → { color, borderColor, borderWidth }
+const risingColor = CHART_COLORS.up;
+const fallingColor = CHART_COLORS.down;
+const klineStyle = KLINE_CONFIG.itemStyle;
 ```
 
 ## 扩展指南
 
-1. 新增主题：在 `chartTheme.ts` 中添加新主题定义
-2. 新增指标配色：扩展 `ChartTheme.indicators` 接口
-3. 自定义主题色：覆盖 `theme.colors` 对应字段
+1. 先在 `frontend/src/styles/chart-theme.ts` 中确认现有语义是否可以复用
+2. 新增颜色时扩展 `CHART_COLORS`，并补充使用方测试
+3. 不要重新引入 `utils/chartTheme.ts`、`chartThemeManager` 或旧主题对象
 
 ## 参考
 

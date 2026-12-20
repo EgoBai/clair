@@ -1,6 +1,6 @@
 # AI 回答如何验收
 
-`offline-eval-set.json` 提供固定问题，`scorer.ts` 负责评分。`run-eval.ts` 会查数据库并向 API 发送真实请求。文件名中的 offline 仅指题集。默认新建含判据版本和时间的报告，拒绝覆盖已有文件。`last-report.json` 保留原样。该报告是历史样本，不代表当前模型、行情和字段口径。
+`offline-eval-set.json` 提供固定问题，`scorer.ts` 负责评分。`run-eval.ts` 的默认模式会查数据库并向 API 发送真实请求。文件名中的 offline 仅指题集。默认新建含判据版本和时间的报告，拒绝覆盖已有文件。`last-report.json` 保留原样。该报告是历史样本，不代表当前模型、行情和字段口径。
 
 2.1.0 将 Q03 对照独立查询的本机快照。只接受与归母净利润同比直接关联的百分数、正确方向、报告期和来源。缺失时仍检验拒答。题集不变。旧报告按原可见字段重放，不得用后补快照改分。
 
@@ -8,7 +8,15 @@
 
 ## 不调用模型的起点
 
-在无密钥和无真实 .env 的隔离副本中，从 backend 运行 `./node_modules/.bin/vitest run src/__tests__/evalScorer.test.ts`。核对 `computeTruth`、评分器、API 可见的字段和历史失败样本。原始数据、回答内容、人工标签三者独立，禁止用模型自己的回答生成真值。
+在无密钥和无真实 `.env` 的隔离副本中，先运行不接触数据库、网络和报告文件的预检。
+
+```bash
+cd backend
+EVAL_DRY_RUN=1 EVAL_LIMIT=20 EVAL_OUT="$(mktemp -d)/preflight.json" \
+  ./node_modules/.bin/tsx eval/run-eval.ts
+```
+
+预检只输出评测集版本、样本边界、输出路径，并明确 `databaseAccess:false`、`modelRequests:0`、`reportWritten:false`。输出路径已存在或父目录不存在时会在任何数据库初始化前失败。随后运行 `./node_modules/.bin/vitest run src/__tests__/evalScorer.test.ts src/__tests__/evalRunnerPreflight.test.ts`，核对 `computeTruth`、评分器、API 可见的字段和历史失败样本。原始数据、回答内容、人工标签三者独立，禁止用模型自己的回答生成真值。
 
 ## 有预算及外发授权后
 

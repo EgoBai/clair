@@ -2551,11 +2551,15 @@ async function callAiChat(body, env) {
 // 桩 DeepSeek（流式/非流式）+ 腾讯行情；捕获 system 提示以验证个股上下文与 asOf 注入。
 async function withStubbedAiChatFetch(fn, opts = {}) {
   const original = globalThis.fetch;
-  const captured = { system: '', user: '', deepSeekBody: null };
+  const captured = { system: '', user: '', deepSeekBody: null, quoteRequests: 0 };
   const reply = opts.reply || '这是基于真实行情的测试回答。数据日期 2026-11-04（来源：腾讯实时行情）。以上为AI分析，不构成投资建议。';
+  const quoteMode = opts.quoteMode || 'normal';
   globalThis.fetch = async function (input, init) {
     const u = String(input);
     if (u.startsWith('https://qt.gtimg.cn/q=')) {
+      captured.quoteRequests++;
+      if (quoteMode === 'missing') return new Response('', { status: 200 });
+      if (quoteMode === 'failure') throw new Error('quote fixture failed');
       const syms = u.slice('https://qt.gtimg.cn/q='.length).split(',').filter(Boolean);
       return new Response(Buffer.from(syms.map((sym) => fakeQuoteLine(sym)).join('\n'), 'latin1'), { status: 200 });
     }
@@ -2614,22 +2618,93 @@ await test('缺 message：400 + success:false（客户端错误，不是数据�
   assert.equal(body.success, false);
 });
 
-await test('有 key + 桩 DeepSeek（stream:false）：success:true + dataSource:real + content', async () => {
+await test('pinned 64 位快照 + stream:false：409 unavailable，不回显 ID，也不调用行情或 LLM', async () => {
+  await withStubbedAiChatFetch(async (captured) => {
+    const pinned = 'a'.repeat(64);
+    const res = await callAiChat({ message: '你好', symbol: '600519', evidenceId: pinned, stream: false }, { DEEPSEEK_API_KEY: 'test-key' });
+    assert.equal(res.status, 409);
+    const body = await res.json();
+    assert.equal(body.success, false);
+    assert.equal(body.dataSource, 'unavailable');
+    assert.equal(body.code, 'EVIDENCE_UNSUPPORTED');
+    assert.equal(body.evidenceId, null, 'Worker 无法核验时不得回显 pinned ID');
+    assert.ok(typeof body.reason === 'string' && body.reason.length > 0, '必须说明固定快照不可核验');
+    assert.equal(captured.quoteRequests, 0, '固定快照被拒绝时不得请求腾讯行情');
+    assert.equal(captured.deepSeekBody, null, '固定快照被拒绝时不得调用 DeepSeek');
+    assert.equal(res.headers.get('X-Clair-Evidence'), null);
+  });
+});
+
+await test('pinned 64 位快照 + stream:true：409 SSE unavailable 终止帧，不回显 ID，也不调用上游', async () => {
+  await withStubbedAiChatFetch(async (captured) => {
+    const pinned = 'b'.repeat(64);
+    const res = await callAiChat({ message: '你好', symbol: '600519', evidenceId: pinned, stream: true }, { DEEPSEEK_API_KEY: 'test-key' });
+    assert.equal(res.status, 409);
+    assert.match(res.headers.get('content-type') || '', /text\/event-stream/);
+    const text = await res.text();
+    const frames = text.split('\n\n').filter(Boolean).map((f) => f.replace(/^data: /, ''));
+    const failure = frames.map((f) => f === '[DONE]' ? null : JSON.parse(f)).find((o) => o?.done);
+    assert.equal(failure?.success, false);
+    assert.equal(failure?.dataSource, 'unavailable');
+    assert.equal(failure?.code, 'EVIDENCE_UNSUPPORTED');
+    assert.equal(failure?.evidenceId, null, 'SSE 不得回显 pinned ID');
+    assert.ok(typeof failure?.reason === 'string' && failure.reason.length > 0, 'SSE 必须说明固定快照不可核验');
+    assert.ok(text.endsWith('data: [DONE]\n\n'), 'SSE 失败必须以 [DONE] 结束');
+    assert.equal(captured.quoteRequests, 0, '固定快照被拒绝时不得请求腾讯行情');
+    assert.equal(captured.deepSeekBody, null, '固定快照被拒绝时不得调用 DeepSeek');
+    assert.equal(res.headers.get('X-Clair-Evidence'), null);
+  });
+});
+
+await test('有 key + 个股行情证据 + 桩 DeepSeek（stream:false）：success:true + real + quoteEvidenceId', async () => {
   await withStubbedAiChatFetch(async () => {
-    const res = await callAiChat({ message: '你好', stream: false }, { DEEPSEEK_API_KEY: 'test-key' });
+    const res = await callAiChat({ message: '你好', symbol: '600519', stream: false }, { DEEPSEEK_API_KEY: 'test-key' });
     assert.equal(res.status, 200);
     const body = await res.json();
     assert.equal(body.success, true);
     assert.equal(body.dataSource, 'real');
+    assert.equal(body.evidenceId, null, '实时行情不得冒充固定快照 evidenceId');
+    assert.match(body.quoteEvidenceId || '', /^quote:sh600519:20261104150000$/, '真实行情成功必须带独立可回查行情证据 ID');
+    assert.equal(res.headers.get('X-Clair-Evidence'), null, '实时行情不得使用固定快照响应头');
+    assert.equal(res.headers.get('X-Clair-Quote-Evidence'), body.quoteEvidenceId, '行情响应头应使用独立证据头');
     assert.ok(typeof body.content === 'string' && body.content.length > 0, 'content 必须是真实 AI 文本');
     assert.ok(body.timestamp != null);
   });
 });
 
+await test('有 key + 无个股行情：LLM 成功只能 partial，必须说明证据缺失且不能标 real', async () => {
+  await withStubbedAiChatFetch(async () => {
+    const res = await callAiChat({ message: '999999 的市盈率是多少？', symbol: '999999', stream: false }, { DEEPSEEK_API_KEY: 'test-key' });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.success, true);
+    assert.equal(body.dataSource, 'partial');
+    assert.equal(body.evidenceId, null);
+    assert.ok(typeof body.reason === 'string' && body.reason.length > 0, '必须给出证据缺失原因');
+    assert.notEqual(body.dataSource, 'real');
+  }, { quoteMode: 'missing' });
+});
+
+await test('行情注入失败 + 有 key：LLM 成功只能 partial，必须说明注入失败', async () => {
+  await withStubbedAiChatFetch(async () => {
+    const res = await callAiChat({ message: '600519 的市盈率是多少？', symbol: '600519', stream: false }, { DEEPSEEK_API_KEY: 'test-key' });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.success, true);
+    assert.equal(body.dataSource, 'partial');
+    assert.equal(body.evidenceId, null);
+    assert.ok(typeof body.reason === 'string' && /注入失败/.test(body.reason), '必须说明行情注入失败');
+  }, { quoteMode: 'failure' });
+});
+
 await test('个股上下文注入：识别 600519 → 系统提示含真实行情 asOf 与来源，禁止编造', async () => {
   await withStubbedAiChatFetch(async (captured) => {
-    const res = await callAiChat({ message: '600519 的市盈率是多少？', stream: false }, { DEEPSEEK_API_KEY: 'test-key' });
+    const res = await callAiChat({ message: '600519 的市盈率是多少？', symbol: '600519', stream: false }, { DEEPSEEK_API_KEY: 'test-key' });
     assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.dataSource, 'real');
+    assert.equal(body.evidenceId, null, '实时行情不得冒充固定快照 evidenceId');
+    assert.match(body.quoteEvidenceId || '', /^quote:sh600519:20261104150000$/);
     assert.ok(captured.system.includes('600519'), '系统提示应注入识别到的个股');
     assert.ok(captured.system.includes('asOf'), '系统提示应含 asOf 取整日期');
     assert.ok(captured.system.includes('2026-11-04'), 'asOf 应取行情快照真实交易日，不是自然日');
@@ -2655,26 +2730,43 @@ await test('stream:true（无 key）：200 text/event-stream + 降级帧(success
   assert.ok(!/DEEPSEEK_API_KEY|Cloudflare|环境变量/.test(obj.message || ''), '降级文案不得泄露运维指令');
 });
 
-await test('stream:true（有 key + 桩流式 LLM）：逐帧 data:{"content":...} + real 终止帧 + [DONE]', async () => {
+await test('stream:true（有 key + 个股行情证据 + 桩流式 LLM）：逐帧 content + real 终止帧带 quoteEvidenceId + [DONE]', async () => {
   await withStubbedAiChatFetch(async () => {
-    const res = await callAiChat({ message: '你好', stream: true }, { DEEPSEEK_API_KEY: 'test-key' });
+    const res = await callAiChat({ message: '你好', symbol: '600519', stream: true }, { DEEPSEEK_API_KEY: 'test-key' });
     assert.equal(res.status, 200);
     assert.match(res.headers.get('content-type') || '', /text\/event-stream/);
     const text = await res.text();
     const frames = text.split('\n\n').filter(Boolean).map((f) => f.replace(/^data: /, ''));
     assert.ok(frames.includes('[DONE]'), '必须以 [DONE] 结束');
     const contents = [];
-    let realDone = false;
+    let realDone;
     for (const f of frames) {
       if (f === '[DONE]') continue;
       const o = JSON.parse(f);
       if (o.content) contents.push(o.content);
-      if (o.done && o.dataSource === 'real') realDone = true;
+      if (o.done && o.dataSource === 'real') realDone = o;
     }
     assert.ok(contents.length >= 1, '至少要有 1 帧 content');
     assert.ok(contents.join('').includes('测试回答'), '前端按 data:{"content":...} 逐帧解析并累加');
-    assert.equal(realDone, true, '成功终止帧应标注 dataSource:real');
+    assert.equal(realDone?.dataSource, 'real', '成功终止帧应标注 dataSource:real');
+    assert.equal(realDone?.evidenceId, null, 'SSE 行情不得冒充固定快照 evidenceId');
+    assert.match(realDone?.quoteEvidenceId || '', /^quote:sh600519:20261104150000$/, 'SSE 成功终止帧必须带独立行情证据 ID');
+    assert.equal(res.headers.get('X-Clair-Evidence'), null, 'SSE 行情不得使用固定快照响应头');
+    assert.equal(res.headers.get('X-Clair-Quote-Evidence'), realDone.quoteEvidenceId, 'SSE 响应头应使用独立证据头');
   });
+});
+
+await test('stream:true（有 key + 无个股行情）：终止帧只能 partial 并说明证据缺失', async () => {
+  await withStubbedAiChatFetch(async () => {
+    const res = await callAiChat({ message: '999999 的市盈率是多少？', symbol: '999999', stream: true }, { DEEPSEEK_API_KEY: 'test-key' });
+    const text = await res.text();
+    const frames = text.split(String.fromCharCode(10).repeat(2)).filter(Boolean).map((f) => f.replace(/^data: /, ''));
+    const done = frames.map((f) => f === '[DONE]' ? null : JSON.parse(f)).find((o) => o?.done);
+    assert.equal(done?.dataSource, 'partial');
+    assert.equal(done?.evidenceId, null);
+    assert.ok(typeof done?.reason === 'string' && done.reason.length > 0, '终止帧必须说明证据缺失原因');
+    assert.ok(text.endsWith('data: [DONE]' + String.fromCharCode(10).repeat(2)), '必须以 [DONE] 结束');
+  }, { quoteMode: 'missing' });
 });
 
 console.log('\n部署入口一致性');

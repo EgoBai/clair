@@ -81,8 +81,10 @@ curl http://localhost:3001/api/ai/health
 ## Git 工作流
 
 ### 分支策略
-- `main`: 生产分支，自动部署
-- 开发在main上直接commit（单人项目）
+- `main` 是当前主工作树与集成基线
+- 展示和 Worker 是否部署由各自工作流与授权决定
+- 并行开发使用登记的独立 worktree，集成前逐项核对差异
+- 不把分支名称、提交或工作流配置当成已获生产发布授权
 
 ### Commit规范
 ```
@@ -95,10 +97,11 @@ test: 测试
 chore: 杂项
 ```
 
-### auto-sync陷阱
-- 仓库有launchd每30min自动commit+push
-- 子Agent推送前用 `git log` 确认最新commit
-- 不要用 `git pull --rebase` 可能冲突
+### 同步与定时边界
+- 当前本机定时入口是 `com.clair.local.catchup`，工作日收盘后运行 `scripts/dev/launchd-catchup.sh`，用途是本机行情追补与审计
+- GitHub Actions 的采集、Pages 展示和 Worker 部署各有独立工作流，是否触发以工作流文件和实际回执为准
+- 仓库没有自动 commit 或自动 push 约定。Agent 推送前先核对 `git status -sb`、`git log`、目标分支和用户授权
+- 不要把历史自动化记忆当成当前调度状态，也不要在未授权时运行推送、部署或生产写入
 
 ## 多Agent协议
 
