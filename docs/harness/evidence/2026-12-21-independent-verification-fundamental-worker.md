@@ -16,7 +16,7 @@
 | `clair-worker/worker.js` | `5508cc3b4d1d31c5359eb5606fb47b9dc2ba37412a18364bef9b04438b3a2718` |
 | `clair-worker/test/worker-contract.test.mjs` | `5bfe78768f7894f2435145ef60df9cf8df6824c549b6522aff46db02c4a735fe` |
 
-差异范围：4 文件，+195 / -16。以上快照保留在本复验工作树未暂存状态，便于核对；本报告提交不包含这些生产改动，避免与主改方重复提交同一任务。
+差异范围：4 文件，+195 / -16。逐文件 sha256 与原始补丁见同目录 `2026-12-21-verified-snapshot-fundamental-worker.patch`（sha256 `3ce5c7dd4ec999c68d86b92b96154f59ce66e96193b17e0494c964bf35bb18da`）。本报告不直接包含这些生产改动，避免与主改方重复提交同一任务。
 
 ## 正向结果
 
