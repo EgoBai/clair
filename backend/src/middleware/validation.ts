@@ -29,11 +29,13 @@ const stockSymbolSchema = Joi.object({
 const financialsQuerySchema = Joi.object({
   symbol: Joi.string().max(20).pattern(/^[a-zA-Z0-9.]*$/).optional(),
   periods: Joi.number().integer().min(1).max(10).default(4),
+  asOf: Joi.date().iso().optional(),
 });
 const financialsTrendsQuerySchema = Joi.object({
   symbol: Joi.string().max(20).pattern(/^[a-zA-Z0-9.]*$/).optional(),
   metric: Joi.string().valid('roe', 'roa', 'netMargin', 'grossMargin', 'currentRatio', 'debtToAssetRatio', 'eps', 'revenueGrowth', 'profitGrowth').default('roe'),
   periods: Joi.number().integer().min(1).max(12).default(8),
+  asOf: Joi.date().iso().optional(),
 });
 
 const quoteQuerySchema = Joi.object({

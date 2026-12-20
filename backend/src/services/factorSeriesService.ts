@@ -61,11 +61,11 @@ function fmt(v: number, digits: number): number {
  * @param periods 年报期数（默认 8）
  * 任一真实源失败 / 无数据 → 抛 FactorSeriesUnavailableError（不伪造）。
  */
-export async function getFactorSeries(symbol: string, periods: number = 8): Promise<FactorSeriesResult> {
+export async function getFactorSeries(symbol: string, periods: number = 8, asOf?: string): Promise<FactorSeriesResult> {
   // 1. 财务指标（年报口径，报告期倒序）
   let indicators;
   try {
-    indicators = await getFinancialIndicators(symbol, periods, 'annual');
+    indicators = await getFinancialIndicators(symbol, periods, 'annual', asOf);
   } catch (e) {
     if (e instanceof FinancialsUnavailableError) {
       throw new FactorSeriesUnavailableError(e.message);
@@ -88,6 +88,9 @@ export async function getFactorSeries(symbol: string, periods: number = 8): Prom
   }
 
   const { dates, prices } = kline;
+  const cutoff = asOf ?? new Date(Date.now() + 28800000).toISOString().slice(0, 10);
+  const visibleDates = dates.filter((date) => date <= cutoff);
+  const visiblePrices = prices.slice(dates.length - visibleDates.length);
 
   // 3. 逐期推导（indicators 为倒序，先按倒序产出再翻转为升序）
   const out: FactorSeriesPeriod[] = [];
@@ -97,11 +100,11 @@ export async function getFactorSeries(symbol: string, periods: number = 8): Prom
     const availableAfter=[ind.disclosedOn,ind.revisedOn || ind.disclosedOn].sort()[1];
     const index=dates.findIndex(d=>d>availableAfter);
     // 日级披露无盘中时间。首根即在披露后时无法证明中间没有截去的行情。
-    if (index<=0 || dates[index]>new Date(Date.now()+28800000).toISOString().slice(0,10)) continue;
-    const close=prices[index];
+    if (index<=0 || visibleDates[index]>cutoff) continue;
+    const close=visiblePrices[index];
     if (!(close>0)) continue;
     out.push({
-      date:dates[index],reportDate:ind.reportDate,availableAfter,
+      date:visibleDates[index],reportDate:ind.reportDate,availableAfter,
       ep: fmt(ind.eps / close, 6),
       bp: fmt(ind.bps / close, 6),
       roe: fmt(ind.roe, 2),

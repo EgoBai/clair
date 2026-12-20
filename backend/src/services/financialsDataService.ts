@@ -161,14 +161,14 @@ function negate(a: Amount): Amount {
 function ratio(a: Amount, b: Amount, scale=100): Amount {
   return a === null || b === null || b<=0 ? null : fmt(a*scale/b);
 }
-function validPeriod(row: Record<string,unknown>, key:string) {
+function validPeriod(row: Record<string,unknown>, key:string, asOf?: string) {
   const date=String(row[key] || '').slice(0,10);
-  const now=new Date(Date.now()+28800000).toISOString().slice(0,10);
+  const cutoff=asOf ?? new Date(Date.now()+28800000).toISOString().slice(0,10);
   const valid=(s:string)=>/^\d{4}-\d{2}-\d{2}$/.test(s) && Number.isFinite(Date.parse(s)) && new Date(s).toISOString().startsWith(s);
-  return valid(date) && date<=now && ['NOTICE_DATE','UPDATE_DATE'].every(k=>{
+  return valid(date) && date<=cutoff && ['NOTICE_DATE','UPDATE_DATE'].every(k=>{
     if (row[k]===undefined) return true;
     const d=String(row[k]).slice(0,10);
-    return valid(d) && d>=date && d<=now;
+    return valid(d) && d>=date && d<=cutoff;
   });
 }
 
@@ -213,6 +213,7 @@ export async function getFinancialIndicators(
   symbol: string,
   periods: number,
   type: 'annual' | 'all' = 'annual',
+  asOf?: string,
 ): Promise<FinancialIndicator[]> {
   const { secucode } = normalizeSymbol(symbol);
   const pageSize = Math.max(periods * 4 + 4, 12); // 多取以覆盖年报筛选
@@ -231,7 +232,7 @@ export async function getFinancialIndicators(
   if (!Array.isArray(rows) || rows.length === 0) {
     throw new FinancialsUnavailableError(`未获取到 ${symbol} 的财务指标数据`);
   }
-  let filtered = rows.filter(r=>validPeriod(r,'REPORTDATE') && (!r.SECUCODE || r.SECUCODE===secucode))
+  let filtered = rows.filter(r=>validPeriod(r,'REPORTDATE', asOf) && (!r.SECUCODE || r.SECUCODE===secucode))
     .sort((a,b)=>String(b.REPORTDATE).localeCompare(String(a.REPORTDATE)));
   if (type === 'annual') filtered = filtered.filter((r) => r.DATEMMDD === '年报' && String(r.REPORTDATE).slice(5,10)==='12-31');
   return filtered.slice(0, periods).map((r) => {
@@ -354,8 +355,8 @@ export interface CashFlow {
 }
 
 /** 取最近 N 个年报报告期（YYYY-12-31），基于指标源的真实报告期列表 */
-async function getAnnualDates(symbol: string, periods: number): Promise<string[]> {
-  const indicators = await getFinancialIndicators(symbol, periods, 'annual');
+async function getAnnualDates(symbol: string, periods: number, asOf?: string): Promise<string[]> {
+  const indicators = await getFinancialIndicators(symbol, periods, 'annual', asOf);
   return indicators.map((i) => i.reportDate).filter((d) => /^\d{4}-12-31$/.test(d));
 }
 
@@ -479,6 +480,7 @@ async function fetchStatementRows(
   emCode: string,
   date: string,
   companyType: number,
+  asOf?: string,
 ): Promise<any[]> {
   let json: any;
   try {
@@ -491,7 +493,7 @@ async function fetchStatementRows(
     throw new FinancialsUnavailableError(e instanceof Error ? e.message : '财报源请求失败');
   }
   const rows = json?.data;
-  return Array.isArray(rows) ? rows.filter(row=>validPeriod(row,'REPORT_DATE')
+  return Array.isArray(rows) ? rows.filter(row=>validPeriod(row,'REPORT_DATE', asOf)
     && String(row.REPORT_DATE).slice(0,10)===date && (!row.SECURITY_CODE || row.SECURITY_CODE===emCode.slice(2))) : [];
 }
 
@@ -500,12 +502,13 @@ async function fetchStatement<T>(
   kind: StatementKind,
   periods: number,
   mapper: (symbol: string, r: any) => T,
+  asOf?: string,
 ): Promise<T[]> {
   const { emCode, digits } = normalizeSymbol(symbol);
   const endpoint = STATEMENT_ENDPOINT[kind];
   let dates: string[];
   try {
-    dates = await getAnnualDates(symbol, periods);
+    dates = await getAnnualDates(symbol, periods, asOf);
   } catch (e) {
     if (e instanceof FinancialsUnavailableError) throw e;
     throw new FinancialsUnavailableError(e instanceof Error ? e.message : '报告期获取失败');
@@ -547,7 +550,7 @@ async function fetchStatement<T>(
   // 某期无数据则跳过（诚实，不补伪造），也不再跨类型回退（类型已定案，换类型只会是空）。
   if (want.length > 1) {
     const rest = await Promise.all(
-      want.slice(1).map((d) => fetchStatementRows(endpoint, emCode, d, companyTypeUsed as number)),
+      want.slice(1).map((d) => fetchStatementRows(endpoint, emCode, d, companyTypeUsed as number, asOf)),
     );
     rest.forEach((rows) => {
       if (rows.length > 0) out.push(mapper(symbol, rows[0]));
@@ -556,16 +559,16 @@ async function fetchStatement<T>(
   return out;
 }
 
-export async function getBalanceSheet(symbol: string, periods: number): Promise<BalanceSheet[]> {
-  return fetchStatement(symbol, 'balance-sheet', periods, mapBalanceSheet);
+export async function getBalanceSheet(symbol: string, periods: number, asOf?: string): Promise<BalanceSheet[]> {
+  return fetchStatement(symbol, 'balance-sheet', periods, mapBalanceSheet, asOf);
 }
 
-export async function getIncomeStatement(symbol: string, periods: number): Promise<IncomeStatement[]> {
-  return fetchStatement(symbol, 'income-statement', periods, mapIncomeStatement);
+export async function getIncomeStatement(symbol: string, periods: number, asOf?: string): Promise<IncomeStatement[]> {
+  return fetchStatement(symbol, 'income-statement', periods, mapIncomeStatement, asOf);
 }
 
-export async function getCashFlow(symbol: string, periods: number): Promise<CashFlow[]> {
-  return fetchStatement(symbol, 'cash-flow', periods, mapCashFlow);
+export async function getCashFlow(symbol: string, periods: number, asOf?: string): Promise<CashFlow[]> {
+  return fetchStatement(symbol, 'cash-flow', periods, mapCashFlow, asOf);
 }
 
 // ==================== 汇总 ====================
@@ -601,12 +604,12 @@ export interface FinancialSummary {
  * 获取财务汇总（最新年报）：三大报表 + 关键指标。
  * 任一源失败时整体抛出 FinancialsUnavailableError，由路由层降级。
  */
-export async function getFinancialSummary(symbol: string): Promise<FinancialSummary> {
+export async function getFinancialSummary(symbol: string, asOf?: string): Promise<FinancialSummary> {
   const [balanceArr, incomeArr, cashArr, indicatorArr] = await Promise.all([
-    getBalanceSheet(symbol, 1),
-    getIncomeStatement(symbol, 1),
-    getCashFlow(symbol, 1),
-    getFinancialIndicators(symbol, 1, 'annual'),
+    asOf ? getBalanceSheet(symbol, 1, asOf) : getBalanceSheet(symbol, 1),
+    asOf ? getIncomeStatement(symbol, 1, asOf) : getIncomeStatement(symbol, 1),
+    asOf ? getCashFlow(symbol, 1, asOf) : getCashFlow(symbol, 1),
+    asOf ? getFinancialIndicators(symbol, 1, 'annual', asOf) : getFinancialIndicators(symbol, 1, 'annual'),
   ]);
   const ind = indicatorArr[0] ?? null;
   const period = ind?.reportDate || '';

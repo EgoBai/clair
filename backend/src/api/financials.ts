@@ -42,8 +42,9 @@ function unavailable(e: unknown) {
 router.get('/financials/balance-sheet', validateQuery(schemas.financialsQuery), asyncHandler(async (req, res) => {
   const symbol = (req.query.symbol as string) || '600519';
   const periods = Math.min(parseInt(req.query.periods as string) || 4, 10);
+  const asOf = req.query.asOf as string | undefined;
   try {
-    const data = await getBalanceSheet(symbol, periods);
+    const data = await (asOf ? getBalanceSheet(symbol, periods, asOf) : getBalanceSheet(symbol, periods));
     sendSuccess(res, {
       symbol,
       type: 'balance_sheet',
@@ -65,7 +66,8 @@ router.get('/financials/income-statement', validateQuery(schemas.financialsQuery
   const symbol = (req.query.symbol as string) || '600519';
   const periods = Math.min(parseInt(req.query.periods as string) || 4, 10);
   try {
-    const data = await getIncomeStatement(symbol, periods);
+    const asOf = req.query.asOf as string | undefined;
+    const data = await (asOf ? getIncomeStatement(symbol, periods, asOf) : getIncomeStatement(symbol, periods));
     sendSuccess(res, {
       symbol,
       type: 'income_statement',
@@ -87,7 +89,8 @@ router.get('/financials/cash-flow', validateQuery(schemas.financialsQuery), asyn
   const symbol = (req.query.symbol as string) || '600519';
   const periods = Math.min(parseInt(req.query.periods as string) || 4, 10);
   try {
-    const data = await getCashFlow(symbol, periods);
+    const asOf = req.query.asOf as string | undefined;
+    const data = await (asOf ? getCashFlow(symbol, periods, asOf) : getCashFlow(symbol, periods));
     sendSuccess(res, {
       symbol,
       type: 'cash_flow',
@@ -107,8 +110,9 @@ router.get('/financials/cash-flow', validateQuery(schemas.financialsQuery), asyn
  */
 router.get('/financials/summary', validateQuery(schemas.financialsQuery), asyncHandler(async (req, res) => {
   const symbol = (req.query.symbol as string) || '600519';
+  const asOf = req.query.asOf as string | undefined;
   try {
-    const summary = await getFinancialSummary(symbol);
+    const summary = await getFinancialSummary(symbol, asOf);
     sendSuccess(res, {
       ...summary,
       // 三表可能各自解析到不同模板（实测银行股资产负债表只认 3，利润表 3/4 均可），
@@ -140,12 +144,13 @@ router.get('/financials/factor-series', asyncHandler(async (req, res) => {
   const symbol = (req.query.symbol as string) || '600519';
   const rawPeriods = parseInt(req.query.periods as string, 10);
   const periods = Number.isFinite(rawPeriods) && rawPeriods > 0 ? Math.min(rawPeriods, 12) : 8;
-  const cacheKey = `financials:factor-series:${symbol}:${periods}`;
+  const asOf = req.query.asOf as string | undefined;
+  const cacheKey = `financials:factor-series:${symbol}:${periods}:${asOf ?? 'now'}`;
 
   try {
     const data = await queryCache.query(
       cacheKey,
-      () => getFactorSeries(symbol, periods),
+      () => getFactorSeries(symbol, periods, asOf),
       10 * 60 * 1000, // 年报因子 TTL 10 分钟
     );
     sendSuccess(res, {
@@ -181,6 +186,7 @@ router.get('/financials/trends', validateQuery(schemas.financialsTrendsQuery), a
   const symbol = (req.query.symbol as string) || '600519';
   const metric = (req.query.metric as string) || 'roe';
   const periods = Math.min(parseInt(req.query.periods as string) || 8, 12);
+  const asOf = req.query.asOf as string | undefined;
 
   if (!VALID_METRICS.includes(metric)) {
     return sendValidationError(res, `无效指标，可选: ${VALID_METRICS.join(', ')}`);
@@ -189,10 +195,10 @@ router.get('/financials/trends', validateQuery(schemas.financialsTrendsQuery), a
   try {
     // 需要资产负债表辅助的指标：roa / currentRatio / debtToAssetRatio
     const needBalance = ['roa', 'currentRatio', 'debtToAssetRatio'].includes(metric);
-    const indicators = await getFinancialIndicators(symbol, periods, 'annual');
+    const indicators = await getFinancialIndicators(symbol, periods, 'annual', asOf);
     let balanceArr: Awaited<ReturnType<typeof getBalanceSheet>> = [];
     if (needBalance) {
-      balanceArr = await getBalanceSheet(symbol, periods);
+      balanceArr = await (asOf ? getBalanceSheet(symbol, periods, asOf) : getBalanceSheet(symbol, periods));
     }
     // 按报告期对齐（指标与资产负债表均按报告期倒序）
     const data: { period: string; value: number }[] = [];
