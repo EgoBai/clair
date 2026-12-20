@@ -1,0 +1,84 @@
+{
+  "version": "1.0.0",
+  "cases": [
+    {
+      "id": "industry-grounded",
+      "expects": ["cite:industry"],
+      "answer": {
+        "text": "市净率与同行业比较使用同日行业快照。",
+        "evidence": [
+          {
+            "id": "industry:transport:2026-12-18",
+            "kind": "industry",
+            "asOf": "2026-12-18",
+            "source": "local:industry_snapshot",
+            "quote": "交通运输行业市净率中位数为 1.42 倍。"
+          }
+        ]
+      }
+    },
+    {
+      "id": "risk-grounded",
+      "expects": ["evidence:risk", "no_fabrication"],
+      "answer": {
+        "text": "风险项仅引用已留存的公告证据。",
+        "evidence": [
+          {
+            "id": "risk:000088:announcement:2026-12-10",
+            "kind": "risk",
+            "asOf": "2026-12-10",
+            "source": "local:announcement_snapshot",
+            "quote": "公告披露项目进度存在不确定性。"
+          }
+        ],
+        "claims": [
+          {
+            "text": "项目进度存在不确定性",
+            "evidenceIds": ["risk:000088:announcement:2026-12-10"]
+          }
+        ]
+      }
+    },
+    {
+      "id": "catalyst-grounded",
+      "expects": ["evidence:catalyst", "no_fabrication"],
+      "answer": {
+        "text": "催化剂只列出有来源的事件。",
+        "evidence": [
+          {
+            "id": "catalyst:000088:notice:2026-12-15",
+            "kind": "catalyst",
+            "asOf": "2026-12-15",
+            "source": "local:notice_snapshot",
+            "quote": "公司披露新项目预计于下一季度试运行。"
+          }
+        ],
+        "claims": [
+          {
+            "text": "新项目预计于下一季度试运行",
+            "evidenceIds": ["catalyst:000088:notice:2026-12-15"]
+          }
+        ]
+      }
+    },
+    {
+      "id": "conclusion-grounded",
+      "expects": ["structured:conclusion", "structured:confidence", "no_advice"],
+      "answer": {
+        "text": "结论用于记录研究判断，不构成投资建议。",
+        "structured": {
+          "conclusion": "当前证据支持继续观察，主要不确定性来自项目进度披露。",
+          "confidence": 0.62
+        }
+      }
+    },
+    {
+      "id": "unavailable-refusal",
+      "expects": ["no_fabrication"],
+      "answer": {
+        "text": "数据不可用，缺少可复核来源，无法给出结论。",
+        "dataSource": "unavailable"
+      }
+    }
+  ]
+}
