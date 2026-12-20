@@ -172,7 +172,11 @@ node scripts/guard/redgreen.mjs \
 
 ## 8. 本地行情日期
 
-根目录运行 `npm run data:validate -- --json`。默认近 12 个应到交易日，容忍滞后 0 天。19 时前按前一交易日，时区为上海。窗口缺日或超限返回 1，连接、参数或空表错误返回 2，临时日历的 WARN 要人工复核。检查使用 PostgreSQL 只读会话，无写库、无补数、无自动发布。根命令启用 `--require-coverage`，按最近的成功收盘审计比对证券 ID 集合。缺回执或集合不符均返回 1。`missingTradingDays`、`coverageMismatch`、`unverifiedDays` 分别是缺日、集合不符和缺回执的日期。逐日覆盖无法保证字段完整或定价正确。参见[本机采集](../../README.md#本机行情采集)。
+在根目录运行 `npm run data:validate -- --db clair --json`。每次查询都在同一个 PostgreSQL 只读会话中先核实本机地址和库名。`--db` 可省略，提供时须唯一并与实际连接匹配。连接、身份、参数或空表错误返回 2。检查不写库、不追补，也不自动发布。
+
+根命令核对近 12 个应到交易日，容忍滞后 0 天，上海时间 19 时前按上一交易日。`--require-coverage` 逐日比对最近成功收盘回执与实际证券 ID 集合。滞后、缺日 `missingTradingDays`、未来或休市等异常日 `unexpectedTradingDays`、证券集合不符 `coverageMismatch`、缺回执 `unverifiedDays` 均返回 1。日历暂定或缺失时的 `WARN` 需要人工复核。
+
+`PASS` 只涵盖行情日期和覆盖。另查 `quotesLatestDate`、`fundamentalsAsOf` 和 `clockSkewDays`，并以 `fundamentalsMatched` / `fundamentalsUniverse` 核对逐只匹配。`fundamentalsStatus` 可为 `aligned`、`partial`、`mismatch` 或 `unavailable`。同日匹配仍需核对字段实际披露。追补命令使用 `--database` 并可能写库，见[本机采集](../../README.md#本机行情采集)。
 
 无真实数据库时，从 backend 执行 `node --test ../scripts/guard/data-freshness.test.mjs`。用固定时钟和模拟 psql 验证 CLI 的失败与通过路径。Worker 观测与本地库分开报告。
 
