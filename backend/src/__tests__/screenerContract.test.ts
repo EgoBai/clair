@@ -56,7 +56,7 @@ describe('GET /api/screener/templates（静态模板目录）', () => {
     expect(res.body.dataSource).toBe('unavailable');
     expect(res.body.data.dataSource).toBe('unavailable');
     expect(res.body.data.message).toContain('静态策略模板目录');
-    expect(res.body.data.message).toContain('不含任何行情数据');
+    expect(res.body.data.message).toContain('不含行情数据或选股结果');
   });
 
   it('预设模板齐全：total 等于 presets 数，五个分类都在', async () => {
