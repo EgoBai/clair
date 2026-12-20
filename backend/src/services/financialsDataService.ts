@@ -165,10 +165,10 @@ function validPeriod(row: Record<string,unknown>, key:string, asOf?: string) {
   const date=String(row[key] || '').slice(0,10);
   const cutoff=asOf ?? new Date(Date.now()+28800000).toISOString().slice(0,10);
   const valid=(s:string)=>/^\d{4}-\d{2}-\d{2}$/.test(s) && Number.isFinite(Date.parse(s)) && new Date(s).toISOString().startsWith(s);
-  return valid(date) && date<=cutoff && ['NOTICE_DATE','UPDATE_DATE'].every(k=>{
+  return valid(date) && date <= cutoff && ['NOTICE_DATE','UPDATE_DATE'].every(k=>{
     if (row[k]===undefined) return true;
     const d=String(row[k]).slice(0,10);
-    return valid(d) && d>=date && d<=cutoff;
+    return valid(d) && d>=date && d <= cutoff;
   });
 }
 
