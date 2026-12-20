@@ -87,10 +87,13 @@ describe('GET /api/screener/fields 字段元数据诚实契约', () => {
     }
   });
 
-  it('仍保持 unavailable 静态目录口径与去重分类', async () => {
+  it('数据库列定义不可探测时，目录逐字段说明不可用原因，不伪装成正常目录', async () => {
     const res = await request(makeApp()).get('/api/screener/fields');
     expect(res.body.dataSource).toBe('unavailable');
     const cats = res.body.data.categories;
     expect(new Set(cats).size).toBe(cats.length);
+    expect(res.body.data.fields.every((field: any) => field.available === false)).toBe(true);
+    expect(res.body.data.fields.every((field: any) => String(field.unavailableReason).length > 0)).toBe(true);
+    expect(res.body.unavailableReason).toContain('列定义');
   });
 });

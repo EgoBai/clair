@@ -855,16 +855,35 @@ router.get('/screener/indicator-conditions', async (_req: Request, res: Response
     signal: val.signal,
   }));
 
-  res.json({
-    success: true,
-    data: {
-      indicators,
-      fields: Object.entries(FIELD_MAP).map(([field, dbCol]) => ({
+  // 只探测列定义，不读取股票行。字段目录因此能解释旧模板缺列，且不会因打开面板扫全库。
+  try {
+    const schema = await getAdvancedSchema();
+    const fields = Object.entries(FIELD_MAP).map(([field, dbColumn]) => {
+      const available = columnExists(dbColumn, schema);
+      return {
         field,
-        dbColumn: dbCol,
-      })),
-    },
-  });
+        dbColumn,
+        available,
+        unavailableReason: available ? undefined : '字段对应的数据列在当前数据库中不存在，条件无法评估',
+      };
+    });
+    const unsupportedFields = fields.filter((field) => !field.available).map((field) => field.field);
+    const dataSource: HonestDataSource = unsupportedFields.length === 0 ? 'real' : 'partial';
+    sendHonest(res, dataSource, { indicators, fields, unsupportedFields },
+      unsupportedFields.length ? `当前数据库缺少 ${unsupportedFields.join('、')}，对应条件不可评估` : undefined);
+  } catch {
+    const fields = Object.entries(FIELD_MAP).map(([field, dbColumn]) => ({
+      field,
+      dbColumn,
+      available: false,
+      unavailableReason: '无法探测数据库列定义，字段可用性未知',
+    }));
+    sendHonest(res, 'unavailable', {
+      indicators,
+      fields,
+      unsupportedFields: fields.map((field) => field.field),
+    }, '数据库列定义不可用，指标条件目录无法确认可用性');
+  }
 });
 
 /**

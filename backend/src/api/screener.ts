@@ -809,16 +809,39 @@ router.get('/screener/templates', catalogAuth, async (req: Request, res: Respons
     ...customs,
   ];
 
-  // 诚实契约：这是**静态策略模板目录**，是代码内置的配置定义，
-  // 不含任何行情数据、不含任何选股结果。故标 'unavailable' 并在 message
-  // 说明性质，避免前端把它当成「真实选股产出」（与 backtest/presets 同口径）。
-  // 此前该端点顶层与 data 内均无 dataSource（qa 蜂群 P2-⑨）。
+  // 目录本身仍是静态定义，不含行情结果。但为旧模板附上列探测结果，
+  // 用户在点击运行前即可知道哪些条件会因缺列而不可评估。
+  let templatesWithAvailability = allTemplates;
+  try {
+    const schema = await getScreenerSchema();
+    templatesWithAvailability = allTemplates.map((template) => {
+      const unsupportedFields = template.conditions
+        .filter((condition) => !FIELD_MAP[condition.field] || !columnExists(FIELD_MAP[condition.field], schema))
+        .map((condition) => condition.field)
+        .filter((field, index, fields) => fields.indexOf(field) === index);
+      return {
+        ...template,
+        availability: unsupportedFields.length === 0 ? 'available' : 'unavailable',
+        unsupportedFields,
+        unavailableReason: unsupportedFields.length
+          ? `筛选字段 ${unsupportedFields.join('、')} 在数据库中不存在，运行时不会伪装成正常无命中`
+          : undefined,
+      };
+    });
+  } catch {
+    templatesWithAvailability = allTemplates.map((template) => ({
+      ...template,
+      availability: 'unknown',
+      unsupportedFields: template.conditions.map((condition) => condition.field),
+      unavailableReason: '无法探测数据库列定义，运行时会明示字段可用性',
+    }));
+  }
   sendHonest(res, 'unavailable', {
-    presets,
-    customs,
+    presets: templatesWithAvailability.filter((template) => presets.some((preset) => preset.id === template.id)),
+    customs: templatesWithAvailability.filter((template) => customs.some((custom) => custom.id === template.id)),
     categories: ['value', 'growth', 'momentum', 'technical', 'income'],
     total: allTemplates.length,
-    message: '静态策略模板目录：代码内置的筛选条件定义，不含任何行情数据或选股结果',
+    message: '静态策略模板目录附带字段列探测结果，不含行情数据或选股结果；运行结果以模板接口的 dataSource 为准',
   });
 });
 
@@ -960,15 +983,42 @@ router.delete('/screener/templates/:id', authMiddleware, customTemplates.remove)
  * GET /api/screener/fields
  */
 router.get('/screener/fields', async (_req: Request, res: Response) => {
-  // 诚实契约：这是**可筛选字段的元数据目录**（字段名/类型/可用运算符），
-  // 是筛选器的配置定义，不是行情数据。标 'unavailable' + 说明性质，
-  // 与 /screener/templates 及 backtest/presets 同口径（qa 蜂群 P2-⑨）。
-  sendHonest(res, 'unavailable', {
-    fields: FIELD_META,
-    operators: OPERATORS,
-    categories: [...new Set(FIELD_META.map(f => f.category))],
-    message: '可筛选字段元数据目录：筛选器的字段与运算符定义，不含任何行情数据',
-  });
+  // 目录只探测列定义，不读取行情行，避免每次打开字段选择器扫描全库。
+  // available 表示字段可被查询，valueCoverage 留给实际筛选响应的 coverage。
+  try {
+    const schema = await getScreenerSchema();
+    const fields = FIELD_META.map((meta) => {
+      const mapped = FIELD_MAP[meta.field];
+      const available = Boolean(mapped && columnExists(mapped, schema));
+      return {
+        ...meta,
+        available,
+        unavailableReason: available ? undefined : '字段对应的数据列在当前数据库中不存在，筛选时不会伪装成正常无命中',
+      };
+    });
+    const unavailable = fields.filter((field) => !field.available);
+    const dataSource: HonestDataSource = unavailable.length === 0 ? 'real' : 'partial';
+    sendHonest(res, dataSource, {
+      fields,
+      operators: OPERATORS,
+      categories: [...new Set(FIELD_META.map(f => f.category))],
+      message: '可筛选字段目录仅探测数据库列定义，不含行情数据；字段值覆盖率以筛选响应为准',
+      unsupportedFields: unavailable.map((field) => field.field),
+    }, unavailable.length ? `当前数据库缺少 ${unavailable.map((field) => field.field).join('、')}，对应条件不可评估` : undefined);
+  } catch {
+    const fields = FIELD_META.map((meta) => ({
+      ...meta,
+      available: false,
+      unavailableReason: '无法探测数据库列定义，字段可用性未知，筛选时会明示原因',
+    }));
+    sendHonest(res, 'unavailable', {
+      fields,
+      operators: OPERATORS,
+      categories: [...new Set(FIELD_META.map(f => f.category))],
+      message: '无法探测数据库列定义，未将字段缺失伪装成正常无命中',
+      unsupportedFields: FIELD_META.map((field) => field.field),
+    }, '数据库列定义不可用，字段目录无法确认可用性');
+  }
 });
 
 /**

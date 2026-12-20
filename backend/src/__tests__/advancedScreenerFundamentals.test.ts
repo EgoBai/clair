@@ -481,6 +481,7 @@ describe('高级筛选器 · indicator-conditions 字段映射指向 stock_funda
     // 行情列保持 dq.*
     expect(map.pe_ratio).toBe('dq.pe_ratio');
     expect(map.price).toBe('dq.close_price');
+    expect(res.body.data.fields.find((field: any) => field.field === 'roe')).toMatchObject({ available: true });
   });
 });
 
