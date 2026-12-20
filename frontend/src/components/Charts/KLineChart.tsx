@@ -9,6 +9,7 @@ import ReactECharts from 'echarts-for-react';
 import echarts from '@/utils/echarts';
 import dayjs from 'dayjs';
 import { TOOLTIP_DARK, KLINE_CONFIG, EXPORT_CONFIG, CHART_COLORS } from '../../styles/chart-theme';
+import { hasMissingTradingDay } from '../../utils/indicatorCalc';
 
 export interface KLineData {
   tradeDate: string;
@@ -102,7 +103,7 @@ const KLineChart = React.memo<KLineChartProps>(({
     const maDataSets: Map<number, (number | null)[]> = new Map();
     if (showMA) {
       for (const period of maLines) {
-        const maValues = calculateMA(data.map(d => d.close), period);
+        const maValues = calculateMA(data.map(d => d.close), period, dates);
         maDataSets.set(period, maValues);
         maSeries.push({
           name: `MA${period}`,
@@ -117,7 +118,7 @@ const KLineChart = React.memo<KLineChartProps>(({
 
     // 布林带 BOLL (MA20 ± 2σ)
     const bollSeries: LineSeriesOption[] = [];
-    const bollMid = calculateMA(data.map(d => d.close), 20);
+    const bollMid = calculateMA(data.map(d => d.close), 20, dates);
     const bollUpper: (number | null)[] = [];
     const bollLower: (number | null)[] = [];
     for (let i = 0; i < data.length; i++) {
@@ -125,7 +126,8 @@ const KLineChart = React.memo<KLineChartProps>(({
         bollUpper.push(null); bollLower.push(null);
       } else {
         let sumSq = 0, count = 0;
-        for (let j = Math.max(0, i - 19); j <= i; j++) {
+        const segmentStart = findSegmentStart(i, dates);
+        for (let j = Math.max(segmentStart, i - 19); j <= i; j++) {
           sumSq += Math.pow(data[j].close - bollMid[i]!, 2);
           count++;
         }
@@ -189,7 +191,7 @@ const KLineChart = React.memo<KLineChartProps>(({
     const emaSeries: LineSeriesOption[] = [];
     if (showEMA) {
       for (const period of emaLines) {
-        const emaValues = calculateEMA(data.map(d => d.close), period);
+        const emaValues = calculateEMA(data.map(d => d.close), period, dates);
         emaSeries.push({
           name: `EMA${period}`,
           type: 'line',
@@ -496,10 +498,17 @@ const KLineChart = React.memo<KLineChartProps>(({
 
 // === 工具函数 ===
 
-function calculateMA(prices: number[], period: number): (number | null)[] {
+function findSegmentStart(index: number, dates: string[]): number {
+  let start = index;
+  while (start > 0 && !hasMissingTradingDay(dates[start - 1], dates[start])) start -= 1;
+  return start;
+}
+
+function calculateMA(prices: number[], period: number, dates: string[] = []): (number | null)[] {
   const result: (number | null)[] = [];
   for (let i = 0; i < prices.length; i++) {
-    if (i < period - 1) {
+    const segmentStart = dates.length === prices.length ? findSegmentStart(i, dates) : 0;
+    if (i - segmentStart < period - 1) {
       result.push(null);
     } else {
       let sum = 0;
@@ -510,13 +519,14 @@ function calculateMA(prices: number[], period: number): (number | null)[] {
   return result;
 }
 
-function calculateEMA(prices: number[], period: number): (number | null)[] {
+function calculateEMA(prices: number[], period: number, dates: string[] = []): (number | null)[] {
   const result: (number | null)[] = [];
   const multiplier = 2 / (period + 1);
   for (let i = 0; i < prices.length; i++) {
-    if (i < period - 1) {
+    const segmentStart = dates.length === prices.length ? findSegmentStart(i, dates) : 0;
+    if (i - segmentStart < period - 1) {
       result.push(null);
-    } else if (i === period - 1) {
+    } else if (i === segmentStart + period - 1) {
       let sum = 0;
       for (let j = 0; j < period; j++) sum += prices[i - j];
       result.push(parseFloat((sum / period).toFixed(2)));

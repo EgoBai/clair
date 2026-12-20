@@ -7,6 +7,17 @@
  */
 
 import type { IndicatorPoint } from '../types/charts';
+import { isTradingDay } from './tradingCalendarEngine';
+
+export interface IndicatorContinuity {
+  status: 'complete' | 'partial';
+  reason?: 'missing-day';
+  message?: string;
+}
+
+export type IndicatorPointWithContinuity = IndicatorPoint & {
+  continuity?: IndicatorContinuity;
+};
 
 export interface IndicatorInput {
   date: string;
@@ -318,7 +329,7 @@ function calcATR(highs: number[], lows: number[], closes: number[]): (number | n
 
 // ===================== 主入口 =====================
 
-export function computeIndicatorSeries(kline: IndicatorInput[]): IndicatorPoint[] {
+function computeIndicatorSegment(kline: IndicatorInput[]): IndicatorPointWithContinuity[] {
   const n = kline.length;
   const opens = kline.map(k => k.open);
   const highs = kline.map(k => k.high);
@@ -342,7 +353,7 @@ export function computeIndicatorSeries(kline: IndicatorInput[]): IndicatorPoint[
   const bias24 = calcBIAS(closes, 24);
   const atr = calcATR(highs, lows, closes);
 
-  const result: IndicatorPoint[] = new Array(n);
+  const result: IndicatorPointWithContinuity[] = new Array(n);
   for (let i = 0; i < n; i++) {
     result[i] = {
       date: kline[i].date,
@@ -375,6 +386,41 @@ export function computeIndicatorSeries(kline: IndicatorInput[]): IndicatorPoint[
       bias24: bias24[i] ?? undefined,
       atr: atr[i] ?? undefined,
     };
+  }
+  return result;
+}
+
+export function hasMissingTradingDay(previous: string, current: string): boolean {
+  const cursor = new Date(`${previous}T00:00:00Z`);
+  const end = new Date(`${current}T00:00:00Z`);
+  cursor.setUTCDate(cursor.getUTCDate() + 1);
+  while (cursor < end) {
+    const date = cursor.toISOString().slice(0, 10);
+    if (isTradingDay(date)) return true;
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+  }
+  return false;
+}
+
+export function computeIndicatorSeries(kline: IndicatorInput[]): IndicatorPointWithContinuity[] {
+  if (kline.length === 0) return [];
+
+  const result: IndicatorPointWithContinuity[] = [];
+  let segmentStart = 0;
+  for (let i = 1; i <= kline.length; i += 1) {
+    const atEnd = i === kline.length;
+    if (!atEnd && !hasMissingTradingDay(kline[i - 1].date, kline[i].date)) continue;
+
+    const segment = computeIndicatorSegment(kline.slice(segmentStart, i));
+    if (segmentStart > 0 && segment.length > 0) {
+      segment[0].continuity = {
+        status: 'partial',
+        reason: 'missing-day',
+        message: '行情存在缺失交易日，指标已在缺口后重置窗口',
+      };
+    }
+    result.push(...segment);
+    segmentStart = i;
   }
   return result;
 }

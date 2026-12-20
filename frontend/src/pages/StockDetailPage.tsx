@@ -174,6 +174,8 @@ const StockDetailPage: React.FC = () => {
   const fmtNum = (v?: number | null, digits = 2) =>
     v === null || v === undefined || !Number.isFinite(Number(v)) ? '—' : Number(v).toFixed(digits);
 
+  const indicatorContinuity = indicatorSeries.find(point => point.continuity?.status === 'partial')?.continuity;
+
   const formatLargeNumber = (num?: number | null) => {
     if (num === null || num === undefined || !Number.isFinite(Number(num))) return '—';
     if (!num && num !== 0) return '-';
@@ -860,6 +862,14 @@ const StockDetailPage: React.FC = () => {
             style={{ marginBottom: 12, borderRadius: 8, border: `1px solid ${BORDER}` }}
           >
             <Suspense fallback={<Skeleton active paragraph={{ rows: 4 }} />}>
+              {indicatorContinuity && (
+                <Alert
+                  type="warning"
+                  showIcon
+                  message={indicatorContinuity.message || '行情存在缺失交易日，指标已按连续区间分别计算'}
+                  style={{ marginBottom: 8 }}
+                />
+              )}
               <IndicatorPanel data={indicatorSeries} loading={klineLoading} />
             </Suspense>
           </Card>
