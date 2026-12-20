@@ -103,7 +103,7 @@ node scripts/guard/reachability.mjs
 (cd backend && ./node_modules/.bin/tsc --noEmit && npm test && npm run build:prod)
 (cd frontend && ./node_modules/.bin/tsc --noEmit && npm test && npm run guard)
 npm run lint
-node clair-worker/test/worker-contract.test.mjs
+node --require ./clair-worker/test/block-network.cjs clair-worker/test/worker-contract.test.mjs
 (cd frontend && npm run typecheck:e2e && ./node_modules/.bin/playwright test --project=chromium --retries=0)
 ```
 

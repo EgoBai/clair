@@ -84,7 +84,7 @@
 | N0-3 缺口可见（进行中：接口/全局提示已交付） | 接口/页面暴露最新有效交易日、应到日与缺几日已落地（`/api/data/freshness` + AppLayout 全局提示；见 N1-5）。**剩余：跨缺口停用连续收益/多日指标并提示** | 缺口夹具（删 12-17/18）接口 FAIL 列出 2 个缺日、e2e 3/3 看到缺口提示；多日计算停用待续 |
 | N0-4 审计覆盖 ✅（连续真实日归 N0-5） | realtime/close 两路径都写 `collection_logs`（source=tencent/tencent_close、status、records_count、duration_ms、error_message、details：sessionDates/skipReason 或 window/days/sha256）；失败也如实记（tencent_close/failed）；实时失败/审计失败不阻断收盘 | 隔离库实测：close success 10,362（window 12-17/18）、failed 0 写入 737,782ms、realtime skipped（already_verified，37,224ms）；单测 `collectionAudit` 15 + `collectionRun` 10；连续 n 日真实回执待 N0-5 |
 | N0-5 五日观察 | 12-19 起连续 5 个应到日 19:05 后 `data:validate` PASS（补数不计入观察） | 当前真实回执 0/5；预计 12-21–25 每日 19:05 后核验，补数不计入观察 |
-| N0-6 基本面同日快照 | 仅手动刷新，不加入轮询；行情最新 2026-12-18、基本面快照截至 2026-12-16 | 同日匹配 `fundamentalsMatched=0/5181`，`fundamentalsStatus=mismatch` 时停用受影响字段并显示原因 |
+| N0-6 基本面同日快照 | 仅手动刷新，不加入轮询；行情最新 2026-12-18、基本面快照截至 2026-12-16；隔离夹具复验已拒绝行情日后的 NOTICE_DATE，提交 `dc6c0f706588d80a8b6ad5022128bc6f9a024b9a` 待独立复核 | 同日匹配 `fundamentalsMatched=0/5181`，`fundamentalsStatus=mismatch` 时停用受影响字段并显示原因；夹具 6/6 通过，真实源未外联 |
 
 
 > 集成状态（2026-12-20）：旧在途说明（N0-2/N0-4 采集域、N0-3/N1-5 分支）均已合入 main 并独立复验，在途保留撤销；N0-3 剩余「跨缺口停用连续计算」仍开放。
