@@ -15,6 +15,7 @@ import { authMiddleware } from '../middleware/auth';
 import { validateBody, schemas } from '../middleware/validation';
 
 import { sendHonest, type HonestDataSource } from '../utils/apiResponse';
+import { readFundamentalFreshness, type FundamentalFreshness } from '../services/fundamentalFreshness';
 /**
  * 诚实数据契约发送器（本文件统一出口）：顶层 dataSource 与 data 内同源。
  *
@@ -340,6 +341,37 @@ const FIELD_MAP: Record<string, string> = {
   eps: 'f.eps',
 };
 
+function isFundamentalField(field: string): boolean {
+  return FIELD_MAP[field]?.startsWith('f.') ?? false;
+}
+
+function hasUsableFundamentalClock(clock: FundamentalFreshness | null): boolean {
+  return Boolean(
+    clock &&
+    clock.quotesLatestDate &&
+    clock.fundamentalsAsOf &&
+    clock.quotesLatestDate === clock.fundamentalsAsOf &&
+    (clock.fundamentalsStatus === 'aligned' || clock.fundamentalsStatus === 'partial'),
+  );
+}
+
+function fundamentalClockReason(clock: FundamentalFreshness | null): string {
+  if (!clock) return '无法读取基本面快照日与行情最新日，基本面字段暂不可评估';
+  return `基本面快照日 ${clock.fundamentalsAsOf ?? '未知'} 与行情最新日 ${clock.quotesLatestDate ?? '未知'} 不一致或无法核验，相关字段已停用`;
+}
+
+function blockedFundamentalFields(
+  conditions: ScreenerCondition[],
+  clock: FundamentalFreshness | null,
+  requestedFields: string[] = [],
+): Set<string> {
+  // 旧测试桩没有 raw 查询能力时不改变既有字段契约。真实连接查询失败会返回非 null 的 unavailable 结果。
+  if (!clock || hasUsableFundamentalClock(clock)) return new Set();
+  return new Set([
+    ...(conditions ?? []).map((condition) => condition.field),
+    ...requestedFields,
+  ].filter(isFundamentalField));
+}
 
 
 // 字段目录中的来源和定义与 AI 和表单共用。
@@ -449,13 +481,21 @@ function columnExists(dbField: string, schema: ScreenerSchema): boolean {
  * AND 语义下整个结果恒空，但响应仍标 dataSource:'real'，
  * 用户无法区分「没有符合条件的股票」与「这个字段根本不存在」。
  */
-function collectUnsupportedFields(conditions: ScreenerCondition[], schema: ScreenerSchema): string[] {
+function collectUnsupportedFields(
+  conditions: ScreenerCondition[],
+  schema: ScreenerSchema,
+  blockedFields: Set<string> = new Set(),
+  requestedFields: string[] = [],
+): string[] {
   const out: string[] = [];
   for (const cond of conditions ?? []) {
     if (!cond || typeof cond.field !== 'string') continue;
     const dbField = FIELD_MAP[cond.field];
-    const unsupported = !dbField || !columnExists(dbField, schema);
+    const unsupported = blockedFields.has(cond.field) || !dbField || !columnExists(dbField, schema);
     if (unsupported && !out.includes(cond.field)) out.push(cond.field);
+  }
+  for (const field of requestedFields) {
+    if (blockedFields.has(field) && !out.includes(field)) out.push(field);
   }
   return out;
 }
@@ -481,13 +521,15 @@ function decideScreenerHonesty(
   conditions: ScreenerCondition[],
   logic: 'and' | 'or',
   schema: ScreenerSchema,
+  blockedFields: Set<string> = new Set(),
+  requestedFields: string[] = [],
 ): ScreenerHonesty {
-  const unsupportedFields = collectUnsupportedFields(conditions, schema);
+  const unsupportedFields = collectUnsupportedFields(conditions, schema, blockedFields, requestedFields);
   if (unsupportedFields.length === 0) return { dataSource: 'real', unsupportedFields: [] };
 
   const hasSupported = (conditions ?? []).some((c) => {
     const dbField = c && typeof c.field === 'string' ? FIELD_MAP[c.field] : undefined;
-    return !!dbField && columnExists(dbField, schema);
+    return !blockedFields.has(c?.field ?? '') && !!dbField && columnExists(dbField, schema);
   });
   const list = unsupportedFields.join('、');
 
@@ -507,13 +549,16 @@ function decideScreenerHonesty(
 
 // ==================== 辅助函数 ====================
 
-function applyConditionToQuery(query: any, cond: ScreenerCondition, schema: ScreenerSchema): any {
+function applyConditionToQuery(
+  query: any,
+  cond: ScreenerCondition,
+  schema: ScreenerSchema,
+  blockedFields: Set<string> = new Set(),
+): any {
   const dbField = FIELD_MAP[cond.field];
   if (!dbField) return query;
-  // 真实库无此列 → 条件不可满足（AND 语义下整个结果为空）。
-  // ⚠️ 结果为空**不得**被当成「无符合条件的股票」：调用方必须用
-  // decideScreenerHonesty() 把这类字段计入 unsupportedFields 并降级 dataSource。
-  if (!columnExists(dbField, schema)) return query.whereRaw('1 = 0');
+  // 缺列或双时钟错位时，条件不可满足。调用方已在响应中说明原因。
+  if (blockedFields.has(cond.field) || !columnExists(dbField, schema)) return query.whereRaw('1 = 0');
 
   return filterBy(query, dbField, cond);
 }
@@ -532,18 +577,24 @@ function buildBaseQuery(schema: ScreenerSchema, connection: typeof db.connection
   return query.where('s.is_active', true);
 }
 
-function applyConditions(query: any, conditions: ScreenerCondition[], logic: 'and' | 'or', schema: ScreenerSchema): any {
+function applyConditions(
+  query: any,
+  conditions: ScreenerCondition[],
+  logic: 'and' | 'or',
+  schema: ScreenerSchema,
+  blockedFields: Set<string> = new Set(),
+): any {
   if (conditions.length === 0) return query;
 
   if (logic === 'and') {
     for (const cond of conditions) {
-      query = applyConditionToQuery(query, cond, schema);
+      query = applyConditionToQuery(query, cond, schema, blockedFields);
     }
   } else {
-    // OR 语义：无真实列支撑的条件为假，直接跳过；整组都不可满足则结果为空
+    // OR 语义：无真实列支撑或跨双时钟的条件为假，直接跳过。
     const applicable = conditions.filter(c => {
       const dbField = FIELD_MAP[c.field];
-      return dbField && columnExists(dbField, schema);
+      return !blockedFields.has(c.field) && dbField && columnExists(dbField, schema);
     });
     if (applicable.length === 0) return query.whereRaw('1 = 0');
     query = query.where(function (this: any) {
@@ -563,13 +614,20 @@ function applyConditions(query: any, conditions: ScreenerCondition[], logic: 'an
  * 会把「未知」排到最前、ASC 放最后，等于让 NULL 冒充极值。统一对 f.* 指定 NULLS LAST：
  * 有真实值的股票先按大小排，未知的沉底。
  */
-function applySorting(query: any, sortBy: string, sortOrder: string, secondarySort?: { field: string; order: string }, schema?: ScreenerSchema) {
+function applySorting(
+  query: any,
+  sortBy: string,
+  sortOrder: string,
+  secondarySort?: { field: string; order: string },
+  schema?: ScreenerSchema,
+  blockedFields: Set<string> = new Set(),
+) {
   const sortField = FIELD_MAP[sortBy] || 'dq.change_percent';
   // 方向只由白名单字面量拼出（ASC/DESC），列名走 knex `??` 绑定
   const nullsLastSql = (o: string): string =>
     '?? ' + (String(o).toLowerCase() === 'asc' ? 'ASC' : 'DESC') + ' NULLS LAST';
   // 排序列在真实库中不存在时跳过该排序键，避免 "column does not exist"
-  if (!schema || columnExists(sortField, schema)) {
+  if (!blockedFields.has(sortBy) && (!schema || columnExists(sortField, schema))) {
     if (sortField.startsWith('f.') || sortField === 'dq.market_cap') {
       query = query.orderByRaw(nullsLastSql(sortOrder), [sortField]);
     } else {
@@ -577,7 +635,7 @@ function applySorting(query: any, sortBy: string, sortOrder: string, secondarySo
     }
   }
 
-  if (secondarySort && FIELD_MAP[secondarySort.field] && (!schema || columnExists(FIELD_MAP[secondarySort.field], schema))) {
+  if (secondarySort && !blockedFields.has(secondarySort.field) && FIELD_MAP[secondarySort.field] && (!schema || columnExists(FIELD_MAP[secondarySort.field], schema))) {
     const secField = FIELD_MAP[secondarySort.field];
     if (secField.startsWith('f.') || secField === 'dq.market_cap') {
       query = query.orderByRaw(nullsLastSql(secondarySort.order), [secField]);
@@ -708,12 +766,22 @@ router.post('/screener/filter', validateBody(schemas.screenerFilter), async (req
 
     const result = await withSnapshot(db.connection, async (connection) => {
         const original = await getScreenerSchema();
+        const requestedFields = [
+          ...(conditions || []).map((condition) => condition.field),
+          sortBy,
+          secondarySort?.field,
+        ].filter((field): field is string => Boolean(field));
+        const needsFundamentalClock = requestedFields.some(isFundamentalField);
+        const fundamentalFreshness = needsFundamentalClock ? await readFundamentalFreshness(connection) : null;
+        const blockedFields = blockedFundamentalFields(conditions || [], fundamentalFreshness, requestedFields);
         let query = buildBaseQuery(original,connection);
         const {available:schema,coverage,empty}=await coverageFor(query,original,FIELD_MAP,conditions || []);
-        const honesty = decideScreenerHonesty(conditions || [], logic, schema);
-        if (empty.length) honesty.unavailableReason=`当日无可核验值的条件为 ${empty.join('、')}。`+
+        const honesty = decideScreenerHonesty(conditions || [], logic, schema, blockedFields, requestedFields);
+        if (blockedFields.size) {
+          honesty.unavailableReason = `${fundamentalClockReason(fundamentalFreshness)}；空结果不代表「没有符合条件的股票」`;
+        } else if (empty.length) honesty.unavailableReason=`当日无可核验值的条件为 ${empty.join('、')}。`+
           (honesty.dataSource==='partial'?'结果仅反映可用条件。':'条件无法评估，空结果不代表无人命中。');
-        query = applyConditions(query, conditions || [], logic, schema);
+        query = applyConditions(query, conditions || [], logic, schema, blockedFields);
 
         // 获取总数 (使用 COUNT(*) 窗口函数优化)
         const countResult = await query.clone()
@@ -724,7 +792,7 @@ router.post('/screener/filter', validateBody(schemas.screenerFilter), async (req
         const totalCount = parseInt(String(countResult?.total || '0'));
 
         // 排序
-        query = applySorting(query, sortBy, sortOrder, secondarySort, schema);
+        query = applySorting(query, sortBy, sortOrder, secondarySort, schema, blockedFields);
 
         // 分页
         const offset = (safePage - 1) * safePageSize;
@@ -735,6 +803,7 @@ router.post('/screener/filter', validateBody(schemas.screenerFilter), async (req
 
         return {
           coverage,
+          fundamentalFreshness,
           stocks: stocks.map(mapStockRow),
           pagination: {
             page: safePage,

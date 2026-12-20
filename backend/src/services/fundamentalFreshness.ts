@@ -57,3 +57,37 @@ export function fundamentalFreshness(quotesLatestDate: string | null, row?: read
   return { ...facts, fundamentalsStatus: mismatch ? 'mismatch' : 'unavailable',
     fundamentalsReason: mismatch ? '行情与基本面日期不同，缺少同日证据的字段已停用' : '同日快照均未通过逐证券核对' };
 }
+
+export type FundamentalFreshness = ReturnType<typeof fundamentalFreshness>;
+
+type FreshnessConnection = {
+  raw?: (sql: string) => Promise<unknown>;
+};
+
+/**
+ * 在同一只读连接内读取行情日与基本面快照日。
+ * 没有 raw 的测试桩返回 null，生产连接查询失败则返回 unavailable，避免把未知当成同日。
+ */
+export async function readFundamentalFreshness(connection: FreshnessConnection): Promise<FundamentalFreshness | null> {
+  if (typeof connection.raw !== 'function') return null;
+  try {
+    const result = await connection.raw(fundamentalFreshnessSql);
+    const rows = (result as { rows?: unknown[] })?.rows;
+    const first = rows?.[0] ?? (Array.isArray(result) ? result[0] : undefined);
+    const get = (name: string, index: number): unknown => {
+      if (first && typeof first === 'object' && !Array.isArray(first)) {
+        return (first as Record<string, unknown>)[name];
+      }
+      return Array.isArray(first) ? first[index] : undefined;
+    };
+    const quoteDay = String(get('quote_day', 0) ?? '').slice(0, 10) || null;
+    return fundamentalFreshness(quoteDay, [
+      quoteDay,
+      String(get('snapshot_day', 1) ?? '').slice(0, 10),
+      get('universe', 2),
+      get('matched', 3),
+    ]);
+  } catch {
+    return fundamentalFreshness(null);
+  }
+}

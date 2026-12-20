@@ -23,6 +23,7 @@ import { catalogAuth, templateStore } from '../db/screenerTemplates';
 import { authMiddleware } from '../middleware/auth';
 import { validateBody, schemas } from '../middleware/validation';
 import { sendHonest, HonestDataSource } from '../utils/apiResponse';
+import { readFundamentalFreshness, type FundamentalFreshness } from '../services/fundamentalFreshness';
 
 const router = Router();
 
@@ -166,6 +167,37 @@ const FIELD_MAP: Record<string, string> = {
   ma20: 'ti.ma20',
   ma60: 'ti.ma60',
 };
+
+function isFundamentalField(field: string): boolean {
+  return FIELD_MAP[field]?.startsWith('f.') ?? false;
+}
+
+function hasUsableFundamentalClock(clock: FundamentalFreshness | null): boolean {
+  return Boolean(
+    clock &&
+    clock.quotesLatestDate &&
+    clock.fundamentalsAsOf &&
+    clock.quotesLatestDate === clock.fundamentalsAsOf &&
+    (clock.fundamentalsStatus === 'aligned' || clock.fundamentalsStatus === 'partial'),
+  );
+}
+
+function fundamentalClockReason(clock: FundamentalFreshness | null): string {
+  if (!clock) return '无法读取基本面快照日与行情最新日，基本面字段暂不可评估';
+  return `基本面快照日 ${clock.fundamentalsAsOf ?? '未知'} 与行情最新日 ${clock.quotesLatestDate ?? '未知'} 不一致或无法核验，相关字段已停用`;
+}
+
+function blockedFundamentalFields(
+  groups: ConditionGroup[],
+  clock: FundamentalFreshness | null,
+  requestedFields: string[] = [],
+): Set<string> {
+  if (!clock || hasUsableFundamentalClock(clock)) return new Set();
+  return new Set([
+    ...groups.flatMap((group) => (group.conditions ?? []).map((condition) => condition.field)),
+    ...requestedFields,
+  ].filter(isFundamentalField));
+}
 
 // ==================== 预设模板 (对标TradingView) ====================
 
@@ -429,15 +461,23 @@ function columnExists(dbField: string, schema: AdvancedScreenerSchema): boolean 
  * 但结果为空**不得**被当成「没有符合条件的股票」—— 调用方必须用
  * decideAdvancedHonesty() 把这类字段计入 unsupportedFields 并降级 dataSource。
  */
-function collectUnsupportedFields(groups: ConditionGroup[], schema: AdvancedScreenerSchema): string[] {
+function collectUnsupportedFields(
+  groups: ConditionGroup[],
+  schema: AdvancedScreenerSchema,
+  blockedFields: Set<string> = new Set(),
+  requestedFields: string[] = [],
+): string[] {
   const out: string[] = [];
   for (const group of groups) {
     for (const cond of group.conditions ?? []) {
       if (!cond || typeof cond.field !== 'string') continue;
       const dbField = FIELD_MAP[cond.field];
-      const unsupported = !dbField || !columnExists(dbField, schema);
+      const unsupported = blockedFields.has(cond.field) || !dbField || !columnExists(dbField, schema);
       if (unsupported && !out.includes(cond.field)) out.push(cond.field);
     }
+  }
+  for (const field of requestedFields) {
+    if (blockedFields.has(field) && !out.includes(field)) out.push(field);
   }
   return out;
 }
@@ -459,13 +499,18 @@ interface AdvancedHonesty {
  *     · logic==='or' 且该组全部条件 unsupported（整组 1=0）。
  * - 其余只可能是「OR 组部分 unsupported 但仍有可支持条件」→ 'partial'（结果仅反映部分条件）。
  */
-function decideAdvancedHonesty(groups: ConditionGroup[], schema: AdvancedScreenerSchema): AdvancedHonesty {
-  const unsupportedFields = collectUnsupportedFields(groups, schema);
+function decideAdvancedHonesty(
+  groups: ConditionGroup[],
+  schema: AdvancedScreenerSchema,
+  blockedFields: Set<string> = new Set(),
+  requestedFields: string[] = [],
+): AdvancedHonesty {
+  const unsupportedFields = collectUnsupportedFields(groups, schema, blockedFields, requestedFields);
   if (unsupportedFields.length === 0) return { dataSource: 'real', unsupportedFields: [] };
 
   const isSupported = (c: ScreenerCondition) => {
     const dbField = c && typeof c.field === 'string' ? FIELD_MAP[c.field] : undefined;
-    return !!dbField && columnExists(dbField, schema);
+    return !blockedFields.has(c?.field ?? '') && !!dbField && columnExists(dbField, schema);
   };
 
   let inevitablyEmpty = false;
@@ -496,11 +541,16 @@ function decideAdvancedHonesty(groups: ConditionGroup[], schema: AdvancedScreene
 
 // ==================== 辅助函数 ====================
 
-function applyCondition(query: Knex.QueryBuilder, cond: ScreenerCondition, schema: AdvancedScreenerSchema): Knex.QueryBuilder {
+function applyCondition(
+  query: Knex.QueryBuilder,
+  cond: ScreenerCondition,
+  schema: AdvancedScreenerSchema,
+  blockedFields: Set<string> = new Set(),
+): Knex.QueryBuilder {
   const dbField = FIELD_MAP[cond.field];
   if (!dbField) return query;
-  // 真实库无此列/表 → 条件不可满足（AND 语义下整个结果为空）
-  if (!columnExists(dbField, schema)) return query.whereRaw('1 = 0');
+  // 缺列或双时钟错位时，条件不可满足。调用方已在响应中说明原因。
+  if (blockedFields.has(cond.field) || !columnExists(dbField, schema)) return query.whereRaw('1 = 0');
 
   return filterBy(query, dbField, cond);
 }
@@ -526,19 +576,24 @@ function buildAdvancedQuery(schema: AdvancedScreenerSchema, connection: typeof d
   return query.where('s.is_active', true);
 }
 
-function applyGroups(query: Knex.QueryBuilder, groups: ConditionGroup[], schema: AdvancedScreenerSchema): Knex.QueryBuilder {
+function applyGroups(
+  query: Knex.QueryBuilder,
+  groups: ConditionGroup[],
+  schema: AdvancedScreenerSchema,
+  blockedFields: Set<string> = new Set(),
+): Knex.QueryBuilder {
   for (const group of groups) {
     if (!group.conditions || group.conditions.length === 0) continue;
 
     if (group.logic === 'and') {
       for (const cond of group.conditions) {
-        query = applyCondition(query, cond, schema);
+        query = applyCondition(query, cond, schema, blockedFields);
       }
     } else {
-      // OR 语义：无真实列支撑的条件为假，直接跳过；整组都不可满足则结果为空
+      // OR 语义：无真实列支撑或跨双时钟的条件为假，直接跳过。
       const applicable = group.conditions.filter(c => {
         const dbField = FIELD_MAP[c.field];
-        return dbField && columnExists(dbField, schema);
+        return !blockedFields.has(c.field) && dbField && columnExists(dbField, schema);
       });
       if (applicable.length === 0) {
         query = query.whereRaw('1 = 0');
@@ -568,13 +623,20 @@ function applySortOrder(query: Knex.QueryBuilder, dbField: string, order: string
   return query.orderBy(dbField, direction as 'asc' | 'desc');
 }
 
-function applyAdvancedSorting(query: Knex.QueryBuilder, sortBy: string, sortOrder: string, secondarySort?: { field: string; order: string }, schema?: AdvancedScreenerSchema) {
+function applyAdvancedSorting(
+  query: Knex.QueryBuilder,
+  sortBy: string,
+  sortOrder: string,
+  secondarySort?: { field: string; order: string },
+  schema?: AdvancedScreenerSchema,
+  blockedFields: Set<string> = new Set(),
+) {
   const sortField = FIELD_MAP[sortBy] || 'dq.change_percent';
-  if (!schema || columnExists(sortField, schema)) {
+  if (!blockedFields.has(sortBy) && (!schema || columnExists(sortField, schema))) {
     query = applySortOrder(query, sortField, sortOrder);
   }
 
-  if (secondarySort && FIELD_MAP[secondarySort.field] && (!schema || columnExists(FIELD_MAP[secondarySort.field], schema))) {
+  if (secondarySort && !blockedFields.has(secondarySort.field) && FIELD_MAP[secondarySort.field] && (!schema || columnExists(FIELD_MAP[secondarySort.field], schema))) {
     query = applySortOrder(query, FIELD_MAP[secondarySort.field], secondarySort.order);
   }
 
@@ -721,13 +783,23 @@ router.post('/screener/advanced-filter', validateBody(schemas.screenerFilter), a
 
     const result = await withSnapshot(db.connection, async (connection) => {
         const original = await getAdvancedSchema();
+        const requestedFields = [
+          ...groups.flatMap((group) => (group.conditions ?? []).map((condition) => condition.field)),
+          sortBy,
+          secondarySort?.field,
+        ].filter((field): field is string => Boolean(field));
+        const needsFundamentalClock = requestedFields.some(isFundamentalField);
+        const fundamentalFreshness = needsFundamentalClock ? await readFundamentalFreshness(connection) : null;
+        const blockedFields = blockedFundamentalFields(groups, fundamentalFreshness, requestedFields);
         // 缺列诚实标注：必须在 applyGroups 之外按真实 schema 判定（applyCondition 的 1=0 只是执行层）
         let query = buildAdvancedQuery(original,connection);
         const {available:schema,coverage,empty}=await coverageFor(query,original,FIELD_MAP,groups.flatMap(g=>g.conditions));
-        const honesty = decideAdvancedHonesty(groups, schema);
-        if (empty.length) honesty.unavailableReason=`当日无可核验值的条件为 ${empty.join('、')}。`+
+        const honesty = decideAdvancedHonesty(groups, schema, blockedFields, requestedFields);
+        if (blockedFields.size) {
+          honesty.unavailableReason = `${fundamentalClockReason(fundamentalFreshness)}；空结果不代表「没有符合条件的股票」`;
+        } else if (empty.length) honesty.unavailableReason=`当日无可核验值的条件为 ${empty.join('、')}。`+
           (honesty.dataSource==='partial'?'结果仅反映可用条件。':'条件无法评估，空结果不代表无人命中。');
-        query = applyGroups(query, groups, schema);
+        query = applyGroups(query, groups, schema, blockedFields);
 
         // 获取总数
         const countResult = await query.clone()
@@ -738,7 +810,7 @@ router.post('/screener/advanced-filter', validateBody(schemas.screenerFilter), a
         const totalCount = parseInt(String(countResult?.total || '0'));
 
         // 排序
-        query = applyAdvancedSorting(query, sortBy, sortOrder, secondarySort, schema);
+        query = applyAdvancedSorting(query, sortBy, sortOrder, secondarySort, schema, blockedFields);
 
         // 分页
         const offset = (safePage - 1) * safePageSize;
@@ -749,6 +821,7 @@ router.post('/screener/advanced-filter', validateBody(schemas.screenerFilter), a
 
         return {
           coverage,
+          fundamentalFreshness,
           stocks: stocks.map(mapStockRow),
           pagination: {
             page: safePage,
@@ -791,6 +864,7 @@ router.post('/screener/advanced-filter', validateBody(schemas.screenerFilter), a
       result.dataSource,
       {
         coverage: result.coverage,
+        fundamentalFreshness: result.fundamentalFreshness,
         stocks: result.stocks,
         pagination: result.pagination,
         sortConfig: result.sortConfig,
