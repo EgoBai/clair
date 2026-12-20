@@ -73,12 +73,15 @@ describe('financialsDataService (honest-data)', () => {
     mockFetchOnce({ result: { data: [
       { REPORTDATE: '2024-12-31 00:00:00', DATEMMDD: '年报', NOTICE_DATE: '2025-04-30', UPDATE_DATE: '2025-05-01', BASIC_EPS: 1, TOTAL_OPERATE_INCOME: 10, PARENT_NETPROFIT: 2, WEIGHTAVG_ROE: 3, XSMLL: 4, YSTZ: 5, SJLTZ: 6 },
       { REPORTDATE: '2023-12-31 00:00:00', DATEMMDD: '年报', NOTICE_DATE: '2024-04-30', UPDATE_DATE: '2024-05-01', BASIC_EPS: 7, TOTAL_OPERATE_INCOME: 8, PARENT_NETPROFIT: 9, WEIGHTAVG_ROE: 10, XSMLL: 11, YSTZ: 12, SJLTZ: 13 },
+      { REPORTDATE: '2022-12-31 00:00:00', DATEMMDD: '年报', NOTICE_DATE: '2024-12-31', UPDATE_DATE: '2024-12-31', BASIC_EPS: 14, TOTAL_OPERATE_INCOME: 15, PARENT_NETPROFIT: 16, WEIGHTAVG_ROE: 17, XSMLL: 18, YSTZ: 19, SJLTZ: 20 },
     ] } });
     const { getFinancialIndicators } = await import('../services/financialsDataService');
     const data = await getFinancialIndicators('600519', 4, 'annual', '2024-12-31');
-    expect(data).toHaveLength(1);
+    expect(data).toHaveLength(2);
     expect(data[0].reportDate).toBe('2023-12-31');
     expect(data[0].disclosedOn).toBe('2024-04-30');
+    expect(data[1].reportDate).toBe('2022-12-31');
+    expect(data[1].disclosedOn).toBe('2024-12-31');
   });
 
   it('getFinancialIndicators 仅取年报（过滤季报）', async () => {
