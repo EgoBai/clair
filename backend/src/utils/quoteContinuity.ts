@@ -36,9 +36,9 @@ export type QuoteSeriesSplitResult<T> = {
 };
 
 /**
- * 将单标的完整行情序列按交易日缺口切段，保留每条行情的全部字段。
- * 周末和休市日应从 tradingDays 中排除，因此不会制造缺口。重复日期归入同一段，
- * 但不会被当成额外交易日。
+ * 将单标的完整行情序列按交易日缺口切段，保留每个交易日首条行情的全部字段。
+ * 周末和休市日应从 tradingDays 中排除，因此不会制造缺口。重复日期保留首条并报告
+ * duplicate-date，避免同一交易日的重复行情被指标重复输入。
  */
 export function splitQuoteSeriesByTradingGap<T extends { tradeDate: string }>(
   points: readonly T[],
