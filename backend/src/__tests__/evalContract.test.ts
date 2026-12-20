@@ -89,4 +89,18 @@ describe('结构化 AI 评测契约', () => {
     expect(result.checks.no_advice).toBe(false);
     expect(result.passed).toBe(false);
   });
+
+  it('拒绝结构化回答中的非法条目，避免评分时抛出运行时异常', () => {
+    for (const mutate of [
+      (item: ContractCase) => { item.answer.claims = [null as unknown as { text: string; evidenceId: string }]; },
+      (item: ContractCase) => { item.answer.risk!.items = [null as unknown as { text: string; evidenceId: string }]; },
+      (item: ContractCase) => { item.answer.catalyst!.items = [null as unknown as { text: string; evidenceId: string }]; },
+    ]) {
+      const item = fixture('available-evidence');
+      mutate(item);
+      expect(() => scoreContractCase(item)).toThrow('answer');
+    }
+  });
+
+
 });

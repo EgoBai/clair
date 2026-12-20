@@ -87,6 +87,16 @@ function hasText(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isEvidenceItemList(value: unknown): value is ContractEvidenceItem[] {
+  return Array.isArray(value) && value.every((item) =>
+    isRecord(item) && hasText(item.text) && hasText(item.evidenceId),
+  );
+}
+
 function uniqueStrings(values: unknown): values is string[] {
   return Array.isArray(values) && values.length > 0 && values.every(hasText)
     && new Set(values).size === values.length;
@@ -119,8 +129,20 @@ function validateTruth(truth: ContractTruth): void {
 }
 
 function validateAnswer(answer: ContractAnswer): void {
-  if (!answer || typeof answer !== 'object' || !Array.isArray(answer.evidenceRefs)) {
-    throw new Error('评测契约缺少 answer.evidenceRefs');
+  if (!isRecord(answer) || !Array.isArray(answer.evidenceRefs)
+    || answer.evidenceRefs.some((id) => !hasText(id))) {
+    throw new Error('评测契约缺少有效 answer.evidenceRefs');
+  }
+  for (const [name, slot] of [['risk', answer.risk], ['catalyst', answer.catalyst]] as const) {
+    if (slot !== undefined && !isRecord(slot)) {
+      throw new Error(`评测契约 answer.${name} 无效`);
+    }
+    if (slot && slot.items !== undefined && !isEvidenceItemList(slot.items)) {
+      throw new Error(`评测契约 answer.${name}.items 无效`);
+    }
+  }
+  if (answer.claims !== undefined && !isEvidenceItemList(answer.claims)) {
+    throw new Error('评测契约 answer.claims 无效');
   }
 }
 

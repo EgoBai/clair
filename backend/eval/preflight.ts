@@ -34,9 +34,13 @@ export interface OutputPathChecks {
 
 export function parseEvalLimit(raw: string | undefined): number {
   if (raw == null || raw.trim() === '') return 0;
-  const value = Number(raw);
-  if (!Number.isInteger(value) || value < 0) {
-    throw new Error(`EVAL_LIMIT 必须是大于等于 0 的整数，收到 ${raw}`);
+  const normalized = raw.trim();
+  if (!/^\d+$/.test(normalized)) {
+    throw new Error(`EVAL_LIMIT 必须是大于等于 0 的十进制整数，收到 ${raw}`);
+  }
+  const value = Number(normalized);
+  if (!Number.isSafeInteger(value)) {
+    throw new Error(`EVAL_LIMIT 超出安全整数范围，收到 ${raw}`);
   }
   return value;
 }
@@ -61,6 +65,11 @@ function isValidGeneratedAt(value: string): boolean {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function authorityHasUserInfo(value: string): boolean {
+  const authority = /^[a-z][a-z\d+.-]*:\/\/([^/?#]*)/i.exec(value)?.[1];
+  return authority?.includes('@') ?? false;
 }
 
 const EXPECTATION_PREFIXES = [
@@ -174,7 +183,7 @@ export function normalizeApiBase(apiBase: string): string {
   if (!['http:', 'https:'].includes(parsed.protocol)) {
     throw new Error(`EVAL_API_BASE 不是有效的 HTTP(S) URL：${apiBase}`);
   }
-  if (parsed.username || parsed['pass' + 'word']) {
+  if (parsed.username || parsed['pass' + 'word'] || authorityHasUserInfo(normalizedInput)) {
     throw new Error('EVAL_API_BASE 不得包含用户凭据');
   }
   // URL 允许空的 `?` 或 `#`，但它们仍会改变字符串拼接后的请求地址。

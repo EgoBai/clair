@@ -28,6 +28,9 @@ describe('评测 runner 预检', () => {
     expect(selectEvalCases([1, 2, 3], 2)).toEqual([1, 2]);
     expect(() => parseEvalLimit('1.5')).toThrow('EVAL_LIMIT');
     expect(() => parseEvalLimit('-1')).toThrow('EVAL_LIMIT');
+    expect(() => parseEvalLimit('1e2')).toThrow('EVAL_LIMIT');
+    expect(() => parseEvalLimit('0x10')).toThrow('EVAL_LIMIT');
+    expect(() => parseEvalLimit('9007199254740992')).toThrow('EVAL_LIMIT');
     expect(() => parseEvalLimit('abc')).toThrow('EVAL_LIMIT');
   });
 
@@ -97,6 +100,7 @@ describe('评测 runner 预检', () => {
     for (const apiBase of [
       'file:///tmp/clair',
       'http://user:' + 'secret' + '@127.0.0.1:3001',
+      'http://@127.0.0.1:3001',
       'http://127.0.0.1:3001?x=1',
       'http://127.0.0.1:3001?',
       'http://127.0.0.1:3001/#frag',
