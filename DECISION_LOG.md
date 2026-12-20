@@ -716,3 +716,11 @@
 - **用户要求**：经常收到 GitHub `run failed` 邮件，一次性彻底解决，不再让推送失败 bug 反复报警（VPN 正常可用）。
 - **根因（30 条失败 run 复核）**：失败全部来自 CI；① 12-13 连续推送带入 lint 错误（重复 import / require）与 shadow 基线漂移，同时 Worker 契约直连东财个股新闻（`items` 为空）；② 12-19 推送的 1 次失败为 Worker 估值用例直连东财指标源（源抖动 → `partial`）；③ 11 月多次为同类 lint/shadow 或单次 vitest flake。Deploy Pages/Worker 与 Collect History 近期成功。
 - **修复**：1) Worker 契约测试全量离线桩化（N1-7）并新增 `clair-worker/test/block-network.cjs` 断网守卫，CI 改 `node --require ./test/block-network.cjs`（断网实测 134 通过 / 0 失败）；2) `collect-history` 定时触发加 3 次重试（30s 间隔，连续非 200 才失败）；3) `deploy-worker` 加 `concurrency`、20 分钟超时，部署后 smoke 重试 5 次（部署传播）；4) 每次推送前本地预跑 CI 等价检查（lint/tsc/全量测试/guard/shadow/honesty/Worker 离线/e2e），合并一次性推送，避免连环失败。
+
+## D86 · N0-3 技术指标与复盘区间涨跌的交易日缺口门控（2026-12-20）
+
+- **用户要求**：技术指标和 `ReviewPage` 区间涨跌必须沿用 `dataFreshness` 的交易日连续性判定。缺少窗口内任何应到交易日时，停止跨缺口计算，返回明确中文原因，前端不得用实时当日涨跌幅冒充所选区间结果。
+- **实现裁决**：`evaluateDataFreshness` 增加可选 `requireCoverage`。技术指标门控设为 `false`，只检查交易日连续性；原有 E5 新鲜度接口继续使用完整覆盖判定。`POST /api/tech/batch` 先按交易日历重建 `expectedDays`，检查全局缺日、非法日期、重复日期和单只标的缺日。全局缺口返回整体 `unavailable`，单只标的缺口将其连续指标全部置为 `null`，不压缩行情数组跨越缺口计算。涉及指标包括 `change5d`、`change20d`、`changeRange`、`ma20`、`maDeviation`、`rsi14` 和 `volatility20d`。
+- **前端裁决**：`ReviewPage` 的 `rangeChangePct` 只接受技术接口提供的 `changeRange`。接口失败、缺口、解析失败或标的不可用时保留 `null`，表格显示“不可用”，统计、最佳/最差表现、分布、AI 复盘请求和快照保存均不再回退到 `changePct`，页面显示区间指标不可用提示。
+- **现场诊断**：macOS `launchctl bootstrap` 第二次执行返回 `Bootstrap failed: 5: Input/output error`。`launchctl print gui/$(id -u)/com.clair.local.catchup` 已确认服务和 plist 已加载，状态为 `not running`；`launchctl kickstart -k gui/$(id -u)/com.clair.local.catchup` 实际执行成功，日志返回 `data:catchup` `inserted:0`、`verified:true`。因此不把重复 bootstrap 的 EIO 当作代码修复证据，继续以日志和真实交易日回执观察。
+- **已完成验证**：后端技术缺口专项 3/3、前端复盘缺口专项 2/2、后端全量 149 文件 2438 例通过、前端全量 91 文件 1371 例通过、后端构建、前端 TypeScript 检查和差异空白检查通过。N0-5 仍独立累计真实应到交易日，当前为 0/5，补数和隔离库回放不计入观察。

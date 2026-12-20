@@ -84,8 +84,9 @@ interface StockRecord {
   volume: number;
   industry: string;
   // 区间涨跌幅（来自 /api/tech/batch 的 changeRange，按所选 dateRange 的交易日数计算）。
-  // null = 历史样本不足或接口未返回，此时回退到实时 changePct。
+  // null = 缺口门控拒绝、历史样本不足或接口不可用，不能回退到当日涨跌幅。
   rangeChangePct: number | null;
+  rangeUnavailableReason: string | null;
 }
 
 interface WatchlistGroup {
@@ -99,7 +100,9 @@ interface _WatchlistData {
 
 interface StatsResult {
   totalStocks: number;
-  avgChangePct: number;
+  availableStocks: number;
+  unavailableStocks: number;
+  avgChangePct: number | null;
   bestPerformer: { symbol: string; name: string; changePct: number } | null;
   worstPerformer: { symbol: string; name: string; changePct: number } | null;
   upCount: number;
@@ -166,18 +169,22 @@ const dateRangeLabel = (range: string): string => {
   }
 };
 
-// 有效涨跌：优先用区间涨跌(rangeChangePct)，历史样本不足时回退到实时 changePct
-const effChange = (s: StockRecord): number =>
-  s.rangeChangePct != null ? s.rangeChangePct : s.changePct;
+// 只接受经过缺口门控的区间涨跌，不回退到实时 changePct。
+const effChange = (s: StockRecord): number | null => s.rangeChangePct;
 
 /* ------------------------------------------------------------------ */
 /*  Derived stats                                                      */
 /* ------------------------------------------------------------------ */
 const computeStats = (stocks: StockRecord[]): StatsResult => {
-  if (stocks.length === 0) {
+  const validStocks = stocks.filter((s): s is StockRecord & { rangeChangePct: number } =>
+    typeof s.rangeChangePct === 'number' && Number.isFinite(s.rangeChangePct),
+  );
+  if (validStocks.length === 0) {
     return {
-      totalStocks: 0,
-      avgChangePct: 0,
+      totalStocks: stocks.length,
+      availableStocks: 0,
+      unavailableStocks: stocks.length,
+      avgChangePct: null,
       bestPerformer: null,
       worstPerformer: null,
       upCount: 0,
@@ -186,33 +193,30 @@ const computeStats = (stocks: StockRecord[]): StatsResult => {
     };
   }
 
-  const totalChangePct = stocks.reduce((acc, s) => acc + effChange(s), 0);
-  const avgChangePct = totalChangePct / stocks.length;
-
-  const sorted = [...stocks].sort((a, b) => effChange(b) - effChange(a));
+  const totalChangePct = validStocks.reduce((acc, s) => acc + s.rangeChangePct, 0);
+  const avgChangePct = totalChangePct / validStocks.length;
+  const sorted = [...validStocks].sort((a, b) => b.rangeChangePct - a.rangeChangePct);
   const bestPerformer = {
     symbol: sorted[0].symbol,
     name: sorted[0].name,
-    changePct: effChange(sorted[0]),
+    changePct: sorted[0].rangeChangePct,
   };
   const worstPerformer = {
     symbol: sorted[sorted.length - 1].symbol,
     name: sorted[sorted.length - 1].name,
-    changePct: effChange(sorted[sorted.length - 1]),
+    changePct: sorted[sorted.length - 1].rangeChangePct,
   };
-
-  const upCount = stocks.filter((s) => effChange(s) > 0).length;
-  const downCount = stocks.filter((s) => effChange(s) < 0).length;
-  const flatCount = stocks.filter((s) => effChange(s) === 0).length;
 
   return {
     totalStocks: stocks.length,
+    availableStocks: validStocks.length,
+    unavailableStocks: stocks.length - validStocks.length,
     avgChangePct,
     bestPerformer,
     worstPerformer,
-    upCount,
-    downCount,
-    flatCount,
+    upCount: validStocks.filter((s) => s.rangeChangePct > 0).length,
+    downCount: validStocks.filter((s) => s.rangeChangePct < 0).length,
+    flatCount: validStocks.filter((s) => s.rangeChangePct === 0).length,
   };
 };
 
@@ -252,6 +256,7 @@ const ReviewPage: React.FC = () => {
   const [stocks, setStocks] = useState<StockRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [hasWatchlist, setHasWatchlist] = useState<boolean | null>(null); // null = not checked yet
+  const [technicalNotice, setTechnicalNotice] = useState<string | null>(null);
 
   // --- R0'-6 回头看：判断留档与兑现验证 ---------------------------------
   const [snapshots, setSnapshots] = useState<ReviewSnapshot[]>([]);
@@ -316,6 +321,7 @@ const ReviewPage: React.FC = () => {
       if (watchlistSymbols.length === 0) {
         setHasWatchlist(false);
         setStocks([]);
+        setTechnicalNotice(null);
         setLoading(false);
         return;
       }
@@ -325,7 +331,7 @@ const ReviewPage: React.FC = () => {
       const days = dateRangeToDays(dateRange);
       console.warn("[ReviewPage] watchlist symbols:", JSON.stringify(symbolList.slice(0, 5)), symbolList.length > 5 ? "...(" + symbolList.length + " total)" : "");
 
-      // 并行拉取：实时快照(价/名/行业) + 区间技术指标(区间涨跌幅)
+      // 并行拉取：实时快照(价/名/行业) + 区间技术指标(经过缺口门控)
       const [quotesResp, techResp] = await Promise.allSettled([
         fetch('/api/stocks/batch/quotes', {
           method: 'POST',
@@ -347,24 +353,47 @@ const ReviewPage: React.FC = () => {
 
       const data = await quotesResp.value.json();
 
-      // 解析 tech/batch 区间涨跌幅，按 symbol 建索引（接口失败时为空 map → 回退实时）
+      // tech/batch 的缺口拒绝必须显式保留，禁止把当日涨跌幅冒充区间涨跌幅。
       const rangeMap: Record<string, number> = {};
-      if (techResp.status === 'fulfilled' && techResp.value.ok) {
+      const rangeReasonMap: Record<string, string> = {};
+      let nextTechnicalNotice: string | null = null;
+      if (techResp.status !== 'fulfilled' || !techResp.value.ok) {
+        nextTechnicalNotice = '区间涨跌数据暂不可用，技术接口未返回可核验结果，未回退到当日涨跌幅。';
+      } else {
         try {
-          const techData = await techResp.value.json();
-          const techRecords = (techData.data || techData || {}) as Record<
-            string,
-            { changeRange?: number | null }
-          >;
+          const techData = await techResp.value.json() as Record<string, unknown>;
+          const envelope = (techData.data && typeof techData.data === 'object'
+            ? techData.data as Record<string, unknown>
+            : {}) as Record<string, unknown>;
+          const source = typeof techData.dataSource === 'string'
+            ? techData.dataSource
+            : typeof envelope.dataSource === 'string' ? envelope.dataSource : null;
+          const unavailableReason = typeof techData.unavailableReason === 'string'
+            ? techData.unavailableReason
+            : typeof envelope.unavailableReason === 'string' ? envelope.unavailableReason : null;
+          const rawRecords = envelope.data && typeof envelope.data === 'object'
+            ? envelope.data
+            : envelope;
+          const techRecords = rawRecords as Record<string, { changeRange?: number | null; dataSource?: string; unavailableReason?: string }>;
+          if (source === 'unavailable') {
+            nextTechnicalNotice = unavailableReason || (typeof envelope.message === 'string' ? envelope.message : null)
+              || '行情存在交易日缺口，区间涨跌与多日技术指标已停用。';
+          } else if (source === 'partial' && typeof envelope.message === 'string') {
+            nextTechnicalNotice = envelope.message;
+          }
           for (const [sym, rec] of Object.entries(techRecords)) {
-            if (rec && rec.changeRange != null && Number.isFinite(rec.changeRange)) {
+            if (!rec || typeof rec !== 'object') continue;
+            if (rec.changeRange != null && Number.isFinite(rec.changeRange)) {
               rangeMap[sym] = Number(rec.changeRange);
+            } else if (rec.dataSource === 'unavailable') {
+              rangeReasonMap[sym] = rec.unavailableReason || '该标的存在交易日缺口，已停用跨缺口多日指标。';
             }
           }
         } catch {
-          // tech 解析失败：忽略，回退到实时 changePct
+          nextTechnicalNotice = '区间涨跌响应无法解析，未回退到当日涨跌幅。';
         }
       }
+      setTechnicalNotice(nextTechnicalNotice);
 
       // 区间涨跌幅查找：兼容带/不带交易所后缀的 symbol
       const lookupRange = (symbol: string): number | null => {
@@ -374,6 +403,14 @@ const ReviewPage: React.FC = () => {
           if (k.replace(/\.(SH|SZ|BJ)$/i, '') === pure) return v;
         }
         return null;
+      };
+      const lookupRangeReason = (symbol: string): string | null => {
+        if (symbol in rangeReasonMap) return rangeReasonMap[symbol];
+        const pure = symbol.replace(/\.(SH|SZ|BJ)$/i, '');
+        for (const [k, reason] of Object.entries(rangeReasonMap)) {
+          if (k.replace(/\.(SH|SZ|BJ)$/i, '') === pure) return reason;
+        }
+        return nextTechnicalNotice;
       };
 
       // Normalize the response into StockRecord[]
@@ -400,6 +437,7 @@ const ReviewPage: React.FC = () => {
             volume,
             industry,
             rangeChangePct: lookupRange(symbol),
+            rangeUnavailableReason: lookupRangeReason(symbol),
           };
         });
 
@@ -431,7 +469,7 @@ const ReviewPage: React.FC = () => {
         symbol: s.symbol,
         name: s.name,
         price: s.price,
-        changePercent: s.rangeChangePct ?? s.changePct ?? 0,
+        changePercent: s.rangeChangePct,
         turnoverRate: 0, // ReviewPage不展示换手率
       }));
       const resp = await apiFetch('/api/ai/watchlist-summary', {
@@ -494,7 +532,7 @@ const ReviewPage: React.FC = () => {
         symbol: target.symbol,
         name: target.name,
         priceAtSnapshot: price,
-        changePctAtSnapshot: recordTarget.rangeChangePct ?? recordTarget.changePct ?? null,
+        changePctAtSnapshot: recordTarget.rangeChangePct,
         thesis: thesisInput.trim(),
         benchmark,
         expectedDirection: expectedDir,
@@ -555,6 +593,16 @@ const ReviewPage: React.FC = () => {
       width: 110,
       render: (_v: number, record: StockRecord) => {
         const v = effChange(record);
+        if (v === null) {
+          return (
+            <Text
+              title={record.rangeUnavailableReason || '区间涨跌不可用，未跨越行情缺口计算'}
+              style={{ color: THEME.textSecondary, fontSize: 13 }}
+            >
+              不可用
+            </Text>
+          );
+        }
         const color = v > 0 ? THEME.up : v < 0 ? THEME.down : THEME.text;
         return (
           <Text style={{ color, fontSize: 13, fontWeight: 600 }}>
@@ -768,6 +816,24 @@ const ReviewPage: React.FC = () => {
         </Space>
       </div>
 
+      {technicalNotice && (
+        <div
+          data-testid="review-technical-gap"
+          style={{
+            marginBottom: 20,
+            padding: '12px 16px',
+            borderRadius: 8,
+            border: '1px solid rgba(245,158,11,0.35)',
+            background: 'rgba(245,158,11,0.08)',
+            color: THEME.textSecondary,
+            fontSize: 13,
+            lineHeight: 1.7,
+          }}
+        >
+          区间涨跌暂不可用。{technicalNotice} 页面不会用当日涨跌幅替代区间结果。
+        </div>
+      )}
+
       {/* ============================================================ */}
       {/*  Summary Stats Row                                            */}
       {/* ============================================================ */}
@@ -788,18 +854,18 @@ const ReviewPage: React.FC = () => {
           <Card style={cardStyle} bodyStyle={{ padding: 20 }}>
             <Statistic
               title={<span style={{ color: THEME.textSecondary, fontSize: 13 }}>平均{rangeLabel}涨跌</span>}
-              value={stats.avgChangePct}
-              precision={2}
-              suffix="%"
+              value={stats.avgChangePct ?? '—'}
+              precision={stats.avgChangePct === null ? undefined : 2}
+              suffix={stats.avgChangePct === null ? undefined : '%'}
               prefix={
-                stats.avgChangePct >= 0 ? (
+                stats.avgChangePct === null ? undefined : stats.avgChangePct >= 0 ? (
                   <RiseOutlined style={{ color: THEME.up }} />
                 ) : (
                   <FallOutlined style={{ color: THEME.down }} />
                 )
               }
               valueStyle={{
-                color: stats.avgChangePct >= 0 ? THEME.up : THEME.down,
+                color: stats.avgChangePct === null ? THEME.textSecondary : stats.avgChangePct >= 0 ? THEME.up : THEME.down,
                 fontSize: 28,
                 fontWeight: 700,
               }}
@@ -811,11 +877,11 @@ const ReviewPage: React.FC = () => {
           <Card style={cardStyle} bodyStyle={{ padding: 20 }}>
             <Statistic
               title={<span style={{ color: THEME.textSecondary, fontSize: 13 }}>最佳表现</span>}
-              value={stats.bestPerformer?.changePct ?? 0}
-              precision={2}
-              suffix="%"
-              prefix={<TrophyOutlined style={{ color: THEME.up }} />}
-              valueStyle={{ color: THEME.up, fontSize: 28, fontWeight: 700 }}
+              value={stats.bestPerformer?.changePct ?? '—'}
+              precision={stats.bestPerformer ? 2 : undefined}
+              suffix={stats.bestPerformer ? '%' : undefined}
+              prefix={<TrophyOutlined style={{ color: stats.bestPerformer ? THEME.up : THEME.textSecondary }} />}
+              valueStyle={{ color: stats.bestPerformer ? THEME.up : THEME.textSecondary, fontSize: 28, fontWeight: 700 }}
             />
             {stats.bestPerformer && (
               <Text style={{ color: THEME.textSecondary, fontSize: 12, marginTop: 4, display: 'block' }}>
@@ -829,11 +895,11 @@ const ReviewPage: React.FC = () => {
           <Card style={cardStyle} bodyStyle={{ padding: 20 }}>
             <Statistic
               title={<span style={{ color: THEME.textSecondary, fontSize: 13 }}>最差表现</span>}
-              value={stats.worstPerformer?.changePct ?? 0}
-              precision={2}
-              suffix="%"
-              prefix={<ArrowDownOutlined style={{ color: THEME.down }} />}
-              valueStyle={{ color: THEME.down, fontSize: 28, fontWeight: 700 }}
+              value={stats.worstPerformer?.changePct ?? '—'}
+              precision={stats.worstPerformer ? 2 : undefined}
+              suffix={stats.worstPerformer ? '%' : undefined}
+              prefix={<ArrowDownOutlined style={{ color: stats.worstPerformer ? THEME.down : THEME.textSecondary }} />}
+              valueStyle={{ color: stats.worstPerformer ? THEME.down : THEME.textSecondary, fontSize: 28, fontWeight: 700 }}
             />
             {stats.worstPerformer && (
               <Text style={{ color: THEME.textSecondary, fontSize: 12, marginTop: 4, display: 'block' }}>
@@ -961,14 +1027,25 @@ const ReviewPage: React.FC = () => {
 
             {/* Visual bar for up/down/flat distribution */}
             <div style={{ marginBottom: 24 }}>
-              {stocks
+              {stats.availableStocks === 0 ? (
+                <Text style={{ color: THEME.textSecondary, fontSize: 13 }}>
+                  区间涨跌不可用，存在行情缺口或未完成历史核验。
+                </Text>
+              ) : stocks
+                .filter((s): s is StockRecord & { rangeChangePct: number } =>
+                  typeof s.rangeChangePct === 'number' && Number.isFinite(s.rangeChangePct),
+                )
                 .slice()
-                .sort((a, b) => effChange(b) - effChange(a))
+                .sort((a, b) => b.rangeChangePct - a.rangeChangePct)
                 .map((s) => {
-                  const cv = effChange(s);
+                  const cv = s.rangeChangePct;
                   const maxAbs = Math.max(
-                    ...stocks.map((st) => Math.abs(effChange(st))),
-                    1
+                    ...stocks
+                      .filter((st): st is StockRecord & { rangeChangePct: number } =>
+                        typeof st.rangeChangePct === 'number' && Number.isFinite(st.rangeChangePct),
+                      )
+                      .map((st) => Math.abs(st.rangeChangePct)),
+                    1,
                   );
                   const barWidth = (Math.abs(cv) / maxAbs) * 280;
                   const color =
@@ -1068,20 +1145,22 @@ const ReviewPage: React.FC = () => {
               {[
                 {
                   label: '上涨占比',
-                  value: stats.totalStocks > 0
-                    ? `${((stats.upCount / stats.totalStocks) * 100).toFixed(1)}%`
-                    : '-',
-                  desc: `${rangeLabel}上涨比`,
+                  value: stats.availableStocks > 0
+                    ? `${((stats.upCount / stats.availableStocks) * 100).toFixed(1)}%`
+                    : '不可用',
+                  desc: stats.unavailableStocks > 0 ? `${rangeLabel}有效样本 ${stats.availableStocks}/${stats.totalStocks}` : `${rangeLabel}上涨比`,
                 },
                 {
                   label: '平均涨幅',
-                  value: `${stats.avgChangePct >= 0 ? '+' : ''}${stats.avgChangePct.toFixed(2)}%`,
+                  value: stats.avgChangePct === null
+                    ? '不可用'
+                    : `${stats.avgChangePct >= 0 ? '+' : ''}${stats.avgChangePct.toFixed(2)}%`,
                   desc: `${rangeLabel}均值`,
                 },
                 {
                   label: '涨跌家数',
-                  value: `${stats.upCount}:${stats.downCount}`,
-                  desc: '多空对比',
+                  value: stats.availableStocks > 0 ? `${stats.upCount}:${stats.downCount}` : '不可用',
+                  desc: stats.unavailableStocks > 0 ? '存在缺口，未跨缺口统计' : '多空对比',
                 },
               ].map((m) => (
                 <div

@@ -167,9 +167,12 @@ export function evaluateDataFreshness(input: {
   raw: FreshnessRawData;
   windowTradingDays?: number;
   maxLag?: number;
+  /** 技术指标只需要验证交易日连续性，历史回执覆盖由 E5 另行核验。 */
+  requireCoverage?: boolean;
 }): FreshnessEvaluation {
   const windowTradingDays = input.windowTradingDays ?? FRESHNESS_WINDOW_TRADING_DAYS;
   const maxLag = input.maxLag ?? FRESHNESS_MAX_LAG;
+  const requireCoverage = input.requireCoverage ?? true;
   const cal = freshnessCalendar(input.now, windowTradingDays);
   const { expectedDays, expectedTradeDate } = cal;
 
@@ -193,13 +196,15 @@ export function evaluateDataFreshness(input: {
 
   const coverageMismatch: string[] = [];
   const unverifiedDays: string[] = [];
-  for (const day of expectedDays) {
-    if (!seen.has(day)) continue;
-    const row = actual.get(day);
-    if (!verified.has(day)) {
-      unverifiedDays.push(day);
-    } else if (!row || !row.fingerprint || row.fingerprint !== verified.get(day) || row.duplicateOrNull !== 0) {
-      coverageMismatch.push(day);
+  if (requireCoverage) {
+    for (const day of expectedDays) {
+      if (!seen.has(day)) continue;
+      const row = actual.get(day);
+      if (!verified.has(day)) {
+        unverifiedDays.push(day);
+      } else if (!row || !row.fingerprint || row.fingerprint !== verified.get(day) || row.duplicateOrNull !== 0) {
+        coverageMismatch.push(day);
+      }
     }
   }
 
@@ -255,7 +260,7 @@ export function evaluateDataFreshness(input: {
     unverifiedDays,
     verdict,
     reason,
-    gate: { windowTradingDays, maxLag, requireCoverage: true },
+    gate: { windowTradingDays, maxLag, requireCoverage },
     evaluatedAt: input.now.toISOString(),
   };
 }

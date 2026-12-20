@@ -27,6 +27,8 @@ import {
   freshnessCalendar,
   freshnessCacheKey,
   loadFreshnessRaw,
+  toTradeDateKey,
+  type FreshnessEvaluation,
 } from '../services/dataFreshness';
 import { withSnapshot } from '../utils/fundamentalEvidence';
 import { fundamentalFreshness, fundamentalFreshnessSql, readCount } from '../services/fundamentalFreshness';
@@ -631,16 +633,113 @@ async function fetchMarketIndices() {
 
 // ==================== 技术指标批量查询 ====================
 
+interface TechnicalFreshnessGate {
+  evaluation: FreshnessEvaluation | null;
+  reason: string | null;
+  calendar: ReturnType<typeof freshnessCalendar>;
+}
+
+/**
+ * 技术指标的连续性门控。
+ *
+ * `data:freshness` 的 E5 判定默认要求收盘回执和证券集合覆盖。技术指标只需要
+ * 先确认请求窗口内的交易日没有缺口，回执/集合核验仍由 E5 负责。这样不会因为
+ * tech/batch 的单只股票样本差异误把全局收盘缺口当成普通「样本不足」，也不会让
+ * `closes` 把缺失日期压缩掉后跨缺口计算。
+ */
+async function readTechnicalFreshnessGate(days: number): Promise<TechnicalFreshnessGate> {
+  const now = new Date();
+  const windowTradingDays = Math.max(days + 1, 21);
+  const calendar = freshnessCalendar(now, windowTradingDays);
+  const dbStatus = getDbStatus();
+  if (dbStatus.type !== 'postgres') {
+    return {
+      calendar,
+      evaluation: null,
+      reason: '本地 PostgreSQL 未连接（当前为内存降级），无法核对技术指标窗口是否存在行情缺口',
+    };
+  }
+
+  let reason = '技术指标窗口新鲜度查询失败，无法确认交易日连续性';
+  try {
+    const evaluation = await withSnapshot(db.connection, async (conn) => {
+      const { rows } = await conn.raw(LOCAL_PG_QUERY);
+      requireLocalPostgres(rows[0]);
+      const raw = await loadFreshnessRaw(conn, calendar);
+      reason = '技术指标窗口存在缺口，已停用跨缺口多日计算';
+      return evaluateDataFreshness({
+        now,
+        raw,
+        windowTradingDays,
+        maxLag: FRESHNESS_MAX_LAG,
+        requireCoverage: false,
+      });
+    });
+    return { calendar, evaluation, reason: null };
+  } catch {
+    return { calendar, evaluation: null, reason };
+  }
+}
+
+interface TechnicalResult {
+  symbol: string;
+  change5d: number | null;
+  change20d: number | null;
+  changeRange: number | null;
+  ma20: number | null;
+  maDeviation: number | null;
+  rsi14: number | null;
+  volatility20d: number | null;
+  dataSource: 'real' | 'unavailable';
+  unavailableReason?: string;
+}
+
+function unavailableTechnicalResult(symbol: string, reason: string): TechnicalResult {
+  return {
+    symbol,
+    change5d: null,
+    change20d: null,
+    changeRange: null,
+    ma20: null,
+    maDeviation: null,
+    rsi14: null,
+    volatility20d: null,
+    dataSource: 'unavailable',
+    unavailableReason: reason,
+  };
+}
+
 router.post('/tech/batch', asyncHandler(async (req, res) => {
   const { symbols, days: rawDays } = req.body;
-  const days = Math.min(rawDays || 30, 120);
+  const parsedDays = Number(rawDays);
+  const days = Number.isInteger(parsedDays) && parsedDays > 0 ? Math.min(parsedDays, 120) : 30;
   const symbolList = ((symbols as string[]) || []).slice(0, 40);
   
   if (!symbolList.length) {
     throw new AppError(400, 'VALIDATION_ERROR', '未提供 symbols：无法查询任何技术指标', 'symbols 不能为空数组');
   }
 
-  const results: Record<string, any> = {};
+  const gate = await readTechnicalFreshnessGate(days);
+  if (gate.reason || !gate.evaluation) {
+    const reason = gate.reason ?? '技术指标窗口新鲜度不可用，已停用跨缺口多日计算';
+    return sendHonest(res, 'unavailable', {
+      message: reason,
+      data: {},
+      freshness: gate.evaluation,
+      expectedDays: gate.calendar.expectedDays,
+    }, reason);
+  }
+  if (gate.evaluation.verdict === 'FAIL') {
+    const reason = `技术指标不可用：${gate.evaluation.reason}。已停用跨缺口多日计算`;
+    return sendHonest(res, 'unavailable', {
+      message: reason,
+      data: {},
+      freshness: gate.evaluation,
+      expectedDays: gate.calendar.expectedDays,
+    }, reason);
+  }
+
+  const results: Record<string, TechnicalResult> = {};
 
   // Parallel: resolve all symbols to stock_ids
   const stockInfos = await Promise.all(
@@ -655,60 +754,64 @@ router.post('/tech/batch', asyncHandler(async (req, res) => {
   for (let i = 0; i < stockInfos.length; i += batchSize) {
     const batch = stockInfos.slice(i, i + batchSize);
     const batchResults = await Promise.all(
-      batch.map(async ({ symbol, stockId }) => {
-        if (!stockId) return { symbol };
+      batch.map(async ({ symbol, stockId }): Promise<TechnicalResult> => {
+        if (!stockId) return unavailableTechnicalResult(symbol, '未找到该标的，无法核对其技术指标窗口');
         try {
-          const quotes = await db.getDailyQuotes(stockId, undefined, undefined, days + 20);
-          if (!quotes || quotes.length < 5) return { symbol };
+          const quotes = await db.getDailyQuotes(
+            stockId,
+            undefined,
+            undefined,
+            Math.max(days + 20, gate.calendar.windowTradingDays + 5),
+          );
+          const byDate = new Map<string, number>();
+          const duplicateDays = new Set<string>();
+          for (const quote of quotes ?? []) {
+            const day = toTradeDateKey(quote.tradeDate);
+            const close = Number(quote.closePrice);
+            if (!day || !Number.isFinite(close) || close <= 0) continue;
+            if (byDate.has(day)) duplicateDays.add(day);
+            byDate.set(day, close);
+          }
+          const missingDays = gate.calendar.expectedDays.filter((day) => !byDate.has(day));
+          if (missingDays.length > 0 || duplicateDays.size > 0) {
+            const detail = missingDays.length > 0
+              ? `缺少交易日 ${missingDays.join(', ')}`
+              : `交易日 ${[...duplicateDays].sort().join(', ')} 存在重复行情`;
+            return unavailableTechnicalResult(symbol, `${detail}，已停用跨缺口多日指标`);
+          }
 
-          // Sort ascending by trade_date (oldest first)
-          quotes.sort((a, b) => new Date(a.tradeDate).getTime() - new Date(b.tradeDate).getTime());
-          const closes = quotes.map(q => Number(q.closePrice)).filter(c => c > 0);
-          if (closes.length < 5) return { symbol };
-
+          // 只按交易日历重建连续序列，不能用压缩后的 close 数组跨过缺口。
+          const closes = gate.calendar.expectedDays.map((day) => byDate.get(day) as number);
           const latest = closes[closes.length - 1];
-
-          const change5d = closes.length >= 6
-            ? Math.round(((latest - closes[closes.length - 6]) / closes[closes.length - 6] * 100) * 100) / 100
-            : null;
-          const change20d = closes.length >= 21
-            ? Math.round(((latest - closes[closes.length - 21]) / closes[closes.length - 21] * 100) * 100) / 100
-            : null;
-          const changeRange = closes.length >= days + 1
-            ? Math.round(((latest - closes[closes.length - 1 - days]) / closes[closes.length - 1 - days] * 100) * 100) / 100
-            : null;
+          const roundPct = (start: number, end: number): number =>
+            Math.round(((end - start) / start * 100) * 100) / 100;
+          const change5d = roundPct(closes[closes.length - 6], latest);
+          const change20d = roundPct(closes[closes.length - 21], latest);
+          const changeRange = roundPct(closes[closes.length - 1 - days], latest);
 
           const lookback20 = closes.slice(-20);
           const ma20 = Math.round((lookback20.reduce((a, b) => a + b, 0) / lookback20.length) * 100) / 100;
-          const maDeviation = Math.round(((latest - ma20) / ma20 * 100) * 100) / 100;
+          const maDeviation = roundPct(ma20, latest);
 
-          let rsi14: number | null = null;
-          if (closes.length >= 15) {
-            const rsiCloses = closes.slice(-15);
-            let gains = 0, losses = 0;
-            for (let j = 1; j < rsiCloses.length; j++) {
-              const diff = rsiCloses[j] - rsiCloses[j - 1];
-              if (diff > 0) gains += diff;
-              else losses += Math.abs(diff);
-            }
-            if (gains + losses === 0) {
-              rsi14 = 50;
-            } else {
-              rsi14 = Math.round(100 - (100 / (1 + (gains / 14) / (losses / 14))));
-            }
+          const rsiCloses = closes.slice(-15);
+          let gains = 0;
+          let losses = 0;
+          for (let j = 1; j < rsiCloses.length; j += 1) {
+            const diff = rsiCloses[j] - rsiCloses[j - 1];
+            if (diff > 0) gains += diff;
+            else losses += Math.abs(diff);
           }
+          const rsi14 = gains + losses === 0
+            ? 50
+            : Math.round(100 - (100 / (1 + (gains / 14) / (losses / 14))));
 
-          // Volatility 20d
-          let vol20d: number | null = null;
-          if (lookback20.length >= 2) {
-            const rets: number[] = [];
-            for (let j = 1; j < lookback20.length; j++) {
-              rets.push(Math.log(lookback20[j] / lookback20[j - 1]));
-            }
-            const m = rets.reduce((a, b) => a + b, 0) / rets.length;
-            const v = rets.reduce((a, b) => a + (b - m) ** 2, 0) / rets.length;
-            vol20d = Math.round(Math.sqrt(v) * Math.sqrt(250) * 100 * 100) / 100;
+          const rets: number[] = [];
+          for (let j = 1; j < lookback20.length; j += 1) {
+            rets.push(Math.log(lookback20[j] / lookback20[j - 1]));
           }
+          const mean = rets.reduce((a, b) => a + b, 0) / rets.length;
+          const variance = rets.reduce((a, b) => a + (b - mean) ** 2, 0) / rets.length;
+          const volatility20d = Math.round(Math.sqrt(variance) * Math.sqrt(250) * 100 * 100) / 100;
 
           return {
             symbol,
@@ -718,31 +821,30 @@ router.post('/tech/batch', asyncHandler(async (req, res) => {
             ma20,
             maDeviation,
             rsi14,
-            volatility20d: vol20d,
+            volatility20d,
+            dataSource: 'real',
           };
         } catch (e) {
           if (e instanceof AppError) throw e;
-          return { symbol };
+          return unavailableTechnicalResult(symbol, '读取该标的行情失败，无法确认指标窗口连续性');
         }
       })
     );
 
-    for (const r of batchResults) {
-      if (r.change5d != null) {
-        results[r.symbol] = r;
-      }
-    }
+    for (const result of batchResults) results[result.symbol] = result;
   }
 
-  if (Object.keys(results).length === 0) {
-    // 顶层与 data 内共用同一 dataSource 变量（诚实红线：绝不返回 0 值或空对象冒充真实）
-    return sendHonest(res, 'unavailable', {
-      message: '未获得任何标的的技术指标：数据源不可用或历史行情样本不足',
-      data: {},
-    });
-  }
-
-  sendHonest(res, 'real', { data: results });
+  const unavailableCount = Object.values(results).filter((r) => r.dataSource === 'unavailable').length;
+  const dataSource = unavailableCount === 0 ? 'real' : unavailableCount === symbolList.length ? 'unavailable' : 'partial';
+  const partialReason = unavailableCount > 0
+    ? `${unavailableCount} 个标的因自身交易日缺口未计算跨缺口多日指标`
+    : undefined;
+  sendHonest(res, dataSource, {
+    data: results,
+    freshness: gate.evaluation,
+    expectedDays: gate.calendar.expectedDays,
+    ...(partialReason ? { message: partialReason } : {}),
+  }, partialReason);
 }));
 
 // ==================== 数据新鲜度 ====================
