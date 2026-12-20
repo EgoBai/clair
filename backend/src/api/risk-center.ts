@@ -1,7 +1,8 @@
 // 与组合页一样只读取当前账号的首个持久化组合。无持仓或行情不可用时明确降级。
 import { getServerUserId } from '../utils/serverIdentity';
 import { Router, Request, Response } from 'express';
-import { toDateString } from '../utils/tradingCalendar';
+import { isTradingDay, toDateString } from '../utils/tradingCalendar';
+import { analyzeQuoteContinuity, type QuoteContinuityResult } from '../utils/quoteContinuity';
 import { asyncHandler } from '../utils/apiResponse';
 import { getDb } from '../db/dbFactory';
 import { getDefaultPortfolio } from './portfolio';
@@ -17,8 +18,20 @@ router.use('/risk-center', authMiddleware);
 
 const TRADING_DAYS = 252;
 
-// 仅对所有持仓同时有收盘价的日期计算连续区间。不能按数组下标拼接不同日期或用零填补。
-async function commonReturns(symbols: string[], asOf: string) {
+// 仅对同一连续交易日段计算收益，不能按数组下标拼接跨缺口报价。
+function dateRange(from: string, to: string): string[] {
+  const dates: string[] = [];
+  const cursor = new Date(`${from}T00:00:00Z`);
+  const end = new Date(`${to}T00:00:00Z`);
+  while (cursor <= end) {
+    const date = cursor.toISOString().slice(0, 10);
+    if (isTradingDay(date)) dates.push(date);
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+  }
+  return dates;
+}
+
+async function commonReturns(symbols: string[], asOf: string): Promise<{ days: string[]; returns: (symbol: string) => number[]; continuity: QuoteContinuityResult }> {
   const db = getDb();
   const rows = await db.connection('daily_quotes as q')
     .join('stocks as s','s.id','q.stock_id')
@@ -26,20 +39,27 @@ async function commonReturns(symbols: string[], asOf: string) {
     .whereIn('q.trade_date',db.connection('daily_quotes').distinct('trade_date')
       .where('trade_date','<=',asOf).orderBy('trade_date','desc').limit(TRADING_DAYS + 1))
     .select('q.trade_date','q.close_price','s.symbol').orderBy('q.trade_date','asc');
-  const byDay = new Map<string,Map<string,number>>();
-  for (const row of rows) {
-    const date = toDateString(row.trade_date);
-    const close = Number(row.close_price);
-    if (!Number.isFinite(close) || close <= 0) continue;
-    const prices = byDay.get(date) ?? new Map<string,number>();
-    prices.set(row.symbol,close);
-    byDay.set(date,prices);
+  const points = rows.map((row) => ({
+    symbol: row.symbol as string,
+    date: toDateString(row.trade_date),
+    value: Number(row.close_price),
+  }));
+  const observedDates = points.map((point) => point.date).sort();
+  const firstDate = observedDates[0] ?? asOf;
+  const continuity = analyzeQuoteContinuity({ symbols, points, tradingDays: dateRange(firstDate, asOf) });
+  const latestSegment = continuity.segments.at(-1);
+  const days = latestSegment?.dates ?? [];
+  const byDay = new Map<string, Map<string, number>>();
+  for (const point of points) {
+    if (!days.includes(point.date) || !Number.isFinite(point.value) || point.value < 0) continue;
+    const prices = byDay.get(point.date) ?? new Map<string, number>();
+    prices.set(point.symbol, point.value);
+    byDay.set(point.date, prices);
   }
-  const days = [...byDay.keys()].filter(day => byDay.get(day)!.size === symbols.length);
   const intervals = days.slice(1);
-  const returns = (symbol:string) => intervals.map((day,index) =>
+  const returns = (symbol: string) => intervals.map((day, index) =>
     byDay.get(day)!.get(symbol)! / byDay.get(days[index])!.get(symbol)! - 1);
-  return {days,returns};
+  return { days, returns, continuity };
 }
 
 router.get('/risk-center/portfolio', asyncHandler(async (_req: Request, res: Response) => {
@@ -65,10 +85,12 @@ router.get('/risk-center/portfolio', asyncHandler(async (_req: Request, res: Res
     const asOf = positions[0].quoteDate;
     const series = asOf && positions.every(p => p.quoteDate === asOf && p.currentPrice !== null)
       ? await commonReturns(positions.map(p => p.symbol), asOf) : null;
-    const withReturns = series && series.days.length >= 3 && series.days.at(-1) === asOf
+    const candidate = series && series.days.length >= 3 && series.days.at(-1) === asOf
       ? positions.map(({symbol,name,quantity,costPrice,currentPrice}) =>
           ({symbol,name,quantity,costPrice,currentPrice,returns:series.returns(symbol)}))
       : [];
+    const withReturns = candidate.length > 0 && candidate.every((holding) => holding.returns.every(Number.isFinite))
+      ? candidate : [];
     const ds = withReturns.length ? 'real' : 'partial';
     // 顶层与 data 内同标（qa P2-⑩ 同类：顶层不得缺 dataSource）
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -78,10 +100,13 @@ router.get('/risk-center/portfolio', asyncHandler(async (_req: Request, res: Res
       data: {
         holdings: withReturns,
         priceDates: series?.days ?? [],
+        continuity: series?.continuity ?? { days: [], segments: [], gaps: [] },
         dataSource: ds,
         notes: withReturns.length
-          ? '持仓由用户经鉴权接口自行录入，收益按持仓共同有报价的日期计算，区间可能跨多个交易日'
-          : '持仓存在，但有标的缺少当日价格或历史收益数据，未汇总风险',
+          ? '持仓由用户经鉴权接口自行录入，收益仅按同一连续交易日段计算'
+          : series?.continuity?.gaps.length
+            ? `持仓历史存在${series.continuity.gaps.length}个交易日缺口，已停止跨缺口风险汇总`
+            : '持仓存在，但有标的缺少当日价格或历史收益数据，未汇总风险',
       },
       timestamp: new Date().toISOString(),
     });

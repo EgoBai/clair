@@ -43,6 +43,17 @@ interface Position {
   notes: string;
 }
 
+interface ContinuityGap {
+  date: string;
+  reason: 'missing-day' | 'partial-quote' | 'suspended';
+  affectedSymbols: string[];
+}
+
+interface PortfolioRisk {
+  dataSource?: string;
+  data?: { notes?: string; continuity?: { gaps?: ContinuityGap[] } };
+}
+
 interface Portfolio {
   revision: string;
   quoteDate: string | null;
@@ -74,6 +85,7 @@ function PortfolioPage() {
     if (owner === accountId() && error instanceof Error) message.warning(error.message || '提交失败，请先核对组合');
   }, [owner]);
   const [portfolio, setPortfolio] = useState<Portfolio | null>(null);
+  const [risk, setRisk] = useState<PortfolioRisk | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
@@ -103,6 +115,7 @@ function PortfolioPage() {
       if (list.length === 0) {
         // 真实接口返回空组合 → 如实置空；这是「没有组合」，不是接口失败
         setPortfolio(null);
+        setRisk(null);
         return;
       }
       const detailRes = await apiService.getPortfolio(list[0].id);
@@ -116,10 +129,17 @@ function PortfolioPage() {
       if (detail.id !== list[0].id || !detail.revision || !Array.isArray(detail.positions))
         throw Error('组合标识、版本或持仓缺失，请刷新核对');
       setPortfolio(detail);
+      try {
+        const riskRes = await apiService.getPortfolioRisk();
+        if (current === loadingId.current && owner === accountId()) setRisk(riskRes as PortfolioRisk);
+      } catch {
+        if (current === loadingId.current && owner === accountId()) setRisk(null);
+      }
     } catch (err: unknown) {
       if (current !== loadingId.current || owner !== accountId()) return;
       // 接口失败要区分于「空组合」：失败显示错误态与原因，不伪装成未接入/无数据
       setPortfolio(null);
+      setRisk(null);
       const reason = err instanceof Error && err.message ? err.message : '后端接口不可用';
       setError(`投资组合加载失败：${reason}`);
     } finally {
@@ -325,6 +345,12 @@ function PortfolioPage() {
           <p>{portfolio.name} · {portfolio.storageNote}
             {portfolio.quoteDate && ` · 行情日 ${portfolio.quoteDate}`}
           </p>
+          {risk?.data?.continuity?.gaps?.length ? (
+            <p role="status" style={{ color: '#B45309' }}>
+              连续收益已暂停：历史行情存在 {risk.data.continuity.gaps.length} 个交易日缺口。
+              {risk.data.notes ?? '请核对缺价、停牌或数据未同步原因。'}
+            </p>
+          ) : null}
           {portfolio.totalValue == null && <p role="status">部分持仓缺少当日价格，仅展示已知持仓，暂不汇总市值、盈亏与资产配置。</p>}
           {/* 组合概览 */}
           <Row gutter={16} style={{ marginBottom: 16 }}>

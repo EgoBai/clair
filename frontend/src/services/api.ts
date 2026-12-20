@@ -491,6 +491,10 @@ class ApiService {
     return (await this.client.get(`/portfolio/${id}`)).data;
   }
 
+  async getPortfolioRisk(): Promise<ApiResponse<unknown>> {
+    return (await this.client.get('/risk-center/portfolio')).data;
+  }
+
   async createPortfolio(name: string, description?: string, cashBalance?: number): Promise<ApiResponse<unknown>> {
     const response = await this.client.post('/portfolio', { name, description, cashBalance });
     cache.invalidate('portfolio');
