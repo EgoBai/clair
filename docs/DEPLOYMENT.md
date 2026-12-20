@@ -69,4 +69,4 @@ npm run eval:dry-run
 - 以不存在的 `deploy` 分支和 `/workspace/clair` 为前提的 `scripts/gh-push-treediff.sh`
 - 未经用户裁决的生产发布、外发数据、付费模型调用和新增系统定时任务
 
-需要追溯历史时，先看 `DECISION_LOG.md`、`docs/_archive/local/README.md` 和 Git 历史。不要把历史部署示例当成当前运行承诺。
+需要追溯历史时，先看 `DECISION_LOG.md`、`PLAN.md` 和 Git 历史。不要把历史部署示例当成当前运行承诺。

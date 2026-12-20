@@ -7,8 +7,7 @@
 | Git 主仓库与主工作树 | `/Users/ego_bai/Projects/Clair` | 所有 Agent 统一打开的项目，包含源码、计划、裁决和本机历史索引。可从个人目录直接进入 |
 | 独立 Git 工作树 | 按任务登记，用主仓库的 `git worktree list` 查找 | 适用于已分配的并行开发。记录基线、文件范围和对应任务，按协作约定交回 |
 | Agent 会话工作目录 | 如 `/Users/ego_bai/WorkBuddy/2026-12-08-22-29-02` | WorkBuddy 在用的会话宿主。其他 Agent 也可以有自己的工作目录和会话产物 |
-| Agent 应用内部记录 | 如 `~/.workbuddy/projects/Users-ego_bai-.openclaw-workspace-a-stock-website` 和 DeepSeek Harness 的 `handover/` | 各应用保存和检索历史的目录，保留在应用原位 |
-| Clair 本机历史档案 | 主仓库下的 `docs/_archive/local/` | 工程历史、复验和恢复资料，已设为 Git 忽略。按索引查阅 |
+| Agent 应用内部记录 | WorkBuddy、Antigravity 或 DeepSeek Harness 的应用数据目录 | 各应用自行管理，不复制到工程目录 |
 
 2026 年 12 月 19 日，主仓库整体迁入现路径，迁移基线是 `fab0cc13b`。在 Antigravity 使用 Open Folder，或在 WorkBuddy 新建本地任务并选 `Projects/Clair`。用 `git worktree list` 查看当前实况。旧会话保留供追溯。
 
@@ -37,7 +36,7 @@ git log -12 --oneline
 
 1. 首读 AGENTS.md、docs/harness/CO-AGENT-CONTRACT.md、PLAN.md、README.md。翻 DECISION_LOG.md 的 D82 和 D83，理解本地开发与三方协作裁决。
 2. 读 design/research-first-reframe.md、DESIGN.md 和 docs/harness/lessons/anti-patterns.md。它们解释研究路径、界面基线和过去反复出错的做法。
-3. 打开 docs/_archive/local/README.md。这里索引完整的项目复盘、提交检索、L1–L3 复验、12 月 19 日回补证据、Hermes 与 WorkBuddy 的协作历史。先读「Clair-全程复盘与本地开发路线.md」，按问题用离线历史检索或 git show 追溯。L4 的实际测试范围在 docs/harness/L4-RESEARCH-DRILL.md。
+3. 需要历史事实时用 Git 提交、DECISION_LOG.md 和 PLAN.md 追溯。L4 的实际测试范围在 docs/harness/L4-RESEARCH-DRILL.md。
 4. 用户裁决定方向与权限。Git、当前代码和可复跑结果定实现事实。PLAN.md 是唯一执行计划。历史日报、旧提示词和归档文档供查证。资料冲突时指出过期条目与更新证据，协调后由本轮处理者更新同一份计划。
 
 三、这个项目怎样演变，今天要保住什么

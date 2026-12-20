@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   createEvalPreflight,
+  normalizeApiBase,
   parseEvalLimit,
   selectEvalCases,
   validateEvalSet,
@@ -48,6 +49,27 @@ describe('评测 runner 预检', () => {
     writeFileSync(output, '{}');
     expect(() => validateOutputPath(output)).toThrow('拒绝覆盖');
     expect(() => validateOutputPath(join(dir, 'missing', 'report.json'))).toThrow('目录不存在');
+    expect(() => validateOutputPath(join(dir, `report${String.fromCharCode(0)}.json`))).toThrow('无效字符');
+  });
+
+  it('拒绝非法 expectation 元素和重复 case ID', () => {
+    for (const expects of [[42], ['foo'], ['numeric:'], ['numeric:   ']]) {
+      const invalidSet = {
+        ...set,
+        cases: [{ ...set.cases[0], expects }, ...set.cases.slice(1)],
+      };
+      expect(() => validateEvalSet(invalidSet)).toThrow('expects');
+    }
+
+    const duplicateSet = {
+      ...set,
+      cases: [
+        { ...set.cases[0] },
+        { ...set.cases[1], id: set.cases[0].id },
+        ...set.cases.slice(2),
+      ],
+    };
+    expect(() => validateEvalSet(duplicateSet)).toThrow('重复');
   });
 
   it('dry-run 只返回边界信息，不声明数据库访问或模型请求', () => {
@@ -68,19 +90,20 @@ describe('评测 runner 预检', () => {
     expect(result.reportWritten).toBe(false);
   });
 
-  it('拒绝非 HTTP(S) 的 API 地址或内嵌凭据', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'clair-eval-preflight-'));
-    tempDirs.push(dir);
-    const base = {
-      set,
-      limit: 1,
-      outputPath: join(dir, 'report.json'),
-      scorerVersion: '2.2.0',
-      dryRun: true,
-    } as const;
-    expect(() => createEvalPreflight({ ...base, apiBase: 'file:///tmp/clair' })).toThrow('HTTP(S)');
-    expect(() => createEvalPreflight({ ...base, apiBase: 'http://user:' + 'secret' + '@127.0.0.1:3001' }))
-      .toThrow('用户凭据');
+  it('规范化 API 基址并拒绝凭据、查询参数和片段', () => {
+    expect(normalizeApiBase('  http://127.0.0.1:3001/  ')).toBe('http://127.0.0.1:3001');
+    expect(normalizeApiBase('https://example.test/api///')).toBe('https://example.test/api');
+
+    for (const apiBase of [
+      'file:///tmp/clair',
+      'http://user:' + 'secret' + '@127.0.0.1:3001',
+      'http://127.0.0.1:3001?x=1',
+      'http://127.0.0.1:3001?',
+      'http://127.0.0.1:3001/#frag',
+      'http://127.0.0.1:3001/#',
+    ]) {
+      expect(() => normalizeApiBase(apiBase)).toThrow(/HTTP\(S\)|用户凭据|查询参数或片段/);
+    }
   });
 
   it('命令行 dry-run 不初始化数据库、不请求模型且不写报告', () => {

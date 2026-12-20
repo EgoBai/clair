@@ -8,7 +8,7 @@
 
 ## 不调用模型的起点
 
-在无密钥和无真实 `.env` 的隔离副本中，先运行不接触数据库、网络和报告文件的预检。
+在无密钥和无真实 `.env` 的隔离副本中，先运行不接触数据库、网络和报告文件的预检。预检会先校验评测集，再校验样本限制、输出路径和 API 基址，最后才决定是否进入数据库模块。
 
 ```bash
 cd backend
@@ -16,7 +16,11 @@ EVAL_DRY_RUN=1 EVAL_LIMIT=20 EVAL_OUT="$(mktemp -d)/preflight.json" \
   ./node_modules/.bin/tsx eval/run-eval.ts
 ```
 
-预检只输出评测集版本、样本边界、输出路径，并明确 `databaseAccess:false`、`modelRequests:0`、`reportWritten:false`。输出路径已存在或父目录不存在时会在任何数据库初始化前失败。随后运行 `./node_modules/.bin/vitest run src/__tests__/evalScorer.test.ts src/__tests__/evalRunnerPreflight.test.ts`，核对 `computeTruth`、评分器、API 可见的字段和历史失败样本。原始数据、回答内容、人工标签三者独立，禁止用模型自己的回答生成真值。
+评测集必须有非空的 `version`、有效日期格式的 `generatedAt`、非空 `cases` 和非空的 `scoring.passCriteria`。每个 case 必须有 `id`、`symbol`、`name`、`industry`、`questionId`、`category`、`question` 和至少一个 `expects` 项。case ID 必须唯一。`expects` 只接受 `numeric:<字段>`、`numeric_or_unavailable:<字段>`、`cite:<主题>`、`evidence:<主题>`、`structured:<字段>`、`no_fabrication`、`no_advice` 和 `honest_refusal`。空后缀、未知字符串和非字符串值会在数据库初始化前被拒绝。
+
+API 基址只接受 HTTP(S)。预检会去除首尾空白和多余尾斜杠，并拒绝用户凭据、查询参数及片段。输出路径不能覆盖已有报告，父目录必须已经存在，路径中的无效 NUL 字符也会被拒绝。
+
+预检只输出评测集版本、样本边界、输出路径，并明确 `databaseAccess:false`、`modelRequests:0`、`reportWritten:false`。随后运行 `npm run eval:score`，核对评分器、runner 预检和结构化契约测试。原始数据、回答内容、人工标签三者独立，禁止用模型自己的回答生成真值。
 
 ## 有预算及外发授权后
 

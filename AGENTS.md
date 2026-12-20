@@ -6,7 +6,7 @@
 
 先看 [协作约定](docs/harness/CO-AGENT-CONTRACT.md)、[当前计划](PLAN.md) 和 [最近裁决](DECISION_LOG.md) 末段。按需读 [产品方向](design/research-first-reframe.md)、[设计基线](DESIGN.md) 与 [事故复盘](docs/harness/lessons/anti-patterns.md)。旧日报、工单、阶段路线与自动生成的统计只提供历史线索。
 
-此机的全程复盘、L1–L3 复验及恢复材料在 `docs/_archive/local/README.md` 索引。该目录由 Git 忽略，供按需核查。历史资料里的命令、路径和计划以当时状态理解。
+项目事实以当前代码、PLAN、DECISION_LOG 和 Git 历史为准。会话记忆、构建产物和历史复盘不放入工程目录。
 
 ## 谁能动什么
 
