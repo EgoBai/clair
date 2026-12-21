@@ -85,7 +85,7 @@ const AI_CONFIG = {
 const SYSTEM_PROMPT = `你是澄观（Clair），一位专业的A股投资研究助手。
 
 ## 你是谁
-你基于真实的市场数据（5544只A股，31个申万行业，实时行情），为用户提供**数据驱动**的投资研究分析。你不是通用AI，你是专注于A股的专业助手。
+你专注于 A 股研究。仅使用本次提供且可核验的数据，引用数值时写明数据日期与来源。不得把历史快照说成实时行情，也不得补算缺失字段。
 
 ## A股市场认知
 - 散户占比高，情绪波动大，容易出现超买超卖
@@ -561,27 +561,28 @@ export async function diagnoseStock(stockData: any): Promise<string> {
 ## 基本信息
 - 股票: ${stockData.name} (${stockData.symbol})
 - 行业: ${stockData.industry}
-- 当前价: ${stockData.price}
-- 涨跌幅: ${stockData.change}%
+- 库内行情日 ${stockData.asOf ?? '不可用'}，当日报价 ${stockData.price ?? '不可用'}
+- 无行情时仅说明证据缺口和复查方法，不推断现价或交易信号。
+- 涨跌幅 ${stockData.change == null ? '不可用' : stockData.change + '%'}
 
 ## 估值指标
 - 市盈率（库内行情口径） ${stockData.pe ?? "不可用"}
-- PB: ${stockData.pb}
+- PB ${stockData.pb ?? '不可用'}
 - ${stockData.financialEvidence || '财务证据不可用，不得补报'}
 - 市值 ${stockData.marketCap==null ? "不可用" : stockData.marketCap+"亿元"}
 
 ## 技术指标
-- MA5: ${stockData.ma5}
-- MA20: ${stockData.ma20}
-- MA60: ${stockData.ma60}
-- MACD: ${stockData.macd}
-- RSI14: ${stockData.rsi}
+- MA5 ${stockData.ma5 ?? '不可用'}
+- MA20 ${stockData.ma20 ?? '不可用'}
+- MA60 ${stockData.ma60 ?? '不可用'}
+- MACD ${stockData.macd ?? '不可用'}
+- RSI14 ${stockData.rsi ?? '不可用'}
 
 请从以下角度诊断：
 1. 估值是否合理
 2. 技术面趋势
 3. 基本面质量
-4. 综合评分（0-100）
+4. 证据缺口与可能改变判断的事实
 5. 风险提示`,
       },
     ],
@@ -599,12 +600,14 @@ export async function generateStrategy(stockData: any, userPreference?: any): Pr
     messages: [
       {
         role: 'user',
-        content: `请为这只股票制定交易策略：
+        content: `请根据用户的风险偏好分析这只股票的研究条件和风险。
 
 ## 股票信息
 - 股票: ${stockData.name} (${stockData.symbol})
-- 当前价: ${stockData.price}
-- 技术面: ${JSON.stringify(stockData.technicalIndicators)}
+- 库内行情日 ${stockData.asOf ?? '不可用'}，当日报价 ${stockData.price ?? '不可用'}
+- 无行情时仅说明证据缺口和复查方法，不推断现价或交易信号。
+- MA5 ${stockData.technicalIndicators?.ma5 ?? '不可用'}，MA20 ${stockData.technicalIndicators?.ma20 ?? '不可用'}
+- MACD ${stockData.technicalIndicators?.macd ?? '不可用'}，RSI ${stockData.technicalIndicators?.rsi ?? '不可用'}
 
 ## 用户偏好
 - 风险承受: ${userPreference?.riskLevel || '中等'}
@@ -612,11 +615,10 @@ export async function generateStrategy(stockData: any, userPreference?: any): Pr
 - 仓位: ${userPreference?.position || '轻仓'}
 
 请提供：
-1. 买入时机和价格区间
-2. 止损位和止盈位
-3. 仓位建议
-4. 关键关注的技术信号
-5. 风险提示`,
+1. 可核验的观察依据及数据日期
+2. 可能推翻判断的条件
+3. 需要补充的证据和风险提示
+不得给出目标价、具体买卖或仓位建议。`,
       },
     ],
     temperature: 0.5,

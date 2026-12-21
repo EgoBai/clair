@@ -85,6 +85,7 @@ export async function initDatabase(): Promise<{ db: Database | InMemoryDatabase;
   let pgUnavailableReason: string | null = null;
 
   if (pgUrl) {
+    let pgDb: Database | undefined;
     try {
       const config = {
         client: 'pg',
@@ -103,7 +104,7 @@ export async function initDatabase(): Promise<{ db: Database | InMemoryDatabase;
         // 大批行情及用户数据不得随开发模式自动输出到控制台。
         debug: process.env.NODE_ENV === 'development' && process.env.CLAIR_SQL_DEBUG === '1',
       };
-      const pgDb = new Database(config);
+      pgDb = new Database(config);
       const connected = await pgDb.testConnection();
 
       if (connected) {
@@ -115,8 +116,16 @@ export async function initDatabase(): Promise<{ db: Database | InMemoryDatabase;
       pgUnavailableReason = 'testConnection() 返回 false';
       console.warn('⚠️ PostgreSQL testConnection() 返回 false，降级到内存数据库');
     } catch (error) {
-      pgUnavailableReason = (error as Error).message;
+      pgUnavailableReason = error instanceof Error ? error.message : '连接探测异常';
       console.warn('⚠️ PostgreSQL 连接失败，降级到内存数据库:', pgUnavailableReason);
+    }
+    // 成功时连接池已交给调用方。降级时只有工厂还能释放候选池。
+    if (pgDb) {
+      try {
+        await pgDb.close();
+      } catch {
+        console.warn('⚠️ PostgreSQL 候选连接池关闭失败，继续降级到内存数据库');
+      }
     }
   } else {
     pgUnavailableReason = '未配置 DATABASE_URL';

@@ -10,7 +10,8 @@ import aiService from '../services/aiService';
 import { logger } from '../services/logger';
 import { getDb } from '../db/dbFactory';
 import { getRealMarketData } from '../services/realMarketData';
-import { resolveMarketQueryDate, localDayKey, toDateString } from '../utils/tradingCalendar';
+import { resolveMarketQueryDate, localDayKey, quoteTradingDate } from '../utils/tradingCalendar';
+import { quoteNumber } from '../utils/quoteNumber';
 
 import { readEvidence, evidenceText, noEvidence } from '../utils/fundamentalEvidence';
 import { aiTiming } from '../middleware/aiTiming';
@@ -72,16 +73,24 @@ function sendUnavailable(res: Response, error: string, message: string): void {
   });
 }
 
-/** SSE 形态的 LLM 降级终止帧；字段与非流式 sendUnavailable 同构。 */
-function sendStreamUnavailable(res: Response, message: string): void {
+/**
+ * SSE 形态的 LLM 降级响应。
+ *
+ * 内容帧承载人可读的缺口说明，终止帧仍必须遵守统一 SSE 契约。
+ * `success`、`code`、`error` 和 `message` 属于 JSON 响应字段，不能混入
+ * 严格终止帧，否则 runner 与前端会把业务性 unavailable 当成协议损坏。
+ */
+function sendStreamUnavailable(
+  res: Response,
+  message: string,
+  evidenceId: string | null = null,
+): void {
+  res.write(`data: ${JSON.stringify({ content: `\n\n⚠️ ${message}` })}\n\n`);
   res.write(`data: ${JSON.stringify({
-    content: `\n\n⚠️ ${message}`,
+    content: '',
     done: true,
-    success: false,
     dataSource: 'unavailable',
-    code: 'UPSTREAM_UNAVAILABLE',
-    error: LLM_UNAVAILABLE_ERROR,
-    message,
+    evidenceId,
   })}\n\n`);
   res.write('data: [DONE]\n\n');
   res.end();
@@ -129,17 +138,26 @@ router.post('/ai/chat', asyncHandler(async (req: Request, res: Response) => {
     const symbol = req.body.symbol || extractSymbolFromMessage(message);
     if (symbol) {
       const stock = await db.getStockBySymbol(symbol);
-      const q = stock && await db.connection('daily_quotes').where('stock_id',stock.id).orderBy('trade_date','desc').first();
-      const e = q && await readEvidence(db.connection,stock?.id).catch(()=>null);
-      const asOf=q ? toDateString(q.trade_date) : null;
-      const linked=e && e.tradeDate===asOf && Number(q.close_price)===e.close && (q.market_cap==null?null:Number(q.market_cap))===e.capWan ? e : null;
-      const value=(x:unknown,unit='')=>x!=null && String(x).trim() && Number.isFinite(Number(x)) ? Number(x)+unit : '不可用';
-      stockContext=stock && q
+      const q = stock && await db.connection('daily_quotes')
+        .where('stock_id', stock.id)
+        .whereRaw("trade_date <= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai')::date")
+        .orderBy('trade_date', 'desc')
+        .first();
+      const close = quoteNumber(q?.close_price);
+      const cap = quoteNumber(q?.market_cap);
+      const asOf = close !== null && close > 0 ? quoteTradingDate(q?.trade_date) : null;
+      const e = asOf && await readEvidence(db.connection, stock?.id, asOf).catch(() => null);
+      const linked = e && e.tradeDate === asOf && close === e.close && cap === e.capWan ? e : null;
+      const value = (x: unknown, unit: string) => {
+        const numeric = quoteNumber(x);
+        return numeric === null ? '不可用' : numeric + unit;
+      };
+      stockContext = stock && q && asOf
         ? `\n【当前股票】${stock.name}(${stock.symbol})，行业 ${stock.industry || '未知'}`
           + `\n- 数据日期 asOf ${asOf}，来源为库内 daily_quotes`
           + `\n- 收盘价 ${value(q.close_price,'元')}，涨跌幅 ${value(q.change_percent,'%')}`
           + `\n- 市盈率(PE) ${value(q.pe_ratio,'倍')}，市净率(PB) ${value(q.pb_ratio,'倍')}`
-          + `\n- 总市值 ${value(q.market_cap==null?null:Number(q.market_cap)/1e4,'亿元')}`
+          + `\n- 总市值 ${value(cap === null ? null : cap / 1e4, '亿元')}`
         : '\n无该股可核对的报价，禁止补报价格和估值。';
       stockContext+='\n【基本面快照】'+evidenceText(linked);
       evidenceId=linked?.id ?? null;
@@ -167,7 +185,7 @@ router.post('/ai/chat', asyncHandler(async (req: Request, res: Response) => {
       role: 'system',
       content: `${marketContext}${stockContext}
 
-请基于以上实时市场数据回答用户问题。必须遵守：
+请根据以上资料及各自的数据日期回答。不得把历史报价称为实时行情。必须遵守：
 1. 凡引用上方注入的数值（价格、PE、PB、市值、涨跌幅等），必须在回答中标注数据日期（如「数据日期 2026-12-11」）与来源（库内真实行情）。
 2. 上方标注为「不可用」的字段，不得给出任何具体数值，也不得用行业常识估算后当成该股数据。
 3. 财务指标单独引用报告期和财务来源，行情日和快照更新日均不能替代披露时间。没有数据时说明缺口，不得用估值推导利润金额或增长率。
@@ -201,7 +219,7 @@ router.post('/ai/chat', asyncHandler(async (req: Request, res: Response) => {
         // aiService 会把 401/402/超时等上游错误吞成带 ⚠️ 的 done 帧，外层 catch 收不到。
         // 必须在写 content 前识别，避免把网关错误文案当成真实 AI 回答发给前端。
         if (chunk.done && /⚠️/.test(chunk.content || '')) {
-          sendStreamUnavailable(res, LLM_UNAVAILABLE_MESSAGE);
+          sendStreamUnavailable(res, LLM_UNAVAILABLE_MESSAGE, evidenceId);
           return;
         }
 
@@ -211,7 +229,7 @@ router.post('/ai/chat', asyncHandler(async (req: Request, res: Response) => {
         }
         if (chunk.done) {
           if (!hasContent) {
-            sendStreamUnavailable(res, LLM_UNAVAILABLE_MESSAGE);
+            sendStreamUnavailable(res, LLM_UNAVAILABLE_MESSAGE, evidenceId);
             return;
           }
           // 仅真实生成了对话内容时，成功终止帧才可标注 real。
@@ -223,10 +241,10 @@ router.post('/ai/chat', asyncHandler(async (req: Request, res: Response) => {
       }
 
       // 上游提前断流且未给 done 帧：以结构化 unavailable 终止，不能把半截流当成功。
-      sendStreamUnavailable(res, LLM_UNAVAILABLE_MESSAGE);
+      sendStreamUnavailable(res, LLM_UNAVAILABLE_MESSAGE, evidenceId);
     } catch (error) {
       logger.error('AI chat stream error:', error as Error);
-      sendStreamUnavailable(res, LLM_UNAVAILABLE_MESSAGE);
+      sendStreamUnavailable(res, LLM_UNAVAILABLE_MESSAGE, evidenceId);
     }
   } else {
     // 非流式响应
@@ -309,7 +327,7 @@ router.get('/ai/market-analysis', asyncHandler(async (_req: Request, res: Respon
 }));
 
 // ============================================================
-// 真实数据解析 + 确定性演示兜底
+// 个股身份、行情与同日财务证据
 // ============================================================
 
 /**
@@ -337,37 +355,48 @@ export function extractSymbolFromMessage(message: string): string | null {
   return null;
 }
 
+function fixedQuoteValue(value: unknown, digits: number): string | null {
+  return quoteNumber(value)?.toFixed(digits) ?? null;
+}
+
 async function resolveStockData(symbol: string): Promise<{
   stockData: Record<string, unknown>;
   dataSource: 'real' | 'partial' | 'unavailable';
+  unavailableReason?: string;
 }> {
   try {
     const db = getDb();
     const stock = await db.getStockWithLatestQuote(symbol);
     if (stock) {
       const q = stock.latestQuote;
-      const ti = stock.technicalIndicators && stock.technicalIndicators.length
-        ? stock.technicalIndicators[stock.technicalIndicators.length - 1]
-        : undefined;
-      const candidate=q && await readEvidence(db.connection,stock.id).catch(()=>null);
-      const fin=candidate && q?.tradeDate && candidate.tradeDate===toDateString(q.tradeDate)
-        && candidate.close===q.closePrice && candidate.capWan===(q.marketCap ?? null) ? candidate : null;
+      const close = quoteNumber(q?.closePrice);
+      const quoteDate = close !== null && close > 0 ? quoteTradingDate(q?.tradeDate) : null;
+      const usableQuote = quoteDate ? q : undefined;
+      const cap = quoteNumber(usableQuote?.marketCap);
+      const indicators = stock.technicalIndicators?.at(-1);
+      const ti = quoteDate && quoteTradingDate(indicators?.calcDate) === quoteDate ? indicators : undefined;
+      const candidate = quoteDate
+        ? await readEvidence(db.connection, stock.id, quoteDate).catch(() => null)
+        : null;
+      const fin = candidate && candidate.tradeDate === quoteDate
+        && candidate.close === close && candidate.capWan === cap ? candidate : null;
       const stockData: Record<string, unknown> = {
         name: stock.name,
         symbol: stock.symbol,
         industry: stock.industry ?? '未知',
-        price: q ? q.closePrice.toFixed(2) : null,
-        change: q ? q.changePercent.toFixed(2) : null,
-        pe: q?.peRatio != null ? q.peRatio.toFixed(1) : null,
-        pb: q?.pbRatio != null ? q.pbRatio.toFixed(1) : null,
+        asOf: quoteDate,
+        price: fixedQuoteValue(usableQuote?.closePrice, 2),
+        change: fixedQuoteValue(usableQuote?.changePercent, 2),
+        pe: fixedQuoteValue(usableQuote?.peRatio, 1),
+        pb: fixedQuoteValue(usableQuote?.pbRatio, 1),
         roe: fin?.values.roe ?? null,
         financialEvidence:evidenceText(fin),
-        marketCap: q?.marketCap != null ? String(q.marketCap / 1e4) : null,
-        ma5: ti?.ma5 != null ? ti.ma5.toFixed(2) : null,
-        ma20: ti?.ma20 != null ? ti.ma20.toFixed(2) : null,
-        ma60: ti?.ma60 != null ? ti.ma60.toFixed(2) : null,
-        macd: ti?.macd != null ? ti.macd.toFixed(2) : null,
-        rsi: ti?.rsi != null ? ti.rsi.toFixed(1) : null,
+        marketCap: cap === null ? null : String(cap / 1e4),
+        ma5: fixedQuoteValue(ti?.ma5, 2),
+        ma20: fixedQuoteValue(ti?.ma20, 2),
+        ma60: fixedQuoteValue(ti?.ma60, 2),
+        macd: fixedQuoteValue(ti?.macd, 2),
+        rsi: fixedQuoteValue(ti?.rsi, 1),
       };
       stockData.technicalIndicators = {
         ma5: stockData.ma5,
@@ -375,12 +404,12 @@ async function resolveStockData(symbol: string): Promise<{
         macd: stockData.macd,
         rsi: stockData.rsi,
       };
-      // 【台账 #33】q 缺失时上面 price/change/pe/pb/marketCap 均为 null；
-      // 此时只能是 'partial'（部分真实），不得标 'real' 让 AI 结论被空行情背书。
-      return { stockData, dataSource: q ? 'real' : 'partial' };
+      return usableQuote ? { stockData, dataSource: 'real' } : {
+        stockData, dataSource: 'partial', unavailableReason: '缺少可核对交易日和价格的行情，仅确认个股身份。',
+      };
     }
   } catch (e) {
-    console.warn('[AIChat] 获取真实股票数据失败，降级演示数据:', e);
+    console.warn('[AIChat] 获取个股数据失败，未调用模型:', e);
   }
   return { stockData: {}, dataSource: 'unavailable' };
 }
@@ -393,11 +422,11 @@ router.get('/ai/diagnose/:symbol', asyncHandler(async (req: Request, res: Respon
   const { symbol } = req.params;
 
   try {
-    const { stockData, dataSource } = await resolveStockData(symbol);
+    const { stockData, dataSource, unavailableReason } = await resolveStockData(symbol);
     if (dataSource==='unavailable') return sendUnavailable(res,'STOCK_UNAVAILABLE','缺少个股证据，未调用模型。');
     const diagnosis = await aiService.diagnoseStock(stockData);
     // 顶层与行级同用 resolveStockData 的结论（real / partial），不允许两级矛盾
-    sendHonest(res, dataSource, { diagnosis });
+    sendHonest(res, dataSource, { diagnosis, asOf: stockData.asOf }, unavailableReason);
   } catch (error) {
     logger.error('Stock diagnosis error:', error as Error);
     res.status(500).json({
@@ -435,11 +464,12 @@ router.post('/ai/strategy', asyncHandler(async (req: Request, res: Response) => 
   }
 
   try {
-    const { stockData: base, dataSource } = await resolveStockData(symbol);
+    const { stockData: base, dataSource, unavailableReason } = await resolveStockData(symbol);
     if (dataSource==='unavailable') return sendUnavailable(res,'STOCK_UNAVAILABLE','缺少个股证据，未调用模型。');
     const stockData = {
       name: base.name,
       symbol: base.symbol,
+      asOf: base.asOf,
       price: base.price,
       technicalIndicators: base.technicalIndicators as Record<string, unknown>,
     };
@@ -451,7 +481,7 @@ router.post('/ai/strategy', asyncHandler(async (req: Request, res: Response) => 
     };
 
     const strategy = await aiService.generateStrategy(stockData, userPreference);
-    sendHonest(res, dataSource, { strategy });
+    sendHonest(res, dataSource, { strategy, asOf: base.asOf }, unavailableReason);
   } catch (error) {
     logger.error('Strategy generation error:', error as Error);
     // 走到这里说明入参合法，故失败原因是 AI 服务不可用（非数据源、非客户端错误）

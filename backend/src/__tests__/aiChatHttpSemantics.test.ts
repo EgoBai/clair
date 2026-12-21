@@ -25,6 +25,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import express from 'express';
 import request from './helpers/localRequest';
+import { parseCompletedSse } from '../../eval/runner-utils';
 
 // ---- mock 上游依赖，隔离网络/LLM，只测路由层语义 ----
 vi.mock('../services/aiService', () => ({
@@ -47,6 +48,7 @@ vi.mock('../db/dbFactory', () => {
   // 稳定单例：测试需替换其方法，故不能每次调用都新建对象
   const db = {
     getStockWithLatestQuote: vi.fn(async () => null as unknown),
+    getSectorMomentumScore: vi.fn(async () => []),
   };
   return { getDb: vi.fn(() => db) };
 });
@@ -79,6 +81,45 @@ function assertHonestDegraded(res: { status: number; body: any }, label: string)
 describe('ai-chat 端点状态码语义：业务性不可用 ≠ 服务端崩溃', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  describe('POST /api/ai/chat SSE 严格完成契约', () => {
+    it.each([
+      ['上游抛错', () => { throw new Error('gateway failed'); }],
+      ['上游 warning done 帧', async function* () {
+        yield { content: '\n\n⚠️ AI服务暂时不可用，请稍后重试。', done: true };
+      }],
+      ['空 done 帧', async function* () {
+        yield { content: '', done: true };
+      }],
+      ['提前断流', async function* () {
+        yield { content: '半截内容', done: false };
+      }],
+    ])('%s 必须返回可解析的 unavailable 终止帧', async (_label, implementation) => {
+      (aiService.chatStream as any).mockImplementation(implementation);
+      const res = await request(buildApp())
+        .post('/api/ai/chat')
+        .send({ message: '请回答', stream: true });
+
+      expect(res.status).toBe(200);
+      expect(String(res.headers['content-type'])).toContain('text/event-stream');
+      const parsed = parseCompletedSse(String(res.text), null);
+      expect(parsed.ok).toBe(true);
+      if (parsed.ok) expect(parsed.dataSource).toBe('unavailable');
+    });
+
+    it('正常内容以 real 终止帧完成，不能被降级为 unavailable', async () => {
+      (aiService.chatStream as any).mockImplementation(async function* () {
+        yield { content: '第一段', done: false };
+        yield { content: '第二段', done: true };
+      });
+      const res = await request(buildApp())
+        .post('/api/ai/chat')
+        .send({ message: '请回答', stream: true });
+
+      const parsed = parseCompletedSse(String(res.text), null);
+      expect(parsed).toEqual({ ok: true, text: '第一段第二段', dataSource: 'real', evidenceId: null });
+    });
   });
 
   describe('GET /api/ai/market-analysis', () => {
@@ -165,10 +206,18 @@ describe('ai-chat 端点状态码语义：业务性不可用 ≠ 服务端崩溃
       (aiService.generateStrategy as any).mockResolvedValue('建议持有。');
       const { getDb } = await import('../db/dbFactory');
       (getDb() as any).getStockWithLatestQuote.mockResolvedValue({
+        id: 1,
         name: '贵州茅台',
         symbol: '600519',
         industry: '白酒',
-        latestQuote: { closePrice: 1500, changePercent: 1.2, peRatio: 30, pbRatio: 8, marketCap: 1.9e12 },
+        latestQuote: {
+          closePrice: 1500,
+          changePercent: 1.2,
+          peRatio: 30,
+          pbRatio: 8,
+          marketCap: 1.9e12,
+          tradeDate: '2026-12-09',
+        },
         technicalIndicators: [{ ma5: 1490, ma20: 1480, ma60: 1450, macd: 1.1, rsi: 55 }],
         financialIndicators: [{ roe: 30 }],
       });

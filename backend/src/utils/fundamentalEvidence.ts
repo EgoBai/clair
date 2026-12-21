@@ -1,4 +1,5 @@
 import type { Knex } from 'knex';
+import { quoteTradingDate } from './tradingCalendar';
 import { fundamentalKeys, fundamentalDates, fundamentals, type FundamentalEvidence } from '@shared/fundamentals';
 
 // 缺元数据时不可用。缺某个数值列只停用该列。所有读取都从同一条已归档、可比的记录出发。
@@ -9,12 +10,17 @@ export const fundamentalJoin=`
     AND f.evidence->>'date'=dq.trade_date::text
     AND (f.evidence->>'close')::numeric=dq.close_price
     AND (f.evidence->>'cap')::numeric IS NOT DISTINCT FROM dq.market_cap
-    AND (f.evidence->'report'->>'NOTICE_DATE')::date IS NOT NULL
+    AND f.report_date = f.balance_date
+    AND (f.evidence->'report'->>'REPORTDATE')::date = f.report_date
+    AND (f.evidence->'balance'->>'REPORT_DATE')::date = f.balance_date
+    AND (f.evidence->'report'->>'NOTICE_DATE')::date >= f.report_date
     AND (f.evidence->'report'->>'NOTICE_DATE')::date <= dq.trade_date
-    AND (f.evidence->'balance'->>'NOTICE_DATE')::date IS NOT NULL
+    AND (f.evidence->'balance'->>'NOTICE_DATE')::date >= f.balance_date
     AND (f.evidence->'balance'->>'NOTICE_DATE')::date <= dq.trade_date
     AND (f.evidence->'report'->>'UPDATE_DATE' IS NULL
       OR (f.evidence->'report'->>'UPDATE_DATE')::date <= dq.trade_date)
+    AND (f.evidence->'balance'->>'UPDATE_DATE' IS NULL
+      OR (f.evidence->'balance'->>'UPDATE_DATE')::date <= dq.trade_date)
     AND (f.evidence->>'fetchedAt')::timestamptz<=CURRENT_TIMESTAMP
     AND dq.trade_date <= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai')::date
     AND f.evidence_id IS NOT NULL
@@ -71,13 +77,24 @@ export function asEvidence(row:Record<string,unknown>,reportDate:string|null,bal
   };
 }
 
-export async function readEvidence(connection:Knex,stockId?:number) {
-  if (stockId==null) return null;
+export async function readEvidence(connection:Knex,stockId?:number,pinnedTradeDate?:string) {
+  if (stockId==null || (pinnedTradeDate !== undefined && !quoteTradingDate(pinnedTradeDate))) return null;
+  // 默认取当前股票自己的最新合法交易日。调用方已有报价时可传入同一日期，
+  // 让行情与基本面快照共享一个 pin，避免全库最新日期或查询间竞态污染证据链。
+  const quoteJoin = pinnedTradeDate
+    ? 'JOIN daily_quotes dq ON dq.stock_id=s.id AND dq.trade_date = ?'
+    : `JOIN daily_quotes dq ON dq.stock_id=s.id AND dq.trade_date=(
+        SELECT max(dq_latest.trade_date)
+        FROM daily_quotes dq_latest
+        WHERE dq_latest.stock_id=s.id
+          AND dq_latest.trade_date <= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai')::date
+      )`;
+  const bindings = pinnedTradeDate ? [pinnedTradeDate] : [];
   const row=await connection.from('stocks as s')
-    .joinRaw('JOIN daily_quotes dq ON dq.stock_id=s.id AND dq.trade_date=(SELECT max(trade_date) FROM daily_quotes)')
+    .joinRaw(quoteJoin, bindings)
     .joinRaw(fundamentalJoin).where('s.id',stockId).where('s.is_active',true)
     .first('f.*',connection.raw('f.report_date::text AS period, f.balance_date::text AS balance_period'));
-  return row ? asEvidence(row,row.period,row.balance_period) : null;
+  return row && quoteTradingDate(row.evidence?.date) ? asEvidence(row,row.period,row.balance_period) : null;
 }
 
 export const noEvidence='无可核验的同日基本面快照，归母净利润同比等字段不可用。请说明证据不足，不可反推或编造。';
@@ -89,7 +106,7 @@ export function evidenceText(e:FundamentalEvidence|null) {
       const [name,unit,,,source,definition]=fundamentals[k];
       const value=e.values[k];
       return value==null ? `${name}不可用（${e.missing[k]}），禁止补算。` :
-        `${name} ${value}${unit}，${fundamentalDates(e,k)}，来源 ${source}，${definition}。`;
+        `${name} ${value}${unit}，${fundamentalDates(e,k)}，来源：${source}。${definition}。`;
     }),
     '仅引用上述可用值并写明期次和字段来源，禁止由市盈率或总市值推算利润或其他缺失量。',
   ].join('\n');

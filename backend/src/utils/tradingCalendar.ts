@@ -30,8 +30,6 @@
  *      （经中国经济网/央广网/中新网多方转载核对一致）
  */
 
-import { getDb, getDbType } from '../db/dbFactory';
-
 /** 市场时区。交易日以**交易所所在地时间**为准，不能用服务器本地时区，更不能用 UTC。 */
 export const MARKET_TZ = 'Asia/Shanghai';
 
@@ -393,6 +391,13 @@ export function validTradingDate(day: unknown): day is string {
   }
 }
 
+/** PG 的 DATE 可由驱动返回 Date 或日期串。盘中可用当天行情，休市或未来日期不可用。 */
+export function quoteTradingDate(value: unknown, now: Date = new Date()): string | null {
+  if (value instanceof Date && !Number.isFinite(value.getTime())) return null;
+  const day = value instanceof Date ? dateInMarketTz(value) : value;
+  return validTradingDate(day) && day <= dateInMarketTz(now) ? day : null;
+}
+
 /** 今天盘中可以有行情，但未来、休市和非法日期都不能当作最新行情。 */
 export function unexpectedQuoteDays(days: Iterable<string>, now: Date): string[] {
   const today = dateInMarketTz(now);
@@ -504,23 +509,11 @@ let pgUnavailableWarned = false;
  * 同一交易日被复制到多个日期，**按行判断会重复计数**、按单股判断会放大噪声，
  * 唯有对日期集合去重才能得到「市场实际开市日」。
  */
-/** PG 是否可用（类型层面）。任何异常（含测试桩缺导出）一律按「不可用」处理。 */
-function isPostgresAvailable(): boolean {
-  try {
-    return getDbType() === 'postgres';
-  } catch {
-    // 防御（R3）：vi.mock 工厂只导出 getDb 时，Vitest 对未导出成员的
-    // 属性访问（连 typeof 都会触发 getter）会直接抛错。本模块契约是
-    // 「PG 不可用 → null / 降级」而非向上抛错，故此处吞掉并按不可用处理。
-    return false;
-  }
-}
-
 export async function fetchQuoteDatesFromDb(): Promise<DateStr[] | null> {
-  // 内存库（未初始化 / 已降级）没有可信行情，一律视为「PG 不可用」
-  if (!isPostgresAvailable()) return null;
-
+  // 只有查询覆盖时才加载数据库。纯日历校验和离线评测预检不应初始化数据库模块。
   try {
+    const { getDb, getDbType } = await import('../db/dbFactory');
+    if (getDbType() !== 'postgres') return null;
     const rows = (await getDb().connection.raw(
       `SELECT to_char(trade_date, 'YYYY-MM-DD') AS d
          FROM daily_quotes

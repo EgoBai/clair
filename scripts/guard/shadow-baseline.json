@@ -1,8 +1,8 @@
 {
-  "shadow": 0,
-  "total": 215,
-  "shadowLoc": 0,
-  "realLoc": 51208,
-  "recordedAt": "2026-12-16",
-  "note": "零新增。原 84 文件在移除全部产品代码后仍独立通过 2397 项。检测导入只能筛查，不能代替行为与变异验证。"
+  "shadow": 1,
+  "total": 249,
+  "shadowLoc": 157,
+  "realLoc": 58989,
+  "recordedAt": "2026-12-21",
+  "note": "保留 1 条有意的 PostgreSQL 迁移契约测试 fundamentalHistory.pg.test.ts。它直接执行 db/migrations SQL 验证不可变历史触发器，因此没有可导入的 TypeScript 业务模块。其余测试均导入项目源码。"
 }

@@ -70,6 +70,9 @@ describe('Database Factory', () => {
     expect(result.db).toBeDefined();
     expect(getDbType()).toBe('postgres');
     expect(isMemoryMode()).toBe(false);
+    expect(mockPgDb.close).not.toHaveBeenCalled();
+    await result.db.close();
+    expect(mockPgDb.close).toHaveBeenCalledTimes(1);
   });
 
   it('should fall back to memory when PostgreSQL connection fails', async () => {
@@ -80,6 +83,7 @@ describe('Database Factory', () => {
 
     expect(result.type).toBe('memory');
     expect(isMemoryMode()).toBe(true);
+    expect(mockPgDb.close).toHaveBeenCalledTimes(1);
   });
 
   it('should fall back to memory when PostgreSQL connection returns false', async () => {
@@ -90,6 +94,23 @@ describe('Database Factory', () => {
 
     expect(result.type).toBe('memory');
     expect(isMemoryMode()).toBe(true);
+    expect(mockPgDb.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('候选池关闭失败仍可降级，日志不泄漏关闭异常中的连接信息', async () => {
+    process.env.DATABASE_URL = 'postgresql://localhost/fixture';
+    mockPgDb.testConnection.mockResolvedValue(false);
+    mockPgDb.close.mockRejectedValueOnce(new Error('fixture-private-connection'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const result = await initDatabase();
+      expect(result.type).toBe('memory');
+      expect(mockPgDb.close).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('连接池关闭失败'));
+      expect(warn.mock.calls.flat().join(' ')).not.toContain('fixture-private-connection');
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('should fall back to memory when there is no DATABASE_URL', async () => {
@@ -99,6 +120,7 @@ describe('Database Factory', () => {
 
     expect(result.type).toBe('memory');
     expect(isMemoryMode()).toBe(true);
+    expect(mockPgDb.close).not.toHaveBeenCalled();
   });
 
   it('should handle DATABASE_URL being empty string', async () => {

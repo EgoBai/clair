@@ -12,6 +12,8 @@ describe('财务快照和同比归属',()=>{
     expect(fundamentalJoin).toContain("report'->>'NOTICE_DATE')::date <= dq.trade_date");
     expect(fundamentalJoin).toContain("balance'->>'NOTICE_DATE')::date <= dq.trade_date");
     expect(fundamentalJoin).toContain("report'->>'UPDATE_DATE' IS NULL");
+    expect(fundamentalJoin).toContain("balance'->>'UPDATE_DATE' IS NULL");
+    expect(fundamentalJoin).toContain("balance'->>'UPDATE_DATE')::date <= dq.trade_date");
   });
   it('百分数不再乘百，0 与负数都保留，区分报告期、更新时间、披露时间',()=>{
     for(const v of ['0','-3.08','31.3300']){

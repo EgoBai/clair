@@ -10,23 +10,13 @@ import { symbolCandidates } from '../utils/symbolUtils';
 import { exchangeLimitPrices, isAtLimitUp, isAtLimitDown } from '../utils/exchangeLimit';
 import { isIndexSymbol } from '../utils/indexSymbol';
 import { WAN_TO_YUAN } from '../utils/turnoverUnit';
+import { quoteNumber as num } from '../utils/quoteNumber';
 
 // ==================== 行映射（snake_case → camelCase） ====================
 // ⚠️ P0-SYMBOL：映射必须**只有这一处**。历史上 getStocksWithLatestQuotes 读
 // camelCase 的 `quote.stockId`、而 knex `.raw()` 返回的是 snake_case 的
 // `stock_id`，两处各写各的字段名 ⟹ latestQuote 恒为 null。故集中到模块级函数，
 // 任何读 PG 原始行的路径都必须走它。
-
-/**
- * PostgreSQL DECIMAL/BIGINT 经 knex 返回的是**字符串**（如 "1262.95"），
- * 数值列需显式转 number；而**可空列的 null 必须原样保留为 null**，
- * 绝不能 `|| 0` 或 `?? 0`——那会把「口径不可算」谎报成「数值恰为 0」。
- */
-function num(v: unknown): number | null {
-  if (v === null || v === undefined || v === '') return null;
-  const n = Number(v);
-  return Number.isNaN(n) ? null : n;
-}
 
 /**
  * getMarketSummary 的 JOIN 原始行：保留数据库 snake_case 列名。
@@ -410,6 +400,7 @@ export class Database {
   async getLatestDailyQuote(stockId: number): Promise<DailyQuote | null> {
     const quote = await this.knexInstance<DailyQuote>('daily_quotes')
       .where('stock_id', stockId)
+      .whereRaw("trade_date <= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai')::date")
       .orderBy('trade_date', 'desc')
       .first();
 
@@ -545,6 +536,7 @@ export class Database {
       SELECT DISTINCT ON (stock_id) *
       FROM daily_quotes
       WHERE stock_id IN (${stockIds.join(',')})
+        AND trade_date <= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai')::date
       ORDER BY stock_id, trade_date DESC
     `);
 
@@ -964,6 +956,7 @@ export class Database {
       SELECT DISTINCT ON (stock_id) *
       FROM daily_quotes
       WHERE stock_id IN (${stockIds.join(',')})
+        AND trade_date <= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai')::date
       ORDER BY stock_id, trade_date DESC
     `);
 

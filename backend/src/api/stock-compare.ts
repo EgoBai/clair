@@ -249,8 +249,11 @@ async function loadLatestQuotes(rawSymbols: string[]): Promise<Map<string, Quote
 /** 取真实财务指标；源不可达返回全 null（不抛，交由上层诚实降级） */
 async function loadFinancialMetrics(digits:string,q?:QuoteRow) {
   const out: Partial<CompareMetrics> & {reportDate?:string;disclosedOn?:string|null;evidenceId?:string} = {};
-  const e=q && await readEvidence(getDb().connection,q.stockId).catch(()=>null);
-  if (e && q && e.tradeDate===isoDate(q.trade_date) && e.close===num(q.close_price)) {
+  const pinnedTradeDate = q ? isoDate(q.trade_date) : null;
+  const e=q && pinnedTradeDate
+    ? await readEvidence(getDb().connection,q.stockId,pinnedTradeDate).catch(()=>null)
+    : null;
+  if (e && q && pinnedTradeDate && e.tradeDate===pinnedTradeDate && e.close===num(q.close_price)) {
     out.dividendYield=e.values.dividend_yield;
     out.evidenceId=e.id;
   }

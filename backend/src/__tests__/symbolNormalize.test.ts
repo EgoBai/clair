@@ -241,9 +241,10 @@ describe('P0-SYMBOL：Database 数据层用候选集查库，且行映射修正�
 
 describe('P0-SYMBOL：PG 行映射读 snake_case，可空列的 null 原样保留', () => {
   /** 直接驱动 Database 的行映射路径：让 knex 返回一行 PG 形状的原始数据 */
-  function dbReturningRow(row: Record<string, unknown>) {
+  function dbReturningRow(row: Record<string, unknown>, filters: string[] = []) {
     const qb: Record<string, unknown> = {};
     qb.where = () => qb;
+    qb.whereRaw = (sql: string) => { filters.push(sql); return qb; };
     qb.orderBy = () => qb;
     qb.limit = () => qb;
     qb.first = async () => row;
@@ -297,8 +298,10 @@ describe('P0-SYMBOL：PG 行映射读 snake_case，可空列的 null 原样保�
   });
 
   it('getLatestDailyQuote 走同一套映射（两处不得分叉）', async () => {
-    const db = dbReturningRow(pgRow);
+    const filters: string[] = [];
+    const db = dbReturningRow(pgRow, filters);
     const q = await db.getLatestDailyQuote(341);
+    expect(filters.join(' ')).toContain("trade_date <= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai')::date");
     expect(q!.tradeDate).toBeInstanceOf(Date);
     expect(q!.closePrice).toBe(1288);
   });
@@ -348,8 +351,9 @@ describe('P0-SYMBOL：latestQuote 不再恒为 null（stock_id 键名错配回�
         { id: 75696928, stock_id: 12, trade_date: new Date('2026-10-11'), close_price: '11.49', volume: '999' },
       ],
     };
+    let batchQuery = '';
     const fakeKnex = Object.assign(() => qb, {
-      raw: async () => rawResult,
+      raw: async (sql: string) => { batchQuery = sql; return rawResult; },
       destroy: async () => {},
       client: {},
     });
@@ -357,7 +361,7 @@ describe('P0-SYMBOL：latestQuote 不再恒为 null（stock_id 键名错配回�
     (db as unknown as { knexInstance: unknown }).knexInstance = fakeKnex;
 
     const out = await db.getStocksWithLatestQuotes(['600519', '000001']);
-
+    expect(batchQuery).toContain("trade_date <= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai')::date");
     expect(out).toHaveLength(2);
     const mt = out.find(s => s.id === 341)!;
     const pf = out.find(s => s.id === 12)!;
