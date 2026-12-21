@@ -2196,7 +2196,21 @@ await test('无 KV 快照时诚实降级：dataSource=unavailable，lagTradingDa
     assert.equal(body.database, null, '无快照时 database 必须为 null，不能编造');
     assert.equal(body.realtime.lagTradingDays, null, 'Worker 不复刻日历，lag 必须为 null 而非 0');
     assert.equal(body.realtime.latestTradeDate, '2026-11-04', '实时层应取行情快照时间戳的日期');
-    assert.ok(typeof body.databaseNote === 'string' && body.databaseNote.length > 0, '必须说明为什么没有');
+    assert.ok(body.databaseNote.includes('未绑定 KV'), '无 KV 分支应说明未绑定 KV，不能与「已绑 KV 但无快照」混用文案');
+  });
+});
+
+await test('已绑定 KV 但无快照：databaseNote 明示第二层待部署，不再暗示本地发布即可', async () => {
+  const kvStub = { STOCK_DATA: { get: async () => null } };
+  await withStubbedMarketFetch(async () => {
+    const { status, body } = await callWorkerWithEnv(
+      'https://clair-api.pages.dev/api/health/data-freshness', undefined, kvStub);
+    assert.equal(status, 200, '缺快照也必须 200，不能 404/500');
+    assert.equal(body.dataSource, 'unavailable');
+    assert.equal(body.database, null, '无快照时 database 必须为 null，不能编造');
+    assert.equal(body.realtime.lagTradingDays, null, 'Worker 不复刻日历，lag 必须为 null 而非 0');
+    assert.equal(body.databaseNote, '数据库新鲜度快照未部署：当前无带 PG 的调度运行位');
+    assert.ok(!body.databaseNote.includes('--publish'), '不得把未部署说成只需本地运行发布脚本');
   });
 });
 

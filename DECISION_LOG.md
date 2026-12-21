@@ -724,3 +724,12 @@
 - **前端裁决**：`ReviewPage` 的 `rangeChangePct` 只接受技术接口提供的 `changeRange`。接口失败、缺口、解析失败或标的不可用时保留 `null`，表格显示“不可用”，统计、最佳/最差表现、分布、AI 复盘请求和快照保存均不再回退到 `changePct`，页面显示区间指标不可用提示。
 - **现场诊断**：macOS `launchctl bootstrap` 第二次执行返回 `Bootstrap failed: 5: Input/output error`。`launchctl print gui/$(id -u)/com.clair.local.catchup` 已确认服务和 plist 已加载，状态为 `not running`；`launchctl kickstart -k gui/$(id -u)/com.clair.local.catchup` 实际执行成功，日志返回 `data:catchup` `inserted:0`、`verified:true`。因此不把重复 bootstrap 的 EIO 当作代码修复证据，继续以日志和真实交易日回执观察。
 - **已完成验证**：后端技术缺口专项 3/3、前端复盘缺口专项 2/2、后端全量 149 文件 2438 例通过、前端全量 91 文件 1371 例通过、后端构建、前端 TypeScript 检查和差异空白检查通过。N0-5 仍独立累计真实应到交易日，当前为 0/5，补数和隔离库回放不计入观察。
+
+## D87 · E5 第二层数据库新鲜度按方案 B 降级（2026-12-21，用户已确认）
+
+- **用户裁决**：E5 数据及时性第二层（数据库新鲜度）按方案 B 降级——不新接生产调度，明确标注「待部署」，保留已可用的第一层实时可观测。
+- **现状（实测）**：`/api/health/data-freshness` 第 1 层 `realtime.latestTradeDate` 由 Worker 实时源可得；第 2 层 `database` 恒为 `null`、`dataSource:'unavailable'`，KV 无 `meta:freshness` 快照。`scripts/guard/data-freshness.ts` 与 `publish-freshness.mjs` 无生产调用方；发布链路需要既能连 PostgreSQL 又能写 Cloudflare KV 的调度运行位，本机无 `CLOUDFLARE_*` 凭据，也不新增跑不通的定时任务。
+- **改动**：`clair-worker/worker.js` 在已绑定 KV（`STOCK_DATA`）但无快照时，`databaseNote` 由「KV 中尚无数据库新鲜度快照（meta:freshness），需本地运行 data-freshness --publish 后发布」改为「数据库新鲜度快照未部署：当前无带 PG 的调度运行位」；无 KV 分支保持「本实例未绑定 KV（STOCK_DATA）…」并由契约测试锁定，不再与已绑 KV 分支混用文案。注释同步为「第一层已上线 / 第二层待部署」。
+- **契约不变**：仍返回 `database:null`、`dataSource:'unavailable'`、HTTP 200，不用 0 顶替未知；已有 KV 快照的读取分支、48 小时 stale 阈值与 `databaseNote:null` 行为不变。
+- **文档口径**：活跃文档无「第二层已上线」表述（旧文档在 `docs/_archive/`，仅作历史快照保留）；本条即决策记录，不修改归档。
+- **验证**：先新增用例并运行红灯（139 通过 / 1 失败，失败原因：已绑 KV 无快照时 `databaseNote` 仍是旧发布提示）；改后运行 `cd clair-worker && node --require ./test/block-network.cjs test/worker-contract.test.mjs` → 140 通过 / 0 失败。`_worker.js` 由部署工作流在部署期生成，本次仅本地提交、未推送未发布；线上 Worker 仍是旧文案，推送与发布另按 D82 决策。

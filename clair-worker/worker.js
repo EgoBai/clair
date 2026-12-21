@@ -9777,6 +9777,8 @@ export default {
     //   第 2 层 kv-snapshot：本地跑 data-freshness --publish 后写入 KV meta:freshness 的
     //     数据库新鲜度快照（maxTradeDate / expectedTradeDate / lagTradingDays / calendar / rows）；
     //     快照超过 48 小时未更新则 stale:true —— 过期必须说出来，不能说「新鲜」。
+    //   部署状态（方案 B，D87）：第 1 层已上线；第 2 层待部署（当前无既能连 PG 又能写 KV 的调度运行位），
+    //     故已绑 KV 但无快照时明示「未部署」，不暗示本地跑一次发布即可。
     //   无快照 → dataSource:'unavailable' + 中文原因，HTTP 仍 200（不 404、不 500、不 0）。
     if (path === '/api/health/data-freshness') {
       const observedAt = Date.now();
@@ -9813,7 +9815,7 @@ export default {
             };
             if (snapshot.stale) snapshotNote = '快照已超过 48 小时未更新，可能落后于当前库状态（stale:true），不要当作当前新鲜度';
           } else {
-            snapshotNote = 'KV 中尚无数据库新鲜度快照（meta:freshness），需本地运行 data-freshness --publish 后发布';
+            snapshotNote = '数据库新鲜度快照未部署：当前无带 PG 的调度运行位';
           }
         } catch (e) {
           snapshotNote = '读取 KV 快照失败：' + (e && e.message ? e.message : String(e));
