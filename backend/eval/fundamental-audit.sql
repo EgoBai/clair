@@ -5,7 +5,11 @@ WITH src AS MATERIALIZED (
   FROM stocks s JOIN daily_quotes q ON q.stock_id=s.id
   LEFT JOIN stock_fundamentals f ON f.stock_id=s.id
   LEFT JOIN stock_fundamental_history h ON h.stock_id=s.id AND h.evidence_id=f.evidence_id
-  WHERE q.trade_date=(SELECT max(trade_date) FROM daily_quotes) AND s.is_active
+  WHERE q.trade_date=(
+    SELECT max(dq_latest.trade_date)
+    FROM daily_quotes dq_latest
+    WHERE dq_latest.trade_date <= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai')::date
+  ) AND s.is_active
 ), x AS MATERIALIZED (
   SELECT *, e->'report' AS r, e->'balance' AS b, e->'quote' AS t,
     (e#>>'{ttm,0,sales}')::numeric + CASE WHEN right(report_date::text,5)='12-31' THEN 0
@@ -23,7 +27,8 @@ WITH src AS MATERIALIZED (
   SELECT *, (b->>'TOTAL_ASSETS')::numeric AS assets, (b->>'TOTAL_LIABILITIES')::numeric AS liabilities,
     (t->>'73')::numeric AS total, (t->>'72')::numeric AS floated, (t->>'44')::numeric*100000000 AS circ,
     (t->>'45')::numeric*100000000 AS cap,
-    (intact AND e->>'symbol'=symbol AND e->>'date'=trade_date::text
+    (intact AND e->>'version'='3' AND e->>'symbol'=symbol AND e->>'date'=trade_date::text
+      AND close_price>0 AND extract(isodow FROM trade_date) BETWEEN 1 AND 5
       AND (e->>'fetchedAt')::timestamptz<=now()
       AND (e->>'close')::numeric=close_price AND (e->>'cap')::numeric IS NOT DISTINCT FROM market_cap
       AND (t->>'3')::numeric=close_price AND left(t->>'30',8)=to_char(trade_date,'YYYYMMDD')
@@ -32,13 +37,14 @@ WITH src AS MATERIALIZED (
       AND (r->>'NOTICE_DATE')::date BETWEEN report_date AND trade_date
       AND (b->>'NOTICE_DATE')::date BETWEEN report_date AND trade_date
       AND coalesce((r->>'UPDATE_DATE')::date,report_date)<=trade_date
+      AND coalesce((b->>'UPDATE_DATE')::date,balance_date)<=trade_date
       AND (sales IS NULL OR right(report_date::text,5)='12-31' OR
         ((e#>>'{ttm,1,date}')::date=date_trunc('year',report_date)-interval '1 day'
         AND (e#>>'{ttm,2,date}')::date=report_date-interval '1 year'))
     ) AS coherent
   FROM x
 ), per_value AS (
-  SELECT symbol, field, observed, round(expectation,4) AS expected,
+  SELECT symbol, trade_date, field, observed, round(expectation,4) AS expected,
     (coherent AND total>=floated AND floated>0 AND abs(total*close_price-cap)<=500000
       AND abs(floated*close_price-circ)<=500000 AND cap=market_cap*10000) AS coherent,
     (e->'missing'->>field IS NOT NULL) AS explained
@@ -55,10 +61,10 @@ WITH src AS MATERIALIZED (
     ('total_shares',total_shares,total), ('float_shares',float_shares,floated)
   ) AS audit(field,observed,expectation)
 )
-SELECT field,count(*) AS universe,count(observed) AS available,
+SELECT field,trade_date::text AS trade_date,count(*) AS universe,count(observed) AS available,
   count(*) FILTER(WHERE observed IS NULL) AS missing,
   count(*) FILTER(WHERE observed=0) AS zeros,count(*) FILTER(WHERE observed<0) AS negative,
   count(*) FILTER(WHERE observed IS DISTINCT FROM expected) AS mismatch,
   count(*) FILTER(WHERE coherent IS NOT TRUE) AS incoherent,
   count(*) FILTER(WHERE explained<>(observed IS NULL)) AS reasons_wrong
-FROM per_value GROUP BY field ORDER BY field;
+FROM per_value GROUP BY field, trade_date ORDER BY field;

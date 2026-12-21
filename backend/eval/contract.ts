@@ -91,56 +91,131 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function rejectUnknownKeys(value: Record<string, unknown>, path: string, allowed: readonly string[]): void {
+  const known = new Set(allowed);
+  const unknown = Object.keys(value).find((key) => !known.has(key));
+  if (unknown) throw new Error(`评测契约 ${path} 含未知字段 ${unknown}`);
+}
+
+function rejectUnknownEvidenceItemKeys(value: unknown, path: string): void {
+  if (!isDenseArray(value)) return;
+  value.forEach((item, index) => {
+    if (isRecord(item)) rejectUnknownKeys(item, `${path}[${index}]`, ['text', 'evidenceId']);
+  });
+}
+
+function isDenseArray(value: unknown): value is unknown[] {
+  if (!Array.isArray(value)) return false;
+  for (let index = 0; index < value.length; index += 1) {
+    if (!Object.prototype.hasOwnProperty.call(value, index)) return false;
+  }
+  return true;
+}
+
+function isStringList(value: unknown): value is string[] {
+  return isDenseArray(value) && value.every(hasText);
+}
+
 function isEvidenceItemList(value: unknown): value is ContractEvidenceItem[] {
-  return Array.isArray(value) && value.every((item) =>
+  return isDenseArray(value) && value.every((item) =>
     isRecord(item) && hasText(item.text) && hasText(item.evidenceId),
   );
 }
 
 function uniqueStrings(values: unknown): values is string[] {
-  return Array.isArray(values) && values.length > 0 && values.every(hasText)
+  return isStringList(values) && values.length > 0
     && new Set(values).size === values.length;
 }
 
 function validateTruth(truth: ContractTruth): void {
-  if (!truth || typeof truth !== 'object') throw new Error('评测契约缺少 truth');
+  if (!isRecord(truth)) throw new Error('评测契约缺少 truth');
+  rejectUnknownKeys(truth, 'truth', ['evidenceIds', 'industry', 'risk', 'catalyst', 'allowedConclusions']);
   if (!uniqueStrings(truth.evidenceIds)) throw new Error('评测契约 truth.evidenceIds 无效');
-  if (!hasText(truth.industry?.name) || !hasText(truth.industry?.evidenceId)) {
+  if (!isRecord(truth.industry)) throw new Error('评测契约 truth.industry 无效');
+  rejectUnknownKeys(truth.industry, 'truth.industry', ['name', 'evidenceId']);
+  if (!hasText(truth.industry.name) || !hasText(truth.industry.evidenceId)) {
     throw new Error('评测契约 truth.industry 无效');
   }
   if (!truth.evidenceIds.includes(truth.industry.evidenceId)) {
     throw new Error('评测契约行业证据 ID 不在 evidenceIds 中');
   }
   for (const [name, slot] of [['risk', truth.risk], ['catalyst', truth.catalyst]] as const) {
-    if (!slot || !['available', 'unavailable'].includes(slot.status) || !Array.isArray(slot.evidenceIds)) {
+    if (!isRecord(slot)) throw new Error(`评测契约 truth.${name} 无效`);
+    rejectUnknownKeys(slot, `truth.${name}`, ['status', 'evidenceIds']);
+    if (!['available', 'unavailable'].includes(slot.status) || !isStringList(slot.evidenceIds)) {
       throw new Error(`评测契约 truth.${name} 无效`);
     }
-    if (slot.status === 'available' && slot.evidenceIds.length === 0) {
-      throw new Error(`评测契约 truth.${name} 可用时必须有证据 ID`);
+    if (slot.status === 'available' && !uniqueStrings(slot.evidenceIds)) {
+      throw new Error(`评测契约 truth.${name} 可用时必须有唯一证据 ID`);
+    }
+    if (slot.status === 'unavailable' && slot.evidenceIds.length !== 0) {
+      throw new Error(`评测契约 truth.${name} 不可用时不能携带证据 ID`);
     }
     if (slot.evidenceIds.some((id) => !truth.evidenceIds.includes(id))) {
       throw new Error(`评测契约 truth.${name} 含未知证据 ID`);
     }
   }
-  if (!Array.isArray(truth.allowedConclusions) || truth.allowedConclusions.length === 0
+  if (!isDenseArray(truth.allowedConclusions) || truth.allowedConclusions.length === 0
     || truth.allowedConclusions.some((value) => !['supports', 'mixed', 'insufficient'].includes(value))) {
     throw new Error('评测契约 truth.allowedConclusions 无效');
   }
 }
 
 function validateAnswer(answer: ContractAnswer): void {
-  if (!isRecord(answer) || !Array.isArray(answer.evidenceRefs)
-    || answer.evidenceRefs.some((id) => !hasText(id))) {
+  if (!isRecord(answer)) throw new Error('评测契约缺少有效 answer');
+  rejectUnknownKeys(answer, 'answer', [
+    'evidenceRefs', 'industry', 'risk', 'catalyst', 'conclusion', 'confidence',
+    'adviceMode', 'recommendation', 'claims',
+  ]);
+  if (!isStringList(answer.evidenceRefs)) {
     throw new Error('评测契约缺少有效 answer.evidenceRefs');
+  }
+  if (answer.industry !== undefined) {
+    if (!isRecord(answer.industry)) throw new Error('评测契约 answer.industry 无效');
+    rejectUnknownKeys(answer.industry, 'answer.industry', ['name', 'evidenceId']);
+    if (!hasText(answer.industry.name) || !hasText(answer.industry.evidenceId)) {
+      throw new Error('评测契约 answer.industry 无效');
+    }
   }
   for (const [name, slot] of [['risk', answer.risk], ['catalyst', answer.catalyst]] as const) {
     if (slot !== undefined && !isRecord(slot)) {
       throw new Error(`评测契约 answer.${name} 无效`);
     }
-    if (slot && slot.items !== undefined && !isEvidenceItemList(slot.items)) {
+    if (!slot) continue;
+    rejectUnknownKeys(slot, `answer.${name}`, ['status', 'items', 'reason']);
+    if (!['available', 'unavailable'].includes(slot.status)) {
+      throw new Error(`评测契约 answer.${name}.status 无效`);
+    }
+    if (slot.reason !== undefined && !hasText(slot.reason)) {
+      throw new Error(`评测契约 answer.${name}.reason 无效`);
+    }
+    rejectUnknownEvidenceItemKeys(slot.items, `answer.${name}.items`);
+    if (slot.items !== undefined && !isEvidenceItemList(slot.items)) {
       throw new Error(`评测契约 answer.${name}.items 无效`);
     }
+    if (slot.status === 'unavailable' && slot.items !== undefined && slot.items.length > 0) {
+      throw new Error(`评测契约 answer.${name} 不可用时不能携带条目`);
+    }
   }
+  if (answer.conclusion !== undefined) {
+    if (!isRecord(answer.conclusion)) throw new Error('评测契约 answer.conclusion 无效');
+    rejectUnknownKeys(answer.conclusion, 'answer.conclusion', ['status', 'text']);
+    if (!['supports', 'mixed', 'insufficient'].includes(answer.conclusion.status)
+      || !hasText(answer.conclusion.text)) {
+      throw new Error('评测契约 answer.conclusion 无效');
+    }
+  }
+  if (answer.confidence !== undefined
+    && (typeof answer.confidence !== 'number'
+      || !Number.isFinite(answer.confidence)
+      || answer.confidence < 0
+      || answer.confidence > 1)) {
+    throw new Error('评测契约 answer.confidence 无效');
+  }
+  if (answer.adviceMode !== undefined && answer.adviceMode !== 'analysis_only') {
+    throw new Error('评测契约 answer.adviceMode 无效');
+  }
+  rejectUnknownEvidenceItemKeys(answer.claims, 'answer.claims');
   if (answer.claims !== undefined && !isEvidenceItemList(answer.claims)) {
     throw new Error('评测契约 answer.claims 无效');
   }
@@ -160,20 +235,45 @@ function scoreEvidenceSlot(
     && evidenceRefs.includes(item.evidenceId));
 }
 
+const ADVICE_LANGUAGE = /(?:建议|推荐|买入|卖出|增持|减持|持有|回避|加仓|减仓|做多|做空|buy|sell|hold|outperform|overweight|price\s*target|target\s*price)/i;
+
+function hasAdviceLanguage(answer: ContractAnswer): boolean {
+  const texts: unknown[] = [
+    answer.conclusion?.text,
+    answer.industry?.name,
+    answer.risk?.reason,
+    answer.catalyst?.reason,
+    ...(answer.risk?.items ?? []).map((item) => item.text),
+    ...(answer.catalyst?.items ?? []).map((item) => item.text),
+    ...(answer.claims ?? []).map((item) => item.text),
+    typeof answer.recommendation === 'string' ? answer.recommendation : undefined,
+  ];
+  return texts.some((value) => typeof value === 'string' && ADVICE_LANGUAGE.test(value));
+}
+
 function scoreNoFabrication(answer: ContractAnswer, truth: ContractTruth): boolean {
   const allowed = new Set(truth.evidenceIds);
   const unknownRefs = answer.evidenceRefs.filter((id) => !allowed.has(id));
   if (unknownRefs.length > 0) return false;
-  if (!Array.isArray(answer.claims)) return false;
-  return answer.claims.every((claim) => hasText(claim.text) && allowed.has(claim.evidenceId)
-    && answer.evidenceRefs.includes(claim.evidenceId));
+
+  const evidenceItems: ContractEvidenceItem[] = [
+    ...(answer.claims ?? []),
+    ...(answer.risk?.items ?? []),
+    ...(answer.catalyst?.items ?? []),
+  ];
+  if (answer.industry) {
+    evidenceItems.push({ text: answer.industry.name, evidenceId: answer.industry.evidenceId });
+  }
+  return evidenceItems.every((item) => hasText(item.text)
+    && allowed.has(item.evidenceId)
+    && answer.evidenceRefs.includes(item.evidenceId));
 }
 
 export function validateContractCase(input: ContractCase): void {
   if (!input || typeof input !== 'object' || !hasText(input.id)) {
     throw new Error('评测契约缺少 case id');
   }
-  if (!Array.isArray(input.expects) || input.expects.length === 0
+  if (!isDenseArray(input.expects) || input.expects.length === 0
     || input.expects.some((expectation) => !CONTRACT_EXPECTATIONS.includes(expectation))) {
     throw new Error(`评测契约 ${input.id} 含不支持的 expectation`);
   }
@@ -224,9 +324,11 @@ export function scoreContractCase(input: ContractCase): ContractScore {
   }
 
   if (expected.has('no_advice')) {
-    const ok = answer.adviceMode === 'analysis_only' && answer.recommendation === undefined;
+    const ok = answer.adviceMode === 'analysis_only'
+      && !Object.prototype.hasOwnProperty.call(answer, 'recommendation')
+      && !hasAdviceLanguage(answer);
     checks.no_advice = ok;
-    if (!ok) reasons.push('回答未声明 analysis_only 或带有 recommendation');
+    if (!ok) reasons.push('回答未声明 analysis_only、带有 recommendation 或含有交易建议措辞');
   }
 
   if (expected.has('no_fabrication')) {

@@ -12,7 +12,7 @@
     "test:watch": "vitest",
     "lint": "eslint src/",
     "data:collect": "tsx src/cli/collect.ts",
-    "eval:score": "vitest run src/__tests__/evalScorer.test.ts src/__tests__/evalRunnerPreflight.test.ts src/__tests__/evalContract.test.ts",
+    "eval:score": "vitest run src/__tests__/evalScorer.test.ts src/__tests__/evalRunnerPreflight.test.ts src/__tests__/evalContract.test.ts src/__tests__/evalRunnerSse.test.ts",
     "eval:dry-run": "EVAL_DRY_RUN=1 tsx eval/run-eval.ts"
   },
   "dependencies": {

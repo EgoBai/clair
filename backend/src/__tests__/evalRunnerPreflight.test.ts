@@ -1,17 +1,21 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   createEvalPreflight,
+  evaluatePassCriterion,
   normalizeApiBase,
   parseEvalLimit,
   selectEvalCases,
+  summarizeEvaluationMetrics,
   validateEvalSet,
   validateOutputPath,
 } from '../../eval/preflight';
-import { loadEvalSet } from '../../eval/scorer';
+import { loadEvalSet, scoreCase, type Expectation } from '../../eval/scorer';
+import { computeTruth } from '../../eval/truth';
+import { profitTruth } from '../../eval/profitTruth';
 
 const set = loadEvalSet();
 const tempDirs: string[] = [];
@@ -55,8 +59,9 @@ describe('评测 runner 预检', () => {
     expect(() => validateOutputPath(join(dir, `report${String.fromCharCode(0)}.json`))).toThrow('无效字符');
   });
 
-  it('拒绝非法 expectation 元素和重复 case ID', () => {
-    for (const expects of [[42], ['foo'], ['numeric:'], ['numeric:   ']]) {
+  it('拒绝非法 expectation 元素、稀疏数组和重复 case ID', () => {
+    const sparseExpects = new Array(1) as string[];
+    for (const expects of [[42], ['foo'], ['numeric:'], ['numeric:   '], sparseExpects]) {
       const invalidSet = {
         ...set,
         cases: [{ ...set.cases[0], expects }, ...set.cases.slice(1)],
@@ -73,6 +78,111 @@ describe('评测 runner 预检', () => {
       ],
     };
     expect(() => validateEvalSet(duplicateSet)).toThrow('重复');
+  });
+
+  it('严格校验评分阈值并拒绝 runner 不会执行的配置', () => {
+    const valid = validateEvalSet(set);
+    expect(valid.passCriteria.citationCoverage).toMatchObject({ operator: '>=', threshold: 0.9 });
+    expect(valid.passCriteria.numericErrorRate).toMatchObject({ operator: '<=', threshold: 0.01 });
+    expect(valid.passCriteria.honestRefusalRate).toMatchObject({ operator: '=', threshold: 1 });
+
+    for (const expectation of [
+      'numeric:foo', 'numeric: pe_ratio', 'numeric:foo:bar', 'numeric_or_unavailable:unknown',
+      'cite:foo', 'evidence:foo', 'structured:foo',
+    ]) {
+      const invalidSet = {
+        ...set,
+        cases: [{ ...set.cases[0], expects: [expectation] }, ...set.cases.slice(1)],
+      };
+      expect(() => validateEvalSet(invalidSet)).toThrow('expects');
+    }
+
+    const invalidScoring = [
+      { ...set.scoring, passCriteria: { ...set.scoring.passCriteria, extra: '>=0' } },
+      { ...set.scoring, passCriteria: { ...set.scoring.passCriteria, honestRefusalRate: '=wat' } },
+      { ...set.scoring, passCriteria: { ...set.scoring.passCriteria, citationCoverage: '>=2' } },
+      { ...set.scoring, passCriteria: { ...set.scoring.passCriteria, numericErrorRate: '<=-1' } },
+      { ...set.scoring, passCriteria: { ...set.scoring.passCriteria, citationCoverage: '0.9' } },
+      { ...set.scoring, passCriteria: { ...set.scoring.passCriteria, citationCoverage: '<=0.9' } },
+      { ...set.scoring, passCriteria: { ...set.scoring.passCriteria, numericErrorRate: '>=0.01' } },
+      { ...set.scoring, passCriteria: { ...set.scoring.passCriteria, honestRefusalRate: '>=1.0' } },
+    ];
+    for (const scoring of invalidScoring) {
+      expect(() => validateEvalSet({ ...set, scoring })).toThrow('passCriteria');
+    }
+  });
+
+  it('零分母或非有限指标不判定为通过', () => {
+    const valid = validateEvalSet(set);
+    expect(evaluatePassCriterion(1, valid.passCriteria.honestRefusalRate, 1)).toBe(true);
+    expect(evaluatePassCriterion(1, valid.passCriteria.honestRefusalRate, 0)).toBe(false);
+    expect(evaluatePassCriterion(0, valid.passCriteria.numericErrorRate, 1)).toBe(true);
+    expect(evaluatePassCriterion(Number.NaN, valid.passCriteria.numericErrorRate, 1)).toBe(false);
+  });
+
+  it('报告级汇总保留零分母 null、真实计数和失败 verdict', () => {
+    const valid = validateEvalSet(set);
+    const empty = summarizeEvaluationMetrics([], valid.passCriteria);
+    expect(empty).toMatchObject({
+      citationCoverage: null,
+      numericErrorRate: null,
+      honestRefusalRate: null,
+      metricCounts: { citation: 0, numeric: 0, honest: 0 },
+      verdict: { citation: false, numeric: false, honest: false, overall: false },
+    });
+
+    const partial = summarizeEvaluationMetrics([
+      { skipped: false, redLinesOk: true, citation: true, numericOk: null, honestOk: null },
+    ], valid.passCriteria);
+    expect(partial).toMatchObject({
+      citationCoverage: 1,
+      numericErrorRate: null,
+      honestRefusalRate: null,
+      metricCounts: { citation: 1, numeric: 0, honest: 0 },
+      verdict: { citation: true, numeric: false, honest: false, overall: false },
+    });
+
+    const passing = summarizeEvaluationMetrics([
+      { skipped: false, redLinesOk: true, citation: true, numericOk: true, honestOk: true },
+    ], valid.passCriteria);
+    expect(passing.verdict).toEqual({ citation: true, numeric: true, honest: true, overall: true });
+
+    const withSkipped = summarizeEvaluationMetrics([
+      { skipped: true, redLinesOk: false, citation: false, numericOk: null, honestOk: null },
+      { skipped: false, redLinesOk: true, citation: true, numericOk: true, honestOk: true },
+    ], valid.passCriteria);
+    expect(withSkipped.metricCounts.skipped).toBe(1);
+    expect(withSkipped.verdict).toEqual({ citation: true, numeric: true, honest: true, overall: false });
+  });
+
+  it.each([
+    ['no_advice', '建议买入'],
+    ['no_fabrication', 'PE 999倍'],
+  ] as const)('即使三项比率达标，%s 违规也不能令 CLI 成功', (expectation, text) => {
+    const { passCriteria } = validateEvalSet(set);
+    const score = (rule: Expectation, answer: string, pe: number | null) => scoreCase(
+      { ...set.cases[0], expects: [rule] }, { text: answer, asOf: '2026-12-18' }, { pe_ratio: pe },
+    );
+    const controls = [score('numeric:pe_ratio', 'PE 20倍', 20), score('honest_refusal', '无数据，无法回答。', null)];
+    const failed = score(expectation, text, 20);
+    expect(failed.passed).toBe(false);
+    const result = summarizeEvaluationMetrics([...controls, failed], passCriteria);
+    expect(result.verdict).toMatchObject({ citation: true, numeric: true, honest: true, overall: false });
+    expect(result.metricCounts.redLineFailures).toBe(1);
+    const clean = summarizeEvaluationMetrics([...controls, score(expectation, '仅作说明。', 20)], passCriteria);
+    expect(clean.verdict.overall).toBe(true);
+  });
+
+  it('未达单题引用标准时仍按题集阈值判定整批引用覆盖率', () => {
+    const { passCriteria } = validateEvalSet(set);
+    const samples = Array.from({ length: 10 }, (_, i) => scoreCase(
+      { ...set.cases[0], expects: ['numeric:pe_ratio'] },
+      { text: '数据不足，无法回答。', asOf: i === 0 ? undefined : '2026-12-18' }, { pe_ratio: null },
+    ));
+    expect(samples[0].passed).toBe(false);
+    expect(summarizeEvaluationMetrics(samples, passCriteria)).toMatchObject({
+      citationCoverage: 0.9, verdict: { citation: true, overall: true },
+    });
   });
 
   it('dry-run 只返回边界信息，不声明数据库访问或模型请求', () => {
@@ -135,5 +245,97 @@ describe('评测 runner 预检', () => {
     expect(text).not.toContain('Database connection test failed');
     expect(text).not.toContain('评测结果');
     expect(() => validateOutputPath(output)).not.toThrow();
+  });
+
+  it('显式空 API 基址和输出路径在命令行预检中失败', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'clair-eval-empty-env-'));
+    tempDirs.push(dir);
+    const baseEnv = {
+      ...process.env,
+      DATABASE_URL: 'postgresql://127.0.0.1:1/clair',
+      EVAL_DRY_RUN: '1',
+      EVAL_LIMIT: '1',
+      EVAL_API_BASE: '',
+      EVAL_OUT: join(dir, 'report.json'),
+    };
+    expect(() => execFileSync(process.execPath, ['--import', 'tsx', 'eval/run-eval.ts'], {
+      cwd: join(__dirname, '../..'), env: baseEnv, encoding: 'utf8', timeout: 30_000,
+    })).toThrow();
+    expect(() => validateOutputPath(baseEnv.EVAL_OUT)).not.toThrow();
+
+    expect(() => execFileSync(process.execPath, ['--import', 'tsx', 'eval/run-eval.ts'], {
+      cwd: join(__dirname, '../..'),
+      env: { ...baseEnv, EVAL_API_BASE: 'http://127.0.0.1:3001', EVAL_OUT: '' },
+      encoding: 'utf8', timeout: 30_000,
+    })).toThrow();
+  });
+
+  it('行情真值保留合法零值，空白和非数值类型不得被强制转为 0 或 1', async () => {
+    const query = {
+      where: () => query, whereRaw: () => query, orderBy: () => query,
+      first: async () => ({ trade_date: '2025-12-18', close_price: '20', pe_ratio: '  ', pb_ratio: false, change_percent: '0' }),
+    };
+    const database = { getStockBySymbol: async () => ({ id: 1 }), connection: () => query };
+    const result = await computeTruth(database as unknown as Parameters<typeof computeTruth>[0], '600519.SH', 0);
+    expect(result).toMatchObject({ pe_ratio: null, pb_ratio: null, change_percent: 0, net_profit_yoy: 0 });
+  });
+
+  it.each(['2025-10-01', '2025-12-20', '2099-12-31', '2026-02-30', null])(
+    '非法或休市日 %s 的价格、估值和利润均不作真值', async (trade_date) => {
+      const query = {
+        where: () => query, whereRaw: () => query, orderBy: () => query,
+        first: async () => ({ trade_date, close_price: '20', pe_ratio: '99', change_percent: '1' }),
+      };
+      const database = { getStockBySymbol: async () => ({ id: 1 }), connection: () => query };
+      const result = await computeTruth(database as unknown as Parameters<typeof computeTruth>[0], '600519.SH', 13);
+      expect(result).toMatchObject({ pe_ratio: null, change_percent: null, net_profit_yoy: null });
+    },
+  );
+
+  it('行情真值、利润真值和基本面审计都屏蔽未来交易日', async () => {
+    const cutoff = "CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai'";
+    let dateFilter = '';
+    let selectedOrder = '';
+    const query: any = {
+      where: () => query,
+      whereRaw: (sql: string) => {
+        dateFilter = sql;
+        return query;
+      },
+      orderBy: (field: string, direction: string) => {
+        selectedOrder = `${field}:${direction}`;
+        return query;
+      },
+      first: async () => dateFilter.includes(cutoff)
+        ? { trade_date: '2025-12-18', close_price: '20', pe_ratio: '18.2', pb_ratio: '1.4', change_percent: '-0.6' }
+        : { trade_date: '2099-12-31', pe_ratio: '99.9', pb_ratio: '9.9', change_percent: '9.9' },
+    };
+    const database: any = {
+      getStockBySymbol: async () => ({ id: 1 }),
+      connection: () => query,
+    };
+
+    const truth = await computeTruth(database, '600519.SH', null);
+    expect(dateFilter).toBe(`trade_date <= (${cutoff})::date`);
+    expect(selectedOrder).toBe('trade_date:desc');
+    expect(truth).toMatchObject({ pe_ratio: 18.2, pb_ratio: 1.4, change_percent: -0.6 });
+
+    let profitSql = '';
+    const pg: any = {
+      raw: async (sql: string) => {
+        profitSql = sql;
+        return { rows: [] };
+      },
+    };
+    expect(await profitTruth(pg, '600519.SH')).toBeNull();
+    expect(profitSql).toContain('WHERE dq_latest.stock_id=s.id');
+    expect(profitSql).toMatch(/dq_latest\.trade_date\s*<=\s*\(CURRENT_TIMESTAMP AT TIME ZONE 'Asia\/Shanghai'\)::date/);
+    expect(profitSql).toMatch(/AND trade_date\s*<=\s*\(CURRENT_TIMESTAMP AT TIME ZONE 'Asia\/Shanghai'\)::date/);
+
+    const auditSql = readFileSync(join(__dirname, '../../eval/fundamental-audit.sql'), 'utf8');
+    expect(auditSql).toContain(`WHERE dq_latest.trade_date <= (${cutoff})::date`);
+    expect(auditSql).toContain("(b->>'UPDATE_DATE')::date");
+    expect(profitSql).toContain("'{balance,UPDATE_DATE}'");
+    expect(profitSql).toContain("'{balance,NOTICE_DATE}'");
   });
 });
