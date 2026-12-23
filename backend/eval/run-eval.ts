@@ -37,8 +37,11 @@ const LIMIT = parseEvalLimit(process.env.EVAL_LIMIT);
 const DRY_RUN = process.env.EVAL_DRY_RUN === '1';
 // 未设置时生成默认报告路径，显式空值必须由预检拒绝。
 const OUT = process.env.EVAL_OUT ?? join(__dirname, `report-${SCORER_VERSION}-${Date.now()}.json`);
-/** 回答原文入库上限：超出截断并置 answerTruncated=true（防报告体积爆炸，但保留可反查性） */
-const ANSWER_MAX_LEN = 2000;
+/**
+ * 回答原文入库上限：超出截断并置 answerTruncated=true（防极端长输出撑爆报告）。
+ * 20,000 字覆盖常规模型长回答全文——若上限过低截断评分原文，离线重放与 live 判分输入不一致，无法复现。
+ */
+const ANSWER_MAX_LEN = 20000;
 
 /** 调真实 /api/ai/chat，把完整 SSE 响应交给严格解析器。 */
 async function askLLM(c: EvalCase, observed: { id: string | null }, apiBase: string): Promise<EvalAnswer | null> {
