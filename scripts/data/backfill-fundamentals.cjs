@@ -27,8 +27,16 @@ const OFFSET = Number(val('--offset', '0'));
 const CONCURRENCY = Math.max(1, Math.min(Number(val('--concurrency', '6')), 12));
 const SLEEP_MS = Number(val('--sleep-ms', '20'));
 const SYMBOLS_ARG = val('--symbols', '');
-const FETCH_RETRIES = 2;
-const FETCH_TIMEOUT_MS = 12000;
+// 上游财报分页单页可能需要数秒；超时与重试允许按网络状况调优，默认值保持既有行为。
+function envInt(name, fallback, min, max) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === '') return fallback;
+  const n = Number(raw);
+  if (!Number.isSafeInteger(n) || n < min || n > max) throw Error(`${name} 参数无效`);
+  return n;
+}
+const FETCH_RETRIES = envInt('CLAIR_FUNDAMENTALS_FETCH_RETRIES', 2, 0, 8);
+const FETCH_TIMEOUT_MS = envInt('CLAIR_FUNDAMENTALS_FETCH_TIMEOUT_MS', 12000, 1000, 120000);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 

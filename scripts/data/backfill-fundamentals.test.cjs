@@ -13,6 +13,15 @@ test('回放拒绝行情日后的财报披露',()=>{
   assert.throws(() => rejectFutureDisclosures({date:'2026-12-18',reports:[{REPORTDATE:'2026-09-30',NOTICE_DATE:'2026-12-19'}],balances:[]}), /行情日后的财报披露/);
   assert.doesNotThrow(() => rejectFutureDisclosures({date:'2026-12-18',reports:[{REPORTDATE:'2026-12-31',NOTICE_DATE:'2026-12-19'}],balances:[]}));
 });
+test('抓取超时与重试可由环境调优，非法值在启动时拒绝',()=>{
+  const mod=require.resolve('./backfill-fundamentals.cjs');
+  const run=(env)=>require('node:child_process').spawnSync(process.execPath,['-e',`require(${JSON.stringify(mod)})`],{env:{...process.env,...env},encoding:'utf8'});
+  assert.equal(run({CLAIR_FUNDAMENTALS_FETCH_TIMEOUT_MS:'30000',CLAIR_FUNDAMENTALS_FETCH_RETRIES:'4'}).status,0);
+  const bad=run({CLAIR_FUNDAMENTALS_FETCH_TIMEOUT_MS:'999999'});
+  assert.notEqual(bad.status,0);
+  assert.match(bad.stderr,/参数无效/);
+  assert.notEqual(run({CLAIR_FUNDAMENTALS_FETCH_RETRIES:'-1'}).status,0);
+});
 test('未知、非法值、非日历日都不能入选，零和负值保留',()=>{
   for(const v of [null,undefined,true,'',' ','0x1','90%','1亿元',NaN,Infinity]) assert.equal(number(v),null);
   assert.equal(day('2026-02-30'),null);
