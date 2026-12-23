@@ -22,11 +22,26 @@ if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
   exit 127
 fi
 
+# 19:05 前后上游可能整体不可用（12-22、12-23 实测实时与收盘同为 stale/failed）。
+# 只在同一次任务内做有界延迟重试：不新增调度、不并发（收盘核验自带会话锁），失败仍如实留回执。
+RETRIES="${CLAIR_CATCHUP_RETRIES:-1}"
+DELAY="${CLAIR_CATCHUP_RETRY_DELAY:-600}"
+case "$RETRIES" in ''|*[!0-9]*) RETRIES=1 ;; esac
+case "$DELAY" in ''|*[!0-9]*) DELAY=600 ;; esac
+
 cd "$ROOT" || exit 1
 {
-  echo "[$(date '+%Y-%m-%d %H:%M:%S %z')] 开始 data:catchup --database ${DB_NAME}（root=$ROOT node=$(command -v node)）"
-  npm run data:catchup -- --database "$DB_NAME"
-  code=$?
-  echo "[$(date '+%Y-%m-%d %H:%M:%S %z')] 结束 exit=$code"
+  attempt=1
+  while :; do
+    echo "[$(date '+%Y-%m-%d %H:%M:%S %z')] 开始 data:catchup --database ${DB_NAME}（第 ${attempt} 次，root=$ROOT node=$(command -v node)）"
+    npm run data:catchup -- --database "$DB_NAME"
+    code=$?
+    echo "[$(date '+%Y-%m-%d %H:%M:%S %z')] 结束 exit=${code}（第 ${attempt} 次）"
+    [ "${code}" -eq 0 ] && break
+    [ "${attempt}" -gt "${RETRIES}" ] && break
+    echo "[$(date '+%Y-%m-%d %H:%M:%S %z')] 未核验成功，${DELAY}s 后在同一任务内重试"
+    sleep "${DELAY}"
+    attempt=$((attempt + 1))
+  done
 } >> "$LOG_FILE" 2>&1
-exit "$code"
+exit "${code}"
