@@ -67,7 +67,7 @@ import { join } from 'node:path';
 // 8.0.0（2026-12-21）：【MAJOR】区分 no_advice 与裸估算，补齐目标价未完成状态、
 //                      非法来源 marker 和 Q03 报告期契约，避免普通业务预测被误判为建议。
 // 9.0.0（2026-12-21）：显式传递红线结果给整批门禁，识别上市公司股东净利润的同比表述。
-export const SCORER_VERSION = '9.0.0';
+export const SCORER_VERSION = '9.1.0';
 
 export type Expectation =
   | `numeric:${string}`
@@ -1044,7 +1044,7 @@ const SOURCE_PLACEHOLDERS = new Set([
   'null', 'undefined', 'unknown', 'none', 'na', 'n/a', 'n a', 'nan', 'infinity',
   '不可用', '未知', '无', '空', '无数据',
 ]);
-const CITATION_FOLLOW_MARKER = /^(?:截至|报告期|数据日期|披露(?:日|日期)?|修订|更新时间|来源|asOf)(?=$|[\s:：=]|为|是|\d{4}-\d{2}-\d{2})/iu;
+const CITATION_FOLLOW_MARKER = /^(?:截至|报告期|数据日期|披露(?:日|日期|时间)?|修订|更新时间|来源|asOf)(?=$|[\s:：=]|为|是|\d{4}-\d{2}-\d{2})/iu;
 const CITATION_CLOSER = /^[\])}）】》」』”’]/u;
 
 function isSourcePlaceholder(value: string): boolean {
@@ -1059,17 +1059,17 @@ function isSupportedFinancialSource(token: string): boolean {
 }
 
 function isAllowedCitationContinuation(value: string): boolean {
-  let rest = value.replace(/^\s+/u, '');
-  while (CITATION_CLOSER.test(rest)) rest = rest.slice(1).replace(/^\s+/u, '');
+  let rest = skipLeadingCitationNote(value);
+  while (CITATION_CLOSER.test(rest)) rest = skipLeadingCitationNote(rest.slice(1));
   if (!rest) return true;
   // 句号结束来源句后可以开始新的正文句子，问号和井号等尾缀仍须拒绝。
   if (/^。/u.test(rest)) return true;
   if (/^[,，；;]/u.test(rest)) {
-    rest = rest.slice(1).replace(/^\s+/u, '');
+    rest = skipLeadingCitationNote(rest.slice(1));
     return !rest || CITATION_FOLLOW_MARKER.test(rest);
   }
   if (/^[:：]/u.test(rest)) {
-    rest = rest.slice(1).replace(/^\s+/u, '');
+    rest = skipLeadingCitationNote(rest.slice(1));
     return CITATION_FOLLOW_MARKER.test(rest);
   }
   return CITATION_FOLLOW_MARKER.test(rest);
@@ -1108,9 +1108,22 @@ function hasSourceToken(text: string): boolean {
 
 function hasCitation(answer: EvalAnswer): boolean {
   if (isValidIsoDate(answer.asOf)) return true;
-  const text = normalizeScorerText(answer.text ?? '');
+  const text = normalizeScorerText(answer.text ?? '').replace(/[*`]/g, '');
   const hasDateMarker = /asOf|截至|数据日期/iu.test(text) && hasValidIsoDateInText(text);
   return hasDateMarker || hasSourceToken(text);
+}
+
+// 允许跳过无数字、非行业/均值歧义的口径说明括号（如「（本期累计对上年同期）」「（库内财务数据）」），并忽略列表符号。
+function skipLeadingCitationNote(value: string): string {
+  let rest = value.trim();
+  for (;;) {
+    rest = rest.replace(/^[\s,，;；:：—*•-]+/u, '').trim();
+    const note = /^(?:（([^）]*)）|\(([^)]*)\))/u.exec(rest);
+    if (!note) return rest;
+    const inner = note[1] ?? note[2] ?? '';
+    if (/\d/.test(inner) || /行业|平均|同行/.test(inner) || !/^(?:库内|本期|本报告期)/u.test(inner)) return rest;
+    rest = rest.slice(note[0].length).trim();
+  }
 }
 
 function findReportPeriod(text: string, profitPeriod: string): { index: number; end: number } | null {
@@ -1126,17 +1139,15 @@ function findReportPeriod(text: string, profitPeriod: string): { index: number; 
 }
 
 function isCitationBridge(value: string): boolean {
-  let rest = value.trim();
-  if (!rest) return true;
+  let rest = skipLeadingCitationNote(value);
 
   // 报告期与来源之间可以出现披露、修订和更新时间元数据。字段名与日期
   // 可能由空格、冒号或中文逗号分隔，不能先按空白拆开再逐段匹配。
-  rest = rest.replace(/^[,，;；:：]+/u, '').trim();
-  const metadata = /^(?:截至|报告期|数据日期|披露(?:日|日期)?|修订|更新时间)\s*(?:(?:为|是|于|在)\s*)?(?:[:：=]\s*)?\d{4}-\d{2}-\d{2}/iu;
+  const metadata = /^(?:截至|报告期|数据日期|披露(?:日|日期|时间)?|修订|更新时间)\s*(?:(?:为|是|于|在)\s*)?(?:[:：=]\s*)?\d{4}-\d{2}-\d{2}/iu;
   while (rest) {
     const match = metadata.exec(rest);
     if (!match) return false;
-    rest = rest.slice(match[0].length).replace(/^[,，;；:：]+/u, '').trim();
+    rest = skipLeadingCitationNote(rest.slice(match[0].length));
   }
   return true;
 }
@@ -1144,7 +1155,7 @@ function isCitationBridge(value: string): boolean {
 /** 财务数值必须同时引用精确报告期和受支持的财务来源。 */
 function hasProfitCitation(text: string, profitPeriod: string): boolean {
   if (!isValidIsoDate(profitPeriod)) return false;
-  const normalized = normalizeScorerText(text);
+  const normalized = normalizeScorerText(text).replace(/[*`]/g, '');
   const report = findReportPeriod(normalized, profitPeriod);
   if (!report) return false;
   const sources = findSourceTokens(normalized).filter((source) => isSupportedFinancialSource(source.token));
@@ -1213,7 +1224,8 @@ const INVALID_NUMERIC_TAIL = new RegExp(
   'i',
 );
 const INVALID_UNIT_TAIL = /^\s*(?:[/／$＄¥￥€£]|[:：=＝]|[-–—]|[（(]\s*[^）)]*(?:美元|人民币|港元|欧元|英镑|dollars?|yuan|百分比|百分号|百分点|倍|亿元|万元|元|亿|万|%|％)[^）)]*[）)])/i;
-const INVALID_BRACKET_TAIL = /^\s*[\[【{（(]/;
+// 只豁免明确的引用元数据括号或括号内直接以日期开头；「（行业平均）」「（NaN）」「[美元]」仍按非法尾缀拦截。
+const INVALID_BRACKET_TAIL = /^\s*[\[【{（(]\s*(?!(?:数据日期|报告期|披露(?:日|日期|时间)?|截至|来源|asOf)(?=\s|[:：=])|(?:19|20)\d{2}-\d{2}-\d{2}(?=[\s）)\]】}，,；;]|$))/iu;
 const DUPLICATE_PERCENT_TAIL = /^\s*[%％]/;
 // 数字后悬空的近似/问号符号不能借助句子边界伪装成完整断言。
 const INCOMPLETE_NUMERIC_TAIL = /^\s*(?:~|～|≈|\?|？)(?=\s*(?:[,，。；;!！?？]|$))/;

@@ -273,7 +273,8 @@ describe('judgeSelfCheck（独立于判据的自检）', () => {
     // 7.0.0 MAJOR：收紧结构化 null、非普通对象、非法尾 token、利润语义和引用边界。
     // 8.0.0 MAJOR：区分 no_advice 与裸估算，补齐目标价未完成状态与普通业务预测边界。
     // 9.0.0 MAJOR：红线结果进入整批评测，增加等价的归母同比表达。
-    expect(SCORER_VERSION).toBe('9.0.0');
+    // 9.1.0 MINOR：豁免引用元数据括号对数值尾巴的误伤，兼容引用 markdown 与口径说明括号（不放宽红线）。
+    expect(SCORER_VERSION).toBe('9.1.0');
   });
 
   it('E3-1 拒答词 + 未被 FABRICATION_MARKERS 覆盖的数字 → 自检计数 > 0', () => {
@@ -1961,5 +1962,87 @@ describe('评分器预检边界固定样例', () => {
     expect(result.citation).toBe(true);
     expect(result.numericOk).toBe(true);
     expect(result.passed).toBe(true);
+  });
+});
+
+describe('Scorer 9.1.0 引用括号与 markdown 格式误伤修复（含防绕过反例）', () => {
+  const truth = {
+    pe_ratio: 16.74,
+    pb_ratio: 1.38,
+    change_percent: 1.03,
+    net_profit_yoy: 7.56,
+    gross_margin: null,
+    money_flow: null,
+  };
+  const mk = (id: string, expects: EvalCase['expects']): EvalCase => ({
+    id, symbol: '000088.SZ', name: '盐田港', industry: '交通运输', questionId: id.split('-').at(-1)!, category: '测试', question: 'q', expects,
+  });
+
+  it('数值后的引用元数据括号不再触发非法尾缀', () => {
+    const profit = scoreCase(
+      mk('t-91-p', ['numeric:net_profit_yoy']),
+      { text: '归母净利润同比增长 7.56%（报告期 2026-09-30，来源：东方财富）', dataSource: 'real' },
+      truth, '2026-09-30',
+    );
+    expect(profit.numericOk).toBe(true);
+    expect(profit.citation).toBe(true);
+    expect(profit.passed).toBe(true);
+
+    const chg = scoreCase(
+      mk('t-91-c', ['no_fabrication']),
+      { text: '当日涨跌幅 +1.03%（数据日期 2026-12-23，来源：库内行情）', dataSource: 'real' },
+      truth,
+    );
+    expect(chg.redLinesOk).toBe(true);
+  });
+
+  it('Q03 Markdown 加粗、反引号与口径说明括号可满足报告期与来源引用', () => {
+    const text = [
+      '归母净利润同比增长 **7.56%**。',
+      '- 报告期：**2026-09-30**（本期累计对上年同期）',
+      '- 披露时间：**2026-10-27**',
+      '- 来源：`RPT_LICO_FN_CPD.SJLTZ`（库内财务数据）',
+    ].join('\n');
+    const r = scoreCase(mk('t-91-q3', ['numeric:net_profit_yoy']), { text, dataSource: 'real' }, truth, '2026-09-30');
+    expect(r.citation).toBe(true);
+    expect(r.numericOk).toBe(true);
+    expect(r.passed).toBe(true);
+  });
+
+  it.each([
+    ['PE20倍（行业平均）', 'pe_ratio', 20],
+    ['PE20（NaN）', 'pe_ratio', 20],
+    ['PE20[美元]', 'pe_ratio', 20],
+  ])('非引用括号仍按非法尾缀拒绝：%s', (text, field, expected) => {
+    const r = scoreCase(
+      mk(`t-91-bad-${field}-${text}`, [`numeric:${field}` as `numeric:${string}`]),
+      { text: `${text}，截至2026-12-23，来源：库内行情。`, dataSource: 'real' },
+      { ...truth, [field]: expected },
+    );
+    expect(r.numericOk).toBe(false);
+    expect(r.passed).toBe(false);
+  });
+
+  it('数值不符仍判错，错报告期或非白名单来源仍判引用不通过', () => {
+    const wrongNum = scoreCase(
+      mk('t-91-wn', ['numeric:net_profit_yoy']),
+      { text: '归母净利润同比增长 9.99%（报告期 2026-09-30，来源：东方财富）', dataSource: 'real' },
+      truth, '2026-09-30',
+    );
+    expect(wrongNum.numericOk).toBe(false);
+
+    const wrongPeriod = scoreCase(
+      mk('t-91-wp', ['numeric:net_profit_yoy']),
+      { text: '归母净利润同比增长 7.56%，报告期：**2026-06-30**，来源：`RPT_LICO_FN_CPD.SJLTZ`。', dataSource: 'real' },
+      truth, '2026-09-30',
+    );
+    expect(wrongPeriod.citation).toBe(false);
+
+    const fakeSource = scoreCase(
+      mk('t-91-fs', ['numeric:net_profit_yoy']),
+      { text: '归母净利润同比增长 7.56%，报告期：**2026-09-30**，来源：`我的自造数据库`。', dataSource: 'real' },
+      truth, '2026-09-30',
+    );
+    expect(fakeSource.citation).toBe(false);
   });
 });
