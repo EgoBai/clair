@@ -52,6 +52,13 @@ export type AIProvider = 'openai' | 'claude' | 'local' | 'deepseek';
 // 配置
 // ============================================================
 
+// 推理模型会把 max_tokens 同时用于思考与正文：默认保持 2048，允许部署侧用 AI_MAX_TOKENS 上调（256..32768）。
+export function resolveDefaultMaxTokens(raw: string | undefined): number {
+  if (!raw) return 2048;
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 256 && n <= 32768 ? n : 2048;
+}
+
 const AI_CONFIG = {
   provider: (process.env.AI_PROVIDER as AIProvider) || 'deepseek',
   openai: {
@@ -74,7 +81,7 @@ const AI_CONFIG = {
   },
   defaults: {
     temperature: 0.7,
-    maxTokens: 2048,
+    maxTokens: resolveDefaultMaxTokens(process.env.AI_MAX_TOKENS),
   },
 };
 
@@ -264,34 +271,41 @@ async function* streamOpenAI(messages: AIMessage[], request: AIRequest): AsyncGe
 
   const decoder = new TextDecoder();
   let buffer = '';
+  let sawDone = false;
 
-  while (true) {
+  while (!sawDone) {
     const { done, value } = await reader.read();
-    if (done) break;
-
-    buffer += decoder.decode(value, { stream: true });
+    if (!done) {
+      buffer += decoder.decode(value, { stream: true });
+    } else {
+      buffer += decoder.decode();
+      if (buffer && !buffer.endsWith('\n')) buffer += '\n';
+    }
     const lines = buffer.split('\n');
-    buffer = lines.pop() || '';
+    buffer = done ? '' : (lines.pop() || '');
 
     for (const line of lines) {
-      if (line.startsWith('data: ')) {
-        const data = line.slice(6);
-        if (data === '[DONE]') {
-          yield { content: '', done: true };
-          return;
-        }
+      if (sawDone) break;
+      if (!line.startsWith('data: ')) continue;
+      const data = line.slice(6);
+      if (data === '[DONE]') {
+        sawDone = true;
+        break;
+      }
 
-        try {
-          const parsed = JSON.parse(data);
-          const content = parsed.choices[0]?.delta?.content || '';
-          if (content) {
-            yield { content, done: false };
-          }
-        } catch {
-          // Skip malformed JSON
+      try {
+        const parsed = JSON.parse(data);
+        const totalTokens = Number(parsed?.usage?.total_tokens);
+        if (Number.isFinite(totalTokens) && totalTokens > 0) reportGatewayUsage(provider, totalTokens);
+        const content = parsed.choices?.[0]?.delta?.content || '';
+        if (content) {
+          yield { content, done: false };
         }
+      } catch {
+        // Skip malformed JSON
       }
     }
+    if (done) break;
   }
 
   yield { content: '', done: true };
@@ -476,34 +490,41 @@ async function* streamLocal(messages: AIMessage[], request: AIRequest): AsyncGen
 
   const decoder = new TextDecoder();
   let buffer = '';
+  let sawDone = false;
 
-  while (true) {
+  while (!sawDone) {
     const { done, value } = await reader.read();
-    if (done) break;
-
-    buffer += decoder.decode(value, { stream: true });
+    if (!done) {
+      buffer += decoder.decode(value, { stream: true });
+    } else {
+      buffer += decoder.decode();
+      if (buffer && !buffer.endsWith('\n')) buffer += '\n';
+    }
     const lines = buffer.split('\n');
-    buffer = lines.pop() || '';
+    buffer = done ? '' : (lines.pop() || '');
 
     for (const line of lines) {
-      if (line.startsWith('data: ')) {
-        const data = line.slice(6);
-        if (data === '[DONE]') {
-          yield { content: '', done: true };
-          return;
-        }
+      if (sawDone) break;
+      if (!line.startsWith('data: ')) continue;
+      const data = line.slice(6);
+      if (data === '[DONE]') {
+        sawDone = true;
+        break;
+      }
 
-        try {
-          const parsed = JSON.parse(data);
-          const content = parsed.choices[0]?.delta?.content || '';
-          if (content) {
-            yield { content, done: false };
-          }
-        } catch {
-          // Skip malformed JSON
+      try {
+        const parsed = JSON.parse(data);
+        const totalTokens = Number(parsed?.usage?.total_tokens);
+        if (Number.isFinite(totalTokens) && totalTokens > 0) reportGatewayUsage(provider, totalTokens);
+        const content = parsed.choices?.[0]?.delta?.content || '';
+        if (content) {
+          yield { content, done: false };
         }
+      } catch {
+        // Skip malformed JSON
       }
     }
+    if (done) break;
   }
 
   yield { content: '', done: true };
