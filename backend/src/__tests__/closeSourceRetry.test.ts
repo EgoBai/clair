@@ -87,4 +87,17 @@ describe('收盘抓取的有界重试（N0-2）', () => {
     ).rejects.toThrow('上游 HTTP 404');
     expect(klineAttempts).toBe(1);
   });
+
+  it('网络失败保留底层原因代码，便于区分 DNS、连接与超时', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'clair-close-retry-'));
+    const failMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.startsWith('https://qt.gtimg.cn/q=')) return text(quoteText);
+      const error = new TypeError('fetch failed');
+      (error as TypeError & { cause?: { code: string } }).cause = { code: 'ENOTFOUND' };
+      throw error;
+    });
+    vi.stubGlobal('fetch', failMock);
+    await expect(fetchClose([stock], join(dir, 'source'), days)).rejects.toThrow(/fetch failed（ENOTFOUND）/);
+  });
 });

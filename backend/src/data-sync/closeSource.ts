@@ -23,6 +23,13 @@ async function save(file: string, data: unknown) {
 // 有界重试（N0-2）：11k+ 次请求任一网络抖动/超时/429/5xx 不再整批弃掉；
 // 每次仍限 20s、最多 3 次尝试，4xx（非 429/408）立即失败，不无限重试。
 const GET_ATTEMPTS = 3;
+// 网络失败在审计里只留「fetch failed」时无法区分 DNS、连接被拒与超时。保留底层代码便于定位上游不可用。
+function describeNetworkError(error: unknown): Error {
+  const cause = (error as { cause?: { code?: unknown; message?: unknown } } | null | undefined)?.cause;
+  const code = typeof cause?.code === 'string' ? cause.code : undefined;
+  const message = error instanceof Error ? error.message : '上游请求失败';
+  return Error(code ? `${message}（${code}）` : message);
+}
 async function get(url: string) {
   let lastError: unknown;
   for (let attempt = 1; attempt <= GET_ATTEMPTS; attempt++) {
@@ -40,7 +47,7 @@ async function get(url: string) {
     }
     if (attempt < GET_ATTEMPTS) await sleep(400 * attempt);
   }
-  throw lastError instanceof Error ? lastError : Error('上游请求失败');
+  throw lastError instanceof Error ? describeNetworkError(lastError) : Error('上游请求失败');
 }
 
 // 每次抓取使用新目录。半途失败时留下已收回执，不能混用不同批次缓存。
