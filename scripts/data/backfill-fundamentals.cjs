@@ -56,7 +56,7 @@ function sqlExec(text) {
 }
 
 function loadTargets() {
-  if (![LIMIT, OFFSET, CONCURRENCY, SLEEP_MS].every(n=>Number.isSafeInteger(n) && n>=0))
+  if (![LIMIT, OFFSET, CONCURRENCY, SLEEP_MS, BULK_PAGE_CONCURRENCY].every(n=>Number.isSafeInteger(n) && n>=0))
     throw Error('批次参数无效');
   const syms = SYMBOLS_ARG ? SYMBOLS_ARG.toUpperCase().split(',').map(x=>x.trim()) : [];
   if (syms.some(x=>!/^\d{6}\.(SZ|SH|BJ)$/.test(x))) throw Error('证券代码无效');
@@ -113,7 +113,10 @@ const IND_COLUMNS = [
 const BAL_COLUMNS = 'SECUCODE,NOTICE_DATE,REPORT_DATE,TOTAL_ASSETS,TOTAL_LIABILITIES,DEBT_ASSET_RATIO';
 const BULK_PAGE_SIZE = 500;
 const PAY_COLUMNS = 'SECUCODE,NOTICE_DATE,REPORT_DATE,EX_DIVIDEND_DATE,PRETAX_BONUS_RMB,BONUS_IT_RATIO,ASSIGN_PROGRESS';
-const BULK_PAGE_CONCURRENCY = Math.min(4, CONCURRENCY);
+const BULK_PAGE_CONCURRENCY = Math.max(
+  1,
+  Math.min(Number(val('--page-concurrency', process.env.CLAIR_FUNDAMENTALS_PAGE_CONCURRENCY || '4')), 12),
+);
 
 async function fetchDatacenterPage(reportName, columns, filter, sortColumns, sortTypes, pageSize, pageNumber) {
   const url =
@@ -141,7 +144,9 @@ async function fetchAllPages(label, reportName, columns, filter, sortColumns, so
   const pages = Math.max(first.pages || 1, 1);
   const all = [...first.rows];
   let failedPages = 0;
+  let donePages = 0;
   let nextPage = 2;
+  console.log(`[${label}] 共 ${pages} 页 / ${first.count} 行，分页并发 ${BULK_PAGE_CONCURRENCY}`);
   async function pageWorker() {
     for (;;) {
       const p = nextPage++;
@@ -155,6 +160,8 @@ async function fetchAllPages(label, reportName, columns, filter, sortColumns, so
         failedPages++;
         console.warn(`[${label}] 第 ${p} 页失败: ${e.message}`);
       }
+      donePages++;
+      if (donePages % 20 === 0) console.log(`[${label}] 进度 ${donePages}/${pages - 1} 页，失败 ${failedPages}`);
       await sleep(Math.max(SLEEP_MS,80));
     }
   }
