@@ -78,5 +78,6 @@ describe('/api/ai/chat 系统提示的 no_advice 对齐契约', () => {
     // 新增非评级研究结论约束
     expect(systemText).toContain('不使用「买入/卖出/持有/中性/增持/减持/观望/推荐/超配/低配」等评级或交易动作词');
     expect(systemText).toContain('不给出目标价');
+    expect(systemText).toContain('即使问题要求「研究结论与置信度」，也只按非评级表述作答');
   });
 });

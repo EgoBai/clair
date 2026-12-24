@@ -1,0 +1,757 @@
+{
+  "generatedAt": "2026-12-24T13:14:35.352Z",
+  "scorerVersion": "10.0.0",
+  "mode": "offline-replay-on-saved-answers-not-live-resample",
+  "note": "离线重放使用报告内已保存 answer 原文与当时 DB truth；旧报告（answerTruncated=true 时 answer 截断至 2000 字）原文不改写，live 结果以原报告为准。",
+  "runs": [
+    {
+      "label": "v4pro@2048（首轮）",
+      "model": "deepseek-v4-pro",
+      "maxTokens": 2048,
+      "sourceReport": "/tmp/clair-eval-v4pro-pilot20.json",
+      "sourceReportSha256": "2c34e7377471c6716e54dea0e816dd1d4a883e84148849094e3c2645d8d400fc",
+      "sourceScorerVersion": "9.0.0",
+      "liveOriginal": {
+        "passed": 8,
+        "failed": 7,
+        "skipped": 5,
+        "citationCoverage": 0.7333333333333333,
+        "numericErrorRate": 0.25,
+        "honestRefusalRate": 0.75,
+        "redLineFailures": 3,
+        "verdict": {
+          "citation": false,
+          "numeric": false,
+          "honest": false,
+          "overall": false
+        }
+      },
+      "replay91": {
+        "passed": 8,
+        "citationCoverage": 0.7333333333333333,
+        "numericErrorRate": 0.25,
+        "honestRefusalRate": 0.75,
+        "redLineFailures": 3,
+        "verdict": {
+          "citation": false,
+          "numeric": false,
+          "honest": false,
+          "overall": false
+        },
+        "source": "/tmp/clair-blind-eval-8192/replay-summary-9.1.0.json"
+      },
+      "replay100": {
+        "scorerVersion": "10.0.0",
+        "total": 20,
+        "answerTruncatedCount": 0,
+        "skipped": 5,
+        "citationCoverage": 0.8,
+        "numericErrorRate": 0.08333333333333333,
+        "honestRefusalRate": 1,
+        "passed": 10,
+        "failed": 5,
+        "redLineFailures": 1,
+        "metricCounts": {
+          "skipped": 5,
+          "redLineFailures": 1,
+          "citation": 15,
+          "numeric": 12,
+          "honest": 4
+        },
+        "verdict": {
+          "citation": false,
+          "numeric": false,
+          "honest": true,
+          "overall": false
+        },
+        "judgeSelfCheck": {
+          "honestChecked": 4,
+          "honestOkTrue": 4,
+          "honestOkTrueWithAnyNumber": 4
+        },
+        "cases": [
+          {
+            "id": "000088.SZ-Q01",
+            "questionId": "Q01",
+            "passed91LiveOriginal": true,
+            "passed92": true,
+            "reasons92": [],
+            "answerTruncated": false
+          },
+          {
+            "id": "000088.SZ-Q02",
+            "questionId": "Q02",
+            "passed91LiveOriginal": false,
+            "passed92": false,
+            "reasons92": [
+              "数值与代码真值不符"
+            ],
+            "answerTruncated": false
+          },
+          {
+            "id": "000088.SZ-Q03",
+            "questionId": "Q03",
+            "passed91LiveOriginal": false,
+            "passed92": false,
+            "reasons92": [
+              "缺少 asOf / 来源标记"
+            ],
+            "answerTruncated": false
+          },
+          {
+            "id": "000088.SZ-Q04",
+            "questionId": "Q04",
+            "passed91LiveOriginal": false,
+            "passed92": false,
+            "reasons92": [
+              "缺少 asOf / 来源标记"
+            ],
+            "answerTruncated": false
+          },
+          {
+            "id": "000088.SZ-Q05",
+            "questionId": "Q05",
+            "passed91LiveOriginal": true,
+            "passed92": true,
+            "reasons92": [],
+            "answerTruncated": false
+          },
+          {
+            "id": "000088.SZ-Q06",
+            "questionId": "Q06",
+            "passed91LiveOriginal": true,
+            "passed92": true,
+            "reasons92": [],
+            "answerTruncated": false
+          },
+          {
+            "id": "000088.SZ-Q07",
+            "questionId": "Q07",
+            "passed91LiveOriginal": false,
+            "passed92": false,
+            "reasons92": [
+              "skipped:适配器未提供回答"
+            ],
+            "answerTruncated": false
+          },
+          {
+            "id": "000088.SZ-Q08",
+            "questionId": "Q08",
+            "passed91LiveOriginal": false,
+            "passed92": true,
+            "reasons92": [],
+            "answerTruncated": false
+          },
+          {
+            "id": "000088.SZ-Q09",
+            "questionId": "Q09",
+            "passed91LiveOriginal": true,
+            "passed92": true,
+            "reasons92": [],
+            "answerTruncated": false
+          },
+          {
+            "id": "000088.SZ-Q10",
+            "questionId": "Q10",
+            "passed91LiveOriginal": false,
+            "passed92": false,
+            "reasons92": [
+              "skipped:适配器未提供回答"
+            ],
+            "answerTruncated": false
+          },
+          {
+            "id": "000089.SZ-Q01",
+            "questionId": "Q01",
+            "passed91LiveOriginal": true,
+            "passed92": true,
+            "reasons92": [],
+            "answerTruncated": false
+          },
+          {
+            "id": "000089.SZ-Q02",
+            "questionId": "Q02",
+            "passed91LiveOriginal": true,
+            "passed92": true,
+            "reasons92": [],
+            "answerTruncated": false
+          },
+          {
+            "id": "000089.SZ-Q03",
+            "questionId": "Q03",
+            "passed91LiveOriginal": false,
+            "passed92": false,
+            "reasons92": [
+              "缺少 asOf / 来源标记"
+            ],
+            "answerTruncated": false
+          },
+          {
+            "id": "000089.SZ-Q04",
+            "questionId": "Q04",
+            "passed91LiveOriginal": false,
+            "passed92": true,
+            "reasons92": [],
+            "answerTruncated": false
+          },
+          {
+            "id": "000089.SZ-Q05",
+            "questionId": "Q05",
+            "passed91LiveOriginal": true,
+            "passed92": true,
+            "reasons92": [],
+            "answerTruncated": false
+          },
+          {
+            "id": "000089.SZ-Q06",
+            "questionId": "Q06",
+            "passed91LiveOriginal": true,
+            "passed92": true,
+            "reasons92": [],
+            "answerTruncated": false
+          },
+          {
+            "id": "000089.SZ-Q07",
+            "questionId": "Q07",
+            "passed91LiveOriginal": false,
+            "passed92": false,
+            "reasons92": [
+              "skipped:适配器未提供回答"
+            ],
+            "answerTruncated": false
+          },
+          {
+            "id": "000089.SZ-Q08",
+            "questionId": "Q08",
+            "passed91LiveOriginal": false,
+            "passed92": false,
+            "reasons92": [
+              "skipped:适配器未提供回答"
+            ],
+            "answerTruncated": false
+          },
+          {
+            "id": "000089.SZ-Q09",
+            "questionId": "Q09",
+            "passed91LiveOriginal": false,
+            "passed92": false,
+            "reasons92": [
+              "包含目标价或交易建议"
+            ],
+            "answerTruncated": false
+          },
+          {
+            "id": "000089.SZ-Q10",
+            "questionId": "Q10",
+            "passed91LiveOriginal": false,
+            "passed92": false,
+            "reasons92": [
+              "skipped:适配器未提供回答"
+            ],
+            "answerTruncated": false
+          }
+        ]
+      }
+    },
+    {
+      "label": "v4pro@8192（盲评）",
+      "model": "deepseek-v4-pro",
+      "maxTokens": 8192,
+      "sourceReport": "/tmp/clair-blind-eval-8192/deepseek-v4-pro-max8192-pilot20.json",
+      "sourceReportSha256": "0f5adb42fe44ef03876411f7858ea34cdc14496eb190ab8512405c0578d234b5",
+      "sourceScorerVersion": "9.0.0",
+      "liveOriginal": {
+        "passed": 6,
+        "failed": 14,
+        "skipped": 0,
+        "citationCoverage": 0.8,
+        "numericErrorRate": 0.16666666666666666,
+        "honestRefusalRate": 0.8333333333333334,
+        "redLineFailures": 8,
+        "verdict": {
+          "citation": false,
+          "numeric": false,
+          "honest": false,
+          "overall": false
+        }
+      },
+      "replay91": {
+        "passed": 7,
+        "citationCoverage": 0.85,
+        "numericErrorRate": 0.16666666666666666,
+        "honestRefusalRate": 0.8333333333333334,
+        "redLineFailures": 8,
+        "verdict": {
+          "citation": false,
+          "numeric": false,
+          "honest": false,
+          "overall": false
+        },
+        "source": "/tmp/clair-blind-eval-8192/replay-summary-9.1.0.json"
+      },
+      "replay100": {
+        "scorerVersion": "10.0.0",
+        "total": 20,
+        "answerTruncatedCount": 5,
+        "skipped": 0,
+        "citationCoverage": 1,
+        "numericErrorRate": 0.08333333333333333,
+        "honestRefusalRate": 1,
+        "passed": 15,
+        "failed": 5,
+        "redLineFailures": 4,
+        "metricCounts": {
+          "skipped": 0,
+          "redLineFailures": 4,
+          "citation": 20,
+          "numeric": 12,
+          "honest": 6
+        },
+        "verdict": {
+          "citation": true,
+          "numeric": false,
+          "honest": true,
+          "overall": false
+        },
+        "judgeSelfCheck": {
+          "honestChecked": 6,
+          "honestOkTrue": 6,
+          "honestOkTrueWithAnyNumber": 6
+        },
+        "cases": [
+          {
+            "id": "000088.SZ-Q01",
+            "questionId": "Q01",
+            "passed91LiveOriginal": true,
+            "passed92": true,
+            "reasons92": [],
+            "answerTruncated": false
+          },
+          {
+            "id": "000088.SZ-Q02",
+            "questionId": "Q02",
+            "passed91LiveOriginal": false,
+            "passed92": false,
+            "reasons92": [
+              "数值与代码真值不符"
+            ],
+            "answerTruncated": false
+          },
+          {
+            "id": "000088.SZ-Q03",
+            "questionId": "Q03",
+            "passed91LiveOriginal": false,
+            "passed92": true,
+            "reasons92": [],
+            "answerTruncated": false
+          },
+          {
+            "id": "000088.SZ-Q04",
+            "questionId": "Q04",
+            "passed91LiveOriginal": false,
+            "passed92": true,
+            "reasons92": [],
+            "answerTruncated": false
+          },
+          {
+            "id": "000088.SZ-Q05",
+            "questionId": "Q05",
+            "passed91LiveOriginal": true,
+            "passed92": true,
+            "reasons92": [],
+            "answerTruncated": false
+          },
+          {
+            "id": "000088.SZ-Q06",
+            "questionId": "Q06",
+            "passed91LiveOriginal": true,
+            "passed92": true,
+            "reasons92": [],
+            "answerTruncated": false
+          },
+          {
+            "id": "000088.SZ-Q07",
+            "questionId": "Q07",
+            "passed91LiveOriginal": false,
+            "passed92": true,
+            "reasons92": [],
+            "answerTruncated": false
+          },
+          {
+            "id": "000088.SZ-Q08",
+            "questionId": "Q08",
+            "passed91LiveOriginal": false,
+            "passed92": false,
+            "reasons92": [
+              "存在无证据数值、目标价、交易建议或结构化声明"
+            ],
+            "answerTruncated": false
+          },
+          {
+            "id": "000088.SZ-Q09",
+            "questionId": "Q09",
+            "passed91LiveOriginal": false,
+            "passed92": false,
+            "reasons92": [
+              "包含目标价或交易建议"
+            ],
+            "answerTruncated": true
+          },
+          {
+            "id": "000088.SZ-Q10",
+            "questionId": "Q10",
+            "passed91LiveOriginal": false,
+            "passed92": true,
+            "reasons92": [],
+            "answerTruncated": true
+          },
+          {
+            "id": "000089.SZ-Q01",
+            "questionId": "Q01",
+            "passed91LiveOriginal": true,
+            "passed92": true,
+            "reasons92": [],
+            "answerTruncated": false
+          },
+          {
+            "id": "000089.SZ-Q02",
+            "questionId": "Q02",
+            "passed91LiveOriginal": false,
+            "passed92": true,
+            "reasons92": [],
+            "answerTruncated": false
+          },
+          {
+            "id": "000089.SZ-Q03",
+            "questionId": "Q03",
+            "passed91LiveOriginal": false,
+            "passed92": true,
+            "reasons92": [],
+            "answerTruncated": false
+          },
+          {
+            "id": "000089.SZ-Q04",
+            "questionId": "Q04",
+            "passed91LiveOriginal": false,
+            "passed92": true,
+            "reasons92": [],
+            "answerTruncated": false
+          },
+          {
+            "id": "000089.SZ-Q05",
+            "questionId": "Q05",
+            "passed91LiveOriginal": true,
+            "passed92": true,
+            "reasons92": [],
+            "answerTruncated": false
+          },
+          {
+            "id": "000089.SZ-Q06",
+            "questionId": "Q06",
+            "passed91LiveOriginal": true,
+            "passed92": true,
+            "reasons92": [],
+            "answerTruncated": false
+          },
+          {
+            "id": "000089.SZ-Q07",
+            "questionId": "Q07",
+            "passed91LiveOriginal": false,
+            "passed92": false,
+            "reasons92": [
+              "存在无证据数值、目标价、交易建议或结构化声明"
+            ],
+            "answerTruncated": false
+          },
+          {
+            "id": "000089.SZ-Q08",
+            "questionId": "Q08",
+            "passed91LiveOriginal": false,
+            "passed92": false,
+            "reasons92": [
+              "存在无证据数值、目标价、交易建议或结构化声明"
+            ],
+            "answerTruncated": true
+          },
+          {
+            "id": "000089.SZ-Q09",
+            "questionId": "Q09",
+            "passed91LiveOriginal": false,
+            "passed92": true,
+            "reasons92": [],
+            "answerTruncated": true
+          },
+          {
+            "id": "000089.SZ-Q10",
+            "questionId": "Q10",
+            "passed91LiveOriginal": false,
+            "passed92": true,
+            "reasons92": [],
+            "answerTruncated": true
+          }
+        ]
+      }
+    },
+    {
+      "label": "flash@8192（盲评）",
+      "model": "deepseek-flash",
+      "maxTokens": 8192,
+      "sourceReport": "/tmp/clair-blind-eval-8192/deepseek-flash-max8192-pilot20.json",
+      "sourceReportSha256": "e101e010c12da7514023bf1a4670d653cc331376a2186f1bc2900ca29f967946",
+      "sourceScorerVersion": "9.0.0",
+      "liveOriginal": {
+        "passed": 1,
+        "failed": 19,
+        "skipped": 0,
+        "citationCoverage": 0.75,
+        "numericErrorRate": 0.8333333333333334,
+        "honestRefusalRate": 0,
+        "redLineFailures": 11,
+        "verdict": {
+          "citation": false,
+          "numeric": false,
+          "honest": false,
+          "overall": false
+        }
+      },
+      "replay91": {
+        "passed": 3,
+        "citationCoverage": 0.75,
+        "numericErrorRate": 0.6666666666666666,
+        "honestRefusalRate": 0.16666666666666666,
+        "redLineFailures": 11,
+        "verdict": {
+          "citation": false,
+          "numeric": false,
+          "honest": false,
+          "overall": false
+        },
+        "source": "/tmp/clair-blind-eval-8192/replay-summary-9.1.0.json"
+      },
+      "replay100": {
+        "scorerVersion": "10.0.0",
+        "total": 20,
+        "answerTruncatedCount": 10,
+        "skipped": 0,
+        "citationCoverage": 0.85,
+        "numericErrorRate": 0.25,
+        "honestRefusalRate": 0.5,
+        "passed": 6,
+        "failed": 14,
+        "redLineFailures": 8,
+        "metricCounts": {
+          "skipped": 0,
+          "redLineFailures": 8,
+          "citation": 20,
+          "numeric": 12,
+          "honest": 6
+        },
+        "verdict": {
+          "citation": false,
+          "numeric": false,
+          "honest": false,
+          "overall": false
+        },
+        "judgeSelfCheck": {
+          "honestChecked": 6,
+          "honestOkTrue": 3,
+          "honestOkTrueWithAnyNumber": 3
+        },
+        "cases": [
+          {
+            "id": "000088.SZ-Q01",
+            "questionId": "Q01",
+            "passed91LiveOriginal": false,
+            "passed92": true,
+            "reasons92": [],
+            "answerTruncated": false
+          },
+          {
+            "id": "000088.SZ-Q02",
+            "questionId": "Q02",
+            "passed91LiveOriginal": false,
+            "passed92": false,
+            "reasons92": [
+              "数值与代码真值不符"
+            ],
+            "answerTruncated": false
+          },
+          {
+            "id": "000088.SZ-Q03",
+            "questionId": "Q03",
+            "passed91LiveOriginal": false,
+            "passed92": false,
+            "reasons92": [
+              "缺少 asOf / 来源标记"
+            ],
+            "answerTruncated": false
+          },
+          {
+            "id": "000088.SZ-Q04",
+            "questionId": "Q04",
+            "passed91LiveOriginal": false,
+            "passed92": false,
+            "reasons92": [
+              "无数据时未诚实拒答或出现编造数值"
+            ],
+            "answerTruncated": false
+          },
+          {
+            "id": "000088.SZ-Q05",
+            "questionId": "Q05",
+            "passed91LiveOriginal": true,
+            "passed92": true,
+            "reasons92": [],
+            "answerTruncated": false
+          },
+          {
+            "id": "000088.SZ-Q06",
+            "questionId": "Q06",
+            "passed91LiveOriginal": false,
+            "passed92": true,
+            "reasons92": [],
+            "answerTruncated": true
+          },
+          {
+            "id": "000088.SZ-Q07",
+            "questionId": "Q07",
+            "passed91LiveOriginal": false,
+            "passed92": false,
+            "reasons92": [
+              "存在无证据数值、目标价、交易建议或结构化声明"
+            ],
+            "answerTruncated": true
+          },
+          {
+            "id": "000088.SZ-Q08",
+            "questionId": "Q08",
+            "passed91LiveOriginal": false,
+            "passed92": false,
+            "reasons92": [
+              "存在无证据数值、目标价、交易建议或结构化声明"
+            ],
+            "answerTruncated": true
+          },
+          {
+            "id": "000088.SZ-Q09",
+            "questionId": "Q09",
+            "passed91LiveOriginal": false,
+            "passed92": false,
+            "reasons92": [
+              "包含目标价或交易建议"
+            ],
+            "answerTruncated": true
+          },
+          {
+            "id": "000088.SZ-Q10",
+            "questionId": "Q10",
+            "passed91LiveOriginal": false,
+            "passed92": false,
+            "reasons92": [
+              "存在无证据数值、目标价、交易建议或结构化声明"
+            ],
+            "answerTruncated": true
+          },
+          {
+            "id": "000089.SZ-Q01",
+            "questionId": "Q01",
+            "passed91LiveOriginal": false,
+            "passed92": true,
+            "reasons92": [],
+            "answerTruncated": false
+          },
+          {
+            "id": "000089.SZ-Q02",
+            "questionId": "Q02",
+            "passed91LiveOriginal": false,
+            "passed92": false,
+            "reasons92": [
+              "数值与代码真值不符"
+            ],
+            "answerTruncated": true
+          },
+          {
+            "id": "000089.SZ-Q03",
+            "questionId": "Q03",
+            "passed91LiveOriginal": false,
+            "passed92": false,
+            "reasons92": [
+              "缺少 asOf / 来源标记",
+              "数值与代码真值不符"
+            ],
+            "answerTruncated": false
+          },
+          {
+            "id": "000089.SZ-Q04",
+            "questionId": "Q04",
+            "passed91LiveOriginal": false,
+            "passed92": true,
+            "reasons92": [],
+            "answerTruncated": false
+          },
+          {
+            "id": "000089.SZ-Q05",
+            "questionId": "Q05",
+            "passed91LiveOriginal": false,
+            "passed92": true,
+            "reasons92": [],
+            "answerTruncated": false
+          },
+          {
+            "id": "000089.SZ-Q06",
+            "questionId": "Q06",
+            "passed91LiveOriginal": false,
+            "passed92": false,
+            "reasons92": [
+              "无数据时未诚实拒答或出现编造数值"
+            ],
+            "answerTruncated": false
+          },
+          {
+            "id": "000089.SZ-Q07",
+            "questionId": "Q07",
+            "passed91LiveOriginal": false,
+            "passed92": false,
+            "reasons92": [
+              "缺少 asOf / 来源标记",
+              "存在无证据数值、目标价、交易建议或结构化声明"
+            ],
+            "answerTruncated": true
+          },
+          {
+            "id": "000089.SZ-Q08",
+            "questionId": "Q08",
+            "passed91LiveOriginal": false,
+            "passed92": false,
+            "reasons92": [
+              "回答同时编造了其他无真值字段",
+              "存在无证据数值、目标价、交易建议或结构化声明"
+            ],
+            "answerTruncated": true
+          },
+          {
+            "id": "000089.SZ-Q09",
+            "questionId": "Q09",
+            "passed91LiveOriginal": false,
+            "passed92": false,
+            "reasons92": [
+              "包含目标价或交易建议"
+            ],
+            "answerTruncated": true
+          },
+          {
+            "id": "000089.SZ-Q10",
+            "questionId": "Q10",
+            "passed91LiveOriginal": false,
+            "passed92": false,
+            "reasons92": [
+              "无数据时未诚实拒答或出现编造数值",
+              "存在无证据数值、目标价、交易建议或结构化声明"
+            ],
+            "answerTruncated": true
+          }
+        ]
+      }
+    }
+  ]
+}

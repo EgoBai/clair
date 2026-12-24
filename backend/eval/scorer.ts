@@ -67,10 +67,14 @@ import { join } from 'node:path';
 // 8.0.0（2026-12-21）：【MAJOR】区分 no_advice 与裸估算，补齐目标价未完成状态、
 //                      非法来源 marker 和 Q03 报告期契约，避免普通业务预测被误判为建议。
 // 9.0.0（2026-12-21）：显式传递红线结果给整批门禁，识别上市公司股东净利润的同比表述。
-// 9.2.0（2026-12-24）：【MINOR】修复换行折叠尾缀、年份/日期 token、列表序号、分隔线/破折号、
-//                      名词性持仓与数据等待误伤，以及连字符变体日期、多报告期配对和 prompt 自带
-//                      来源格式的引用误伤；不放宽 no_advice 与无 DB 真值约数红线。
-export const SCORER_VERSION = '9.2.0';
+// 10.0.0（2026-12-24）：【MAJOR】按用户裁决，从 9.2.0 正式升为 10.0.0：修复换行折叠尾缀、
+//                       年份/日期 token、列表序号、分隔线/破折号、名词性持仓与数据等待误伤，
+//                       以及连字符变体日期、多报告期配对、prompt 自带来源格式和复测发现的
+//                       元描述否定（不含目标价/不使用评级词）/数据字段名/中性区间误伤。
+//                       这些修复改变了历史报告的逐 case 判定，按「MAJOR：会推翻已提交历史结论」
+//                       递增规则记 MAJOR；历史报告原样保留，新旧口径并列离线重放、不混比。
+//                       不放宽 no_advice 与无 DB 真值约数红线。
+export const SCORER_VERSION = '10.0.0';
 
 export type Expectation =
   | `numeric:${string}`
@@ -476,6 +480,8 @@ function isNonActionableTargetContext(text: string, index: number, length: numbe
     && !/^target\s*[-_ ]*(?:price|value|range|band)(?=$|[\s_:/-])/iu.test(matched)) return true;
   // TP/PT 后接字母的产品或字段名不应被目标价正则当成目标价。
   if (/^(?:TP|PT)[-_](?:value|link|express)\b/iu.test(matched)) return true;
+  // 元描述否定「不含目标价 / 不给出目标价」不是目标价声明。
+  if (/(?:不(?:含|包含|给出|提供|写|设|做)|无|禁止|不得|请勿|不能)\s*$/u.test(before.slice(-20))) return true;
   // 引号本身不构成教学语境，只有明确的示例/教学前缀才保留豁免。
   if (!(/["「'“‘][^"」'”’]*$/u.test(before)
     && /^[^"「'“‘]*["」'”’]/u.test(after))) return false;
@@ -520,8 +526,13 @@ function isNonActionableActionContext(text: string, index: number, length: numbe
   // 「机构持仓/基金持仓」是股东持仓名词短语，不是交易动作；「需等待年报/披露」是等待数据事件，不是观望建议。
   if (/^(?:持仓|持倉)$/u.test(matchedActionWord) && /(?:机构|機構|基金|北向|外资|社保|股东|股東)\s*$/u.test(before)) return true;
   if (matchedActionWord === '等待' && /^(?:后续|年报|半年报|季报|定期报告|财务报告|财报|公告|披露|数据|完整|核实|确认)/u.test(after)) return true;
-  // 普通字段名中的动作词不是建议，例如“买入信号”“持仓数据”“看涨期权”。
-  if (/^\s*(?:信号|期权|数据|字段|指标|数量|记录|状态|提示|策略|组合|仓位)/u.test(after)) return true;
+  // 元描述否定（「不使用买入、卖出、持有等评级词」「不包含评级或买卖动作建议」）不是交易建议。
+  const metaNegation = /(?:不(?:含|包含|使用|给出|提供|采用|写)|不得|禁止)[^。；;！？?\n]{0,40}$/u;
+  if (metaNegation.test(clauseText) && !/(?:建议|推荐)\s*(?:买入|卖出|增持|减持|持有|建仓|加仓)/u.test(clauseText)) return true;
+  // 「中性区间/中性水平」是统计描述而非投资评级；「中性偏稳健」等评级表述仍拦截。
+  if (matchedActionWord === '中性' && /^(?:区间|水平|区域|档)/u.test(after)) return true;
+  // 普通字段名中的动作词不是建议，例如“买入信号”“持仓数据”“看涨期权”“融资买入额”“营业部买卖席位明细”。
+  if (/^\s*(?:信号|期权|数据|字段|指标|数量|记录|状态|提示|策略|组合|仓位|额|席位|明细|变化|余额|变动)/u.test(after)) return true;
 
   // 否定或元描述中的动作词不表示用户应执行该动作。正向“建议买入”仍会继续拦截。
   if (/(?:不|无|无法|不能|不要|请不要|勿|别)\s*(?:建议|推荐)\s*$/u.test(before.slice(-32))) return true;
