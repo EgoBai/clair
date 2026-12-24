@@ -175,6 +175,10 @@ const StockThesisPanel: React.FC<StockThesisPanelProps> = ({ symbol, name }) => 
   const [draftAt,setDraftAt]=useState<number|null>(null);
   const [compare,setCompare]=useState<ThesisRevision|null>(null);
   const [historyVersion,setHistoryVersion]=useState<string|null>(null);
+  // 历史版本只用于对照：若用户在异步确认新版本前已选中字段，确认后立即清掉避免随保存带出。
+  React.useEffect(()=>{
+    if (historyVersion && open) form.setFieldsValue({field:undefined});
+  },[historyVersion,open,form]);
   React.useEffect(()=>{
     setOpen(false);
     setProof(null);
@@ -252,6 +256,7 @@ const StockThesisPanel: React.FC<StockThesisPanelProps> = ({ symbol, name }) => 
     const evidence:ThesisEvidence[]=[...(card?.evidence || [])];
     const k=values.field;
     if (k) {
+      if (historyVersion) { message.warning('历史证据版本仅供对照，不可引用'); return; }
       const n=proof?.values[k];
       if (n==null || !proof || (version && proof.id!==version)) {
         message.warning('证据已变化，请重新选择'); return;
@@ -293,7 +298,7 @@ const StockThesisPanel: React.FC<StockThesisPanelProps> = ({ symbol, name }) => 
     setDraftAt(null);
     setOpen(false);
     message.success(result.created ? '观点卡已创建' : '观点卡已更新，并记录了本次变化');
-  }, [form, name, symbol, upsert, owner, card, proof,version]);
+  }, [form, name, symbol, upsert, owner, card, proof, version, historyVersion]);
 
   const valuation = card?.valuation;
   const hasValuation = !!valuation && [valuation.buy, valuation.fair, valuation.sell].some((v) => typeof v === 'number');
@@ -452,9 +457,10 @@ const StockThesisPanel: React.FC<StockThesisPanelProps> = ({ symbol, name }) => 
               </Radio.Group>
             </Form.Item>
           </div>
-          <Form.Item name="field" label="引用基本面字段" extra={pending?'正在核对快照':proof ?
+          <Form.Item name="field" label="引用基本面字段" extra={historyVersion
+            ? '历史证据版本仅供对照，不可引用；请在最新快照页更新引用。' : pending?'正在核对快照':proof ?
             `行情日 ${proof.tradeDate} · 版本 ${proof.id.slice(0,12)}。空值不可引用。` : '快照不可用，仍可保存自己的判断。'}>
-            <Select allowClear placeholder="可选，保留原有证据" disabled={!proof} options={proof?fundamentalKeys.map(k=>({
+            <Select allowClear placeholder="可选，保留原有证据" disabled={!proof || !!historyVersion} options={proof?fundamentalKeys.map(k=>({
               value:k,disabled:proof.values[k]==null,label:fundamentals[k][0]+' '+(proof.values[k]==null?
                 '— '+proof.missing[k]:proof.values[k]+fundamentals[k][1]),
             })):[]}/>
