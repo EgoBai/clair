@@ -253,7 +253,7 @@ const StockThesisPanel: React.FC<StockThesisPanelProps> = ({ symbol, name }) => 
       message.warning('请先修正表单提示，草稿已保留');
       return;
     }
-    const evidence:ThesisEvidence[]=[...(card?.evidence || [])];
+    let evidence:ThesisEvidence[]=[...(card?.evidence || [])];
     const k=values.field;
     if (k) {
       if (historyVersion) { message.warning('历史证据版本仅供对照，不可引用'); return; }
@@ -262,14 +262,18 @@ const StockThesisPanel: React.FC<StockThesisPanelProps> = ({ symbol, name }) => 
         message.warning('证据已变化，请重新选择'); return;
       }
       const [title,unit,,,source]=fundamentals[k];
-      if (!evidence.some(x=>x.evidenceId===proof.id && x.field===k)) {
-        evidence.push({
-          type:'data',field:k,evidenceId:proof.id,rawValue:n,unit,source,
-          inputs:proof.inputs?.[k],period:fundamentalDates(proof,k),tradeDate:proof.tradeDate,fetchedAt:proof.fetchedAt,
-          label:`${title} ${n}${unit} · ${proof.tradeDate} · ${proof.id.slice(0,10)}`,
-          url:`/stocks/${symbol}?evidence=${proof.id}#stock-thesis`,
-        });
-      }
+      const nextItem:ThesisEvidence={
+        type:'data',field:k,evidenceId:proof.id,rawValue:n,unit,source,
+        inputs:proof.inputs?.[k],period:fundamentalDates(proof,k),tradeDate:proof.tradeDate,fetchedAt:proof.fetchedAt,
+        label:`${title} ${n}${unit} · ${proof.tradeDate} · ${proof.id.slice(0,10)}`,
+        url:`/stocks/${symbol}?evidence=${proof.id}#stock-thesis`,
+      };
+      // 同字段只保留当前快照的最新引用；旧引用完整留在 revision.previous 供对比回查。
+      const firstIdx=evidence.findIndex(x=>x.field===k);
+      const nextEvidence=evidence.filter(x=>x.field!==k);
+      if (firstIdx>=0) nextEvidence.splice(Math.min(firstIdx,nextEvidence.length),0,nextItem);
+      else nextEvidence.push(nextItem);
+      evidence=nextEvidence;
     }
     const input: ThesisInput = {
       symbol,

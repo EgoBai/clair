@@ -381,4 +381,59 @@ describe('观点卡草稿 · 缺项 · 旧版对比', () => {
       .find((el) => el.textContent?.includes('引用基本面字段')) as HTMLElement;
     expect((formItem.querySelector('.ant-select') as HTMLElement).className).not.toContain('ant-select-disabled');
   });
+
+  it('复查引用新快照同字段时替换旧引用，其他字段与历史修订保留', async () => {
+    const oldId = 'c'.repeat(64);
+    const latestId = 'd'.repeat(64);
+    const otherId = 'f'.repeat(64);
+    useThesisStore.getState().upsert(thesisInput({
+      thesis: '12-23 建的旧观点',
+      evidence: [
+        { type: 'data', field: 'roe', evidenceId: oldId, rawValue: 4.01, unit: '%', tradeDate: '2026-12-23',
+          label: `加权净资产收益率 4.01% · 2026-12-23 · ${oldId.slice(0, 10)}`,
+          url: `/stocks/600519?evidence=${oldId}#stock-thesis` },
+        { type: 'data', field: 'debt_to_equity', evidenceId: otherId, rawValue: 1.2, unit: '倍', tradeDate: '2026-12-23',
+          label: `资产负债率 1.2倍 · 2026-12-23 · ${otherId.slice(0, 10)}`,
+          url: `/stocks/600519?evidence=${otherId}#stock-thesis` },
+      ],
+    }));
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ success: true, data: { symbol: '600519.SH', evidence: makeRoeEvidence(latestId, '2026-12-24', 4.25) } }),
+    } as unknown as Response));
+    vi.stubGlobal('fetch', fetchMock);
+    // 用草稿直接带入 field，绕开 jsdom 下 antd Select 弹层交互，仍走真实 handleSave 校验。
+    localStorage.setItem(DRAFT_KEY, JSON.stringify({
+      values: { stance: 'bullish', confidence: 'medium', field: 'roe', thesis: '复查后更新至12-24' }, at: Date.now(),
+    }));
+    render(
+      <MemoryRouter initialEntries={[`/stocks/600519?evidence=${latestId}#stock-thesis`]}>
+        <StockThesisPanel symbol="600519" name="贵州茅台" />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /更新观点/ }));
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(dialog.textContent).toContain(latestId.slice(0, 12)));
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存观点' }));
+    await waitFor(() => expect(useThesisStore.getState().cards[0].thesis).toBe('复查后更新至12-24'));
+
+    const card = useThesisStore.getState().cards[0];
+    const roeItems = card.evidence.filter((x) => x.field === 'roe');
+    expect(roeItems).toHaveLength(1);
+    expect(roeItems[0].evidenceId).toBe(latestId);
+    expect(roeItems[0].rawValue).toBe(4.25);
+    expect(roeItems[0].tradeDate).toBe('2026-12-24');
+    expect(card.evidence).toHaveLength(2);
+    expect(card.evidence.find((x) => x.field === 'debt_to_equity')?.evidenceId).toBe(otherId);
+    // 旧引用没有消失：完整留在上一次修订的 previous 中，可用于「对比当前」回查。
+    expect(card.revisions.at(-1)?.previous?.evidence.some((x) => x.field === 'roe' && x.evidenceId === oldId)).toBe(true);
+
+    // 纯文字更新（未选字段）不得清掉现有证据。
+    fireEvent.click(screen.getByRole('button', { name: /更新观点/ }));
+    const dialog2 = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog2).getByPlaceholderText(/高端酒需求稳定/), { target: { value: '仅补充文字判断' } });
+    fireEvent.click(within(dialog2).getByRole('button', { name: '保存观点' }));
+    await waitFor(() => expect(useThesisStore.getState().cards[0].thesis).toBe('仅补充文字判断'));
+    expect(useThesisStore.getState().cards[0].evidence).toEqual(card.evidence);
+  });
 });
