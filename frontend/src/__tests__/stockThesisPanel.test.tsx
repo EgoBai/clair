@@ -308,4 +308,77 @@ describe('观点卡草稿 · 缺项 · 旧版对比', () => {
     const hint = await screen.findByTestId('thesis-history-version');
     expect(hint.textContent).toContain(`正在查看历史证据版本 ${oldId.slice(0, 12)}`);
   });
+
+  const makeRoeEvidence = (id: string, tradeDate: string, roe: number): FundamentalEvidence => ({
+    symbol: '600519.SH',
+    id,
+    tradeDate,
+    fetchedAt: `${tradeDate}T08:00:00.000Z`,
+    close: 1500,
+    distributions: [],
+    values: { ...Object.fromEntries(fundamentalKeys.map((k) => [k, null])), roe } as FundamentalEvidence['values'],
+    inputs: {},
+    missing: {},
+  } as unknown as FundamentalEvidence);
+
+  it('已确认存在更新的快照时，历史版本页仅供对照、不可再引用旧字段建新卡', async () => {
+    const oldId = 'c'.repeat(64);
+    const latestId = 'd'.repeat(64);
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      const evidence = url.includes('version=' + oldId)
+        ? makeRoeEvidence(oldId, '2026-12-23', 4.01)
+        : makeRoeEvidence(latestId, '2026-12-24', 4.25);
+      return { ok: true, json: async () => ({ success: true, data: { symbol: '600519.SH', evidence } }) } as unknown as Response;
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(
+      <MemoryRouter initialEntries={[`/stocks/600519?evidence=${oldId}#stock-thesis`]}>
+        <StockThesisPanel symbol="600519" name="贵州茅台" />
+      </MemoryRouter>,
+    );
+    await screen.findByTestId('thesis-history-version');
+    fireEvent.click(screen.getByRole('button', { name: /写观点卡/ }));
+    const dialog = await screen.findByRole('dialog');
+    await within(dialog).findByTestId('thesis-history-version-modal');
+    // 等 proof 拉取完成（提示里带旧快照版本号）
+    await waitFor(() => expect(dialog.textContent).toContain(oldId.slice(0, 12)));
+
+    const formItem = Array.from(dialog.querySelectorAll('.ant-form-item'))
+      .find((el) => el.textContent?.includes('引用基本面字段')) as HTMLElement;
+    const selectEl = formItem.querySelector('.ant-select') as HTMLElement;
+    expect(selectEl.className).toContain('ant-select-disabled');
+    expect(formItem.textContent).toContain('历史证据版本仅供对照，不可引用');
+
+    fireEvent.change(
+      within(dialog).getByPlaceholderText(/高端酒需求稳定/),
+      { target: { value: '仅保留文字判断，不夹带旧快照引用。' } },
+    );
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存观点' }));
+    await waitFor(() => expect(useThesisStore.getState().cards).toHaveLength(1));
+    expect(useThesisStore.getState().cards[0].evidence).toEqual([]);
+  });
+
+  it('URL 指定的就是当前最新快照时，不冒充历史版本且保持字段可引用', async () => {
+    const latestId = 'e'.repeat(64);
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ success: true, data: { symbol: '600519.SH', evidence: makeRoeEvidence(latestId, '2026-12-24', 4.25) } }),
+    } as unknown as Response));
+    vi.stubGlobal('fetch', fetchMock);
+    render(
+      <MemoryRouter initialEntries={[`/stocks/600519?evidence=${latestId}#stock-thesis`]}>
+        <StockThesisPanel symbol="600519" name="贵州茅台" />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /写观点卡/ }));
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(dialog.textContent).toContain(latestId.slice(0, 12)));
+
+    expect(screen.queryByTestId('thesis-history-version')).toBeNull();
+    expect(within(dialog).queryByTestId('thesis-history-version-modal')).toBeNull();
+    const formItem = Array.from(dialog.querySelectorAll('.ant-form-item'))
+      .find((el) => el.textContent?.includes('引用基本面字段')) as HTMLElement;
+    expect((formItem.querySelector('.ant-select') as HTMLElement).className).not.toContain('ant-select-disabled');
+  });
 });
