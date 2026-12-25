@@ -1,7 +1,7 @@
 import { accountId } from '../../utils/authToken';
 import { withLocalWrite } from '../../utils/accountStore';
 import React, { useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   message, Button, Card, Empty, Input, Modal, Segmented, Space, Tag, Typography,
 } from 'antd';
@@ -53,17 +53,31 @@ const REVIEW_KIND_COLOR: Partial<Record<ThesisReviewKind, string>> = {
  */
 const ThesisListView: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const cards = useThesisStore((state) => state.cards);
   const remove = useThesisStore((state) => state.remove);
   const setTags = useThesisStore((state) => state.setTags);
   const [stance, setStance] = useState<StanceFilter>('all');
-  const [reviewOnly, setReviewOnly] = useState(false);
+  const [reviewOnly, setReviewOnly] = useState(() => searchParams.get('review') === '1');
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [editingTagSymbol, setEditingTagSymbol] = useState<string | null>(null);
   const [tagDraft, setTagDraft] = useState('');
   const symbols = useMemo(() => cards.map((card) => card.symbol), [cards]);
   const prices = useThesisPrices(symbols);
+
+  React.useEffect(() => {
+    setReviewOnly(searchParams.get('review') === '1');
+  }, [searchParams]);
+
+  const toggleReviewOnly = () => {
+    const next = !reviewOnly;
+    setReviewOnly(next);
+    const params = new URLSearchParams(searchParams);
+    if (next) params.set('review', '1');
+    else params.delete('review');
+    setSearchParams(params, { replace: true });
+  };
 
   const enriched = useMemo(() => {
     const now = new Date();
@@ -224,7 +238,7 @@ const ThesisListView: React.FC = () => {
           type={reviewOnly ? 'primary' : 'default'}
           icon={<ClockCircleOutlined />}
           aria-pressed={reviewOnly}
-          onClick={() => setReviewOnly((prev) => !prev)}
+          onClick={toggleReviewOnly}
         >
           待复查 {reviewCounts.total}
         </Button>

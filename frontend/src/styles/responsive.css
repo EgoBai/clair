@@ -686,6 +686,21 @@
   }
 }
 
+/* AI 行情诊脉双栏 → 移动端单栏堆叠 */
+.ai-pulse-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+@media (max-width: 768px) {
+  .ai-pulse-grid {
+    grid-template-columns: 1fr;
+    gap: 16px;
+  }
+}
+
 /* 指数+板块宽度区：桌面端并排，移动端堆叠 */
 .index-breadth-grid {
   display: flex;

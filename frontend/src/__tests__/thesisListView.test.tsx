@@ -371,4 +371,26 @@ describe('观点卡列表', () => {
     expect(screen.getByText('贵州茅台')).toBeTruthy();
     expect(screen.queryByText('万科A')).toBeNull();
   });
+
+  it('从首页带 ?review=1 进入时默认激活待复查队列，关闭后恢复全部', () => {
+    useThesisStore.setState({
+      cards: [
+        makeCard({ id: 't_due', symbol: '600519', name: '贵州茅台', reviewOn: '2020-01-01', updatedAt: '2026-12-20T00:00:00.000Z' }),
+        makeCard({ id: 't_future', symbol: '000002', name: '万科A', reviewOn: '2099-12-31', updatedAt: '2026-12-20T00:00:00.000Z' }),
+      ],
+    });
+    render(
+      <MemoryRouter initialEntries={['/knowledge?tab=theses&review=1']}>
+        <ThesisListView />
+      </MemoryRouter>,
+    );
+    const queueToggle = screen.getByRole('button', { name: /待复查\s*1/ });
+    expect(queueToggle.getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByText('贵州茅台')).toBeTruthy();
+    expect(screen.queryByText('万科A')).toBeNull();
+
+    fireEvent.click(queueToggle);
+    expect(queueToggle.getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByText('万科A')).toBeTruthy();
+  });
 });

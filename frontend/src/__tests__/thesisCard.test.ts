@@ -178,4 +178,30 @@ describe('观点卡 store', () => {
     });
     expect(useThesisStore.getState().findBySymbol('600519')?.tags).toEqual(['白酒', '核心消费']);
   });
+
+  it('降级保存传入股票代码或空名称时保留既有名称，真实更名仍正常更新', () => {
+    act(() => {
+      useThesisStore.getState().upsert(baseInput({ symbol: '600519', name: '贵州茅台' }));
+    });
+    act(() => {
+      useThesisStore.getState().upsert(baseInput({ symbol: '600519', name: '600519', thesis: '降级态补充逻辑' }));
+    });
+    expect(useThesisStore.getState().findBySymbol('600519')?.name).toBe('贵州茅台');
+
+    act(() => {
+      useThesisStore.getState().upsert(baseInput({ symbol: '600519', name: '   ', thesis: '空名称补充逻辑' }));
+    });
+    expect(useThesisStore.getState().findBySymbol('600519')?.name).toBe('贵州茅台');
+
+    act(() => {
+      useThesisStore.getState().upsert(baseInput({ symbol: '600519', name: '贵州茅台(更名)' }));
+    });
+    expect(useThesisStore.getState().findBySymbol('600519')?.name).toBe('贵州茅台(更名)');
+
+    // 新建且无名称时仍回退到股票代码
+    act(() => {
+      useThesisStore.getState().upsert(baseInput({ symbol: '000001', name: '000001' }));
+    });
+    expect(useThesisStore.getState().findBySymbol('000001')?.name).toBe('000001');
+  });
 });

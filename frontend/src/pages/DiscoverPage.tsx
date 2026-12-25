@@ -15,6 +15,8 @@ import {
   CalendarOutlined, FileSearchOutlined, FileTextOutlined, UnorderedListOutlined,
 } from '@ant-design/icons';
 import { ROUTE_PATHS } from '../routes/paths';
+import { useThesisStore } from '../store/useThesisStore';
+import { getThesisReviewStatus } from '../utils/thesisCheck';
 
 const { Title, Text, Paragraph } = Typography;
 
@@ -417,6 +419,28 @@ const DiscoverPage: React.FC = () => {
   // AI 行情诊脉（原生高浓度 AI 能力）：组合真实信号 + 可选 LLM 观点
   const [pulse, setPulse] = useState<any>(null);
   const [pulseLoading, setPulseLoading] = useState(false);
+  const thesisCards = useThesisStore((state) => state.cards);
+  const homeThesisSummary = useMemo(() => {
+    const now = new Date();
+    let overdue = 0;
+    let dueToday = 0;
+    let stale = 0;
+    for (const card of thesisCards) {
+      // 首页不额外请求批量行情：只统计本地复查日与未复核时长，不冒充价格越界检测。
+      const status = getThesisReviewStatus(card, null, now);
+      if (!status.needsReview) continue;
+      if (status.kind === 'overdue') overdue += 1;
+      else if (status.kind === 'due_today') dueToday += 1;
+      else if (status.kind === 'stale') stale += 1;
+    }
+    return {
+      total: thesisCards.length,
+      dueCount: overdue + dueToday + stale,
+      overdue,
+      dueToday,
+      stale,
+    };
+  }, [thesisCards]);
   const [sectorType, setSectorType] = useState<'industry' | 'concept'>('industry');
   const [industryLevel, setIndustryLevel] = useState<1 | 2>(1);
   const [l2Industries, setL2Industries] = useState<Array<{parent?: string; name: string; stock_count: number; avg_change: string; avg_turnover: string; total_cap: string}>>([]);
@@ -1350,6 +1374,37 @@ const DiscoverPage: React.FC = () => {
               );
             })}
           </div>
+          <div className="home-thesis-status" data-testid="home-thesis-status">
+            {homeThesisSummary.total === 0 ? (
+              <>
+                <span className="home-thesis-status-text">
+                  本机暂无观点卡（仅存当前账号浏览器，不等于云端备份）
+                </span>
+                <Link className="home-thesis-status-link" to="/knowledge?tab=theses">
+                  建立或导入本机档案 →
+                </Link>
+              </>
+            ) : homeThesisSummary.dueCount > 0 ? (
+              <>
+                <span className="home-thesis-status-text">
+                  本机观点 <b>{homeThesisSummary.total}</b> 条 · 待复查 <b>{homeThesisSummary.dueCount}</b> 条
+                  （逾期 {homeThesisSummary.overdue} / 今日到期 {homeThesisSummary.dueToday} / 久未复核 {homeThesisSummary.stale}；价格越界请在观点页核对）
+                </span>
+                <Link className="home-thesis-status-link" to="/knowledge?tab=theses&review=1">
+                  去复查 {homeThesisSummary.dueCount} 条 →
+                </Link>
+              </>
+            ) : (
+              <>
+                <span className="home-thesis-status-text">
+                  本机观点 <b>{homeThesisSummary.total}</b> 条 · 暂未到复查日（价格越界请在观点页核对）
+                </span>
+                <Link className="home-thesis-status-link" to="/knowledge?tab=theses">
+                  管理观点与档案 →
+                </Link>
+              </>
+            )}
+          </div>
         </section>
 
         {/* 数据可信度警示 Banner：任何非 live 数据都必须显性告知，禁止静默降级 */}
@@ -1425,12 +1480,14 @@ const DiscoverPage: React.FC = () => {
               <Tag color="green" style={{ fontSize: 10 }}>LLM 观点</Tag>
             ) : pulse?.dataSource === 'real' ? (
               <Tag color="blue" style={{ fontSize: 10 }}>规则结论</Tag>
+            ) : pulse?.dataSource === 'unavailable' ? (
+              <Tag style={{ fontSize: 10 }}>数据源不可得</Tag>
             ) : null}
             {pulseLoading && <span style={{ fontSize: 12, color: TEXT_SEC }}>正在诊脉…</span>}
           </div>
 
           {pulse ? (
-            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,0.9fr) minmax(0,1.1fr)', gap: 20, alignItems: 'start' }}>
+            <div className="ai-pulse-grid">
               {/* 左：市场温度 + 主线行业 */}
               <div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginBottom: 14 }}>
@@ -1952,6 +2009,32 @@ const DiscoverPage: React.FC = () => {
             margin-top: 3px;
             color: var(--text-tertiary);
             font-size: 11px;
+          }
+          .home-thesis-status {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 8px 16px;
+            margin-top: 12px;
+            padding-top: 10px;
+            border-top: 1px dashed var(--border-subtle);
+            font-size: 12px;
+            line-height: 1.6;
+          }
+          .home-thesis-status-text {
+            color: var(--text-secondary);
+            min-width: 0;
+            overflow-wrap: anywhere;
+          }
+          .home-thesis-status-link {
+            color: var(--accent-solid);
+            font-weight: 600;
+            white-space: nowrap;
+            text-decoration: none;
+          }
+          .home-thesis-status-link:hover {
+            text-decoration: underline;
           }
           @media (max-width: 1100px) {
             .research-entry-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }

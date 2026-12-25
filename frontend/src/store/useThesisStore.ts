@@ -175,9 +175,16 @@ const createThesisStore = (name: string) => create<ThesisState>()(
       upsert: (input) => {
         const now = new Date().toISOString();
         const existing = get().cards.find((card) => card.symbol === input.symbol);
+        const incomingName = clean(input.name);
+        const resolvedName = existing
+          && (!incomingName || incomingName === input.symbol)
+          && existing.name
+          && existing.name !== existing.symbol
+          ? existing.name
+          : (incomingName || input.symbol);
         const base = {
           symbol: input.symbol,
-          name: clean(input.name) || input.symbol,
+          name: resolvedName,
           stance: input.stance,
           thesis: clean(input.thesis),
           catalysts: clean(input.catalysts),
