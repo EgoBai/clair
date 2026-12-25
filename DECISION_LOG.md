@@ -773,3 +773,12 @@
 ### D91 补记 · 12-25 19:05 现场观察（2026-12-25 23:36 复验）
 - LaunchAgent `com.clair.local.catchup` 12-25 19:05:02 首跑 exit 0（19:17:08 结束，`inserted:0, verified:true, runId=8a33f4e1-ffd2-4648-9581-685a05057180`），`data:validate --json` PASS（observedMax=2026-12-25、lag 0、rowCount 710,836、missingTradingDays=[]、unverifiedDays=[]）；N0-5 按 PLAN 既有累计口径升为 **3/5**（12-21、12-24、12-25），D88 12-24 起重计的连续新观察段为 **2/5**，下一观察日 12-28 19:05。
 - N0-6 因 12-25 行情滚动再次错期：`fundamentalsAsOf=2026-12-24` vs 行情 `2026-12-25`、`clockSkewDays=1`、`fundamentalsStatus=mismatch`、跨缺口字段按契约停用。本轮未获写库授权，未手动刷新。
+
+## D92 · 12-25 基本面全量刷新（用户 23:40 确认授权）与全量评测预算边界（2026-12-25 23:58）
+
+- **授权执行范围**：用户 2026-12-25 23:40「确认授权」覆盖 ① push `origin/main`、② 12-25 基本面手动刷新、③ 全量 500 题评测（受余额约束，见下）。
+- **已推送**：`21041477` 已上 `origin/main`，远端 CI 与 GitHub Pages 均 success；含 L4 `fe26a904` 合并（`eee3dd8d`）、`a9057137`、`31513443`、D91 与 `frontend/vite.config.ts` React dedupe 加固。
+- **N0-6 12-25 刷新**：先备份 `~/.clair-backups/2026-12-25-n0-6-refresh/`（`before-md5=98a52559…`，`clair-full.dump` 146M + `fundamentals-backup.sql` 41M），独立库 `clair_restore_1225` 完整恢复 md5 一致后 drop。真实源抓取 `source.json` `ea2fe8ad…`（5,541 报价、104,179 财报、44,698 资产负债、4,963 分红）。
+- **PIT 未来披露二次发现**：上游把 4 只标的（301550.SZ / 600354.SH / 688351.SH / 688670.SH）的 21 行财报 `UPDATE_DATE` 与 15 行资产负债 `NOTICE_DATE` 改写为 `2026-12-26`。仅替换 `NOTICE_DATE` 时 `--apply` 被「版本倒退」守卫正确拦截、零写库；随后按 `(SECUCODE, 报告期)` 用 12-24 已公开版本替换全部 36 行，得 `source-published.json` `a6f86e46…`，**未采用任何 12-26 才可见修订**。
+- **验收**：干跑与 `--apply` 均 exit 0，5,187 可核实行 / 354 全空保留原件，历史表 15,561→20,748；`data:validate` 与 `/api/data/freshness` PASS（`fundamentalsAsOf=2026-12-25`、`clockSkewDays=0`、`aligned` 5,178/5,178、rowCount 710,836）；独立审计 11 字段 `mismatch=0/incoherent=0/reasons_wrong=0`（12-24 的 5 只 checkQuote 置空本轮未复现）。证据 `docs/harness/evidence/2026-12-25-n0-6-refresh-1225.md`。下一交易日（12-28）仍须手动刷新，不入轮询。
+- **全量 500 题预算边界（未执行）**：实测余额 **¥2.24**（此前 ¥2.56，差额 ¥0.32 非本 Agent 产生；本轮零模型外发）；按 12-24 两轮 20 题实测 ¥0.29/40 题折算，全量 500 题估约 **¥3.63**，缺口约 **¥1.39**。不盲跑、不动用剩余余额，待充值约 ¥1.5–2 后再执行并再次确认预算。
