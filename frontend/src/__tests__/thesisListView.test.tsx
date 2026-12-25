@@ -75,7 +75,7 @@ describe('观点卡列表', () => {
     expect(screen.queryByText('万科A')).toBeNull();
 
     fireEvent.click(screen.getByText('全部 2'));
-    const input = screen.getByPlaceholderText('搜索标的、逻辑、风险或证伪条件');
+    const input = screen.getByPlaceholderText('搜索公司、论点、标签、风险或证伪条件');
     fireEvent.change(input, { target: { value: '销售数据' } });
     expect(screen.queryByText('贵州茅台')).toBeNull();
     expect(screen.getByText('万科A')).toBeTruthy();
@@ -108,7 +108,7 @@ describe('观点卡列表', () => {
     expect(screen.getByRole('link', { name: '白酒批价跟踪' }).getAttribute('href')).toBe('/knowledge?note=n1');
     expect(screen.getByRole('link', { name: 'Q3 点评' }).getAttribute('href')).toBe('/report-center/r1');
 
-    const input = screen.getByPlaceholderText('搜索标的、逻辑、风险或证伪条件');
+    const input = screen.getByPlaceholderText('搜索公司、论点、标签、风险或证伪条件');
     fireEvent.change(input, { target: { value: '国信证券' } });
     expect(screen.getByText('贵州茅台')).toBeTruthy();
     expect(screen.queryByText('万科A')).toBeNull();
@@ -144,5 +144,34 @@ describe('观点卡列表', () => {
       expect(within(cardOf(name)).queryByText(/观点检查/)).toBeNull();
     }
     expect(screen.queryByText(/观点检查 · 有效/)).toBeNull();
+  });
+
+  it('支持按标签筛选、关键词搜标签以及应用内到期复查列表', () => {
+    useThesisStore.setState({
+      cards: [
+        makeCard({ id: 't_due', symbol: '600519', name: '贵州茅台', reviewOn: '2020-01-01', tags: ['白酒', '核心'] }),
+        makeCard({ id: 't_future', symbol: '000002', name: '万科A', reviewOn: '2099-12-31', tags: ['地产'] }),
+      ],
+    });
+    renderList();
+
+    // 到期筛选只进入应用内列表
+    fireEvent.click(screen.getByText('到期复查 1'));
+    expect(screen.getByText('贵州茅台')).toBeTruthy();
+    expect(screen.getByText('已到期')).toBeTruthy();
+    expect(screen.queryByText('万科A')).toBeNull();
+
+    // 回到全部后按标签筛选
+    fireEvent.click(screen.getByText('全部 2'));
+    fireEvent.click(screen.getByRole('button', { name: '地产 (1)' }));
+    expect(screen.getByText('万科A')).toBeTruthy();
+    expect(screen.queryByText('贵州茅台')).toBeNull();
+
+    // 切回全部标签，通过搜索框匹配标签
+    fireEvent.click(screen.getByRole('button', { name: '全部标签' }));
+    const input = screen.getByPlaceholderText('搜索公司、论点、标签、风险或证伪条件');
+    fireEvent.change(input, { target: { value: '白酒' } });
+    expect(screen.getByText('贵州茅台')).toBeTruthy();
+    expect(screen.queryByText('万科A')).toBeNull();
   });
 });

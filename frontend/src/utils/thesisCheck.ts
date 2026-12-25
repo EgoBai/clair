@@ -40,6 +40,46 @@ export const THESIS_STALE_DAYS = 90;
  * 观点卡的缺项（与 StockThesisPanel 的缺项提醒同口径）。
  * 任一缺项存在时，观点列表不显示自动判定（避免在缺证据/缺条件时给出「有效」）。
  */
+/** 本机当前日期（YYYY-MM-DD），仅用于应用内复查清单判断，不触发通知。 */
+export function localDateKey(now: Date = new Date()): string {
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function isValidDateKey(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+export type ThesisReviewDueStatus = 'overdue' | 'today' | 'upcoming' | 'unset';
+
+/**
+ * 判断观点卡是否到期需进入应用内复查列表。
+ * 只读 reviewOn（严格 YYYY-MM-DD）与当下日期比较；缺省或非法日期不冒充到期，
+ * 不弹窗、不发系统通知、不自动改判观点结论。
+ */
+export function thesisReviewDueStatus(
+  card: Pick<ThesisCard, 'reviewOn'>,
+  today: string = localDateKey(),
+): ThesisReviewDueStatus {
+  const reviewOn = typeof card.reviewOn === 'string' ? card.reviewOn.trim() : '';
+  if (!isValidDateKey(reviewOn) || !isValidDateKey(today)) return 'unset';
+  if (reviewOn < today) return 'overdue';
+  if (reviewOn === today) return 'today';
+  return 'upcoming';
+}
+
+export function isThesisDueForReview(
+  card: Pick<ThesisCard, 'reviewOn'>,
+  today: string = localDateKey(),
+): boolean {
+  const status = thesisReviewDueStatus(card, today);
+  return status === 'overdue' || status === 'today';
+}
+
 export function missingThesisItems(
   card: Pick<ThesisCard, 'thesis' | 'invalidation' | 'reviewOn' | 'evidence'>,
 ): string[] {
