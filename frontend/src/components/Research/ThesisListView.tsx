@@ -6,11 +6,17 @@ import {
   message, Button, Card, Empty, Input, Modal, Segmented, Space, Tag, Typography,
 } from 'antd';
 import {
-  BulbOutlined, DeleteOutlined, EditOutlined, HistoryOutlined, SearchOutlined,
+  BulbOutlined, ClockCircleOutlined, DeleteOutlined, EditOutlined, HistoryOutlined, SearchOutlined,
 } from '@ant-design/icons';
 import { EmptyState } from '../Common/StateComponents';
 import { ThesisResearchLinks } from './ThesisResearchSection';
-import { evaluateThesis, missingThesisItems, THESIS_CHECK_COLOR } from '../../utils/thesisCheck';
+import {
+  evaluateThesis,
+  getThesisReviewStatus,
+  missingThesisItems,
+  THESIS_CHECK_COLOR,
+  type ThesisReviewKind,
+} from '../../utils/thesisCheck';
 import { useThesisPrices } from '../../hooks/useThesisPrices';
 import {
   useThesisStore,
@@ -33,6 +39,13 @@ const formatTime = (iso: string): string => {
 
 const filled = (value: string): string => value || '未填写';
 
+const REVIEW_KIND_COLOR: Partial<Record<ThesisReviewKind, string>> = {
+  overdue: 'var(--color-error)',
+  due_today: 'var(--color-warning)',
+  price_triggered: 'var(--color-error)',
+  stale: 'var(--color-warning)',
+};
+
 /**
  * 观点卡列表：把分散在各只股票下的观点集中到一处。
  * 只读本地存储；不提供跨设备同步，也不伪装成投顾建议。
@@ -42,20 +55,54 @@ const ThesisListView: React.FC = () => {
   const cards = useThesisStore((state) => state.cards);
   const remove = useThesisStore((state) => state.remove);
   const [stance, setStance] = useState<StanceFilter>('all');
+  const [reviewOnly, setReviewOnly] = useState(false);
   const [query, setQuery] = useState('');
   const symbols = useMemo(() => cards.map((card) => card.symbol), [cards]);
   const prices = useThesisPrices(symbols);
 
+  const enriched = useMemo(() => {
+    const now = new Date();
+    return cards.map((card, index) => {
+      // 缺证据或缺必填项（核心逻辑/证伪条件/复查日）时不显示自动判定，
+      // 避免用不完整资料给出「有效」等结论；补全后自动恢复显示。
+      const check = missingThesisItems(card).length === 0
+        ? evaluateThesis(card, prices[card.symbol], now)
+        : null;
+      const review = getThesisReviewStatus(card, check, now);
+      return { card, check, review, index };
+    });
+  }, [cards, prices]);
+
+  const reviewCounts = useMemo(() => {
+    const counts = { total: 0, overdue: 0, dueToday: 0, priceTriggered: 0, stale: 0 };
+    for (const item of enriched) {
+      if (!item.review.needsReview) continue;
+      counts.total += 1;
+      if (item.review.kind === 'overdue') counts.overdue += 1;
+      if (item.review.kind === 'due_today') counts.dueToday += 1;
+      if (item.review.kind === 'price_triggered') counts.priceTriggered += 1;
+      if (item.review.kind === 'stale') counts.stale += 1;
+    }
+    return counts;
+  }, [enriched]);
+
   const filtered = useMemo(() => {
     const keyword = query.trim().toLowerCase();
-    return cards.filter((card) => {
+    const matched = enriched.filter(({ card, review }) => {
       if (stance !== 'all' && card.stance !== stance) return false;
+      if (reviewOnly && !review.needsReview) return false;
       if (!keyword) return true;
       const archive = (card.research ?? []).flatMap((item) => [item.title, item.meta]);
       return [card.symbol, card.name, card.thesis, card.catalysts, card.risks, card.invalidation, ...archive]
         .some((field) => field.toLowerCase().includes(keyword));
     });
-  }, [cards, query, stance]);
+    if (!reviewOnly) return matched;
+    return [...matched].sort(
+      (a, b) => (a.review.priority - b.review.priority)
+        || (b.review.overdueDays - a.review.overdueDays)
+        || (a.index - b.index),
+    );
+  }, [enriched, query, reviewOnly, stance]);
 
   const confirmDelete = (card: ThesisCard) => {
     const owner = accountId();
@@ -116,21 +163,54 @@ const ThesisListView: React.FC = () => {
         />
       </div>
 
+      <div
+        data-testid="thesis-review-bar"
+        style={{
+          display: 'flex',
+          gap: 10,
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          marginBottom: 16,
+          padding: '10px 12px',
+          borderRadius: 8,
+          background: 'var(--bg-secondary, rgba(0,0,0,0.02))',
+          border: '1px solid var(--border-subtle)',
+        }}
+      >
+        <Button
+          size="small"
+          type={reviewOnly ? 'primary' : 'default'}
+          icon={<ClockCircleOutlined />}
+          aria-pressed={reviewOnly}
+          onClick={() => setReviewOnly((prev) => !prev)}
+        >
+          待复查 {reviewCounts.total}
+        </Button>
+        {reviewCounts.overdue > 0 && <Tag color="error" title="按最高优先级分类计数（卡片内显示全部触发原因）" style={{ margin: 0 }}>逾期 {reviewCounts.overdue}</Tag>}
+        {reviewCounts.dueToday > 0 && <Tag color="warning" title="按最高优先级分类计数（卡片内显示全部触发原因）" style={{ margin: 0 }}>今日到期 {reviewCounts.dueToday}</Tag>}
+        {reviewCounts.priceTriggered > 0 && <Tag color="volcano" title="按最高优先级分类计数（卡片内显示全部触发原因）" style={{ margin: 0 }}>价格越界 {reviewCounts.priceTriggered}</Tag>}
+        {reviewCounts.stale > 0 && <Tag title="按最高优先级分类计数（卡片内显示全部触发原因）" style={{ margin: 0 }}>久未复核 {reviewCounts.stale}</Tag>}
+        <Text type="secondary" style={{ fontSize: 12 }}>
+          仅按本地观点与当前返回行情提示复核，不自动修改立场或结论
+        </Text>
+      </div>
+
       {filtered.length === 0 ? (
-        <Empty description="没有匹配的观点卡" image={Empty.PRESENTED_IMAGE_SIMPLE} />
+        <Empty
+          description={reviewOnly ? '当前没有到期或触发复核的观点卡' : '没有匹配的观点卡'}
+          image={Empty.PRESENTED_IMAGE_SIMPLE}
+        />
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          {filtered.map((card) => {
+          {filtered.map(({ card, check, review }) => {
             const latestRevision = card.revisions[card.revisions.length - 1];
             const research = card.research ?? [];
-            // 缺证据或缺必填项（核心逻辑/证伪条件/复查日）时不显示自动判定，
-            // 避免用不完整资料给出「有效」等结论；补全后自动恢复显示。
-            const check = missingThesisItems(card).length === 0
-              ? evaluateThesis(card, prices[card.symbol])
-              : null;
+            const firstEvidenceUrl = card.evidence.find((item) => item.url?.trim().startsWith('/'))?.url?.trim();
+            const reviewColor = REVIEW_KIND_COLOR[review.kind] ?? 'var(--color-warning)';
             return (
               <Card
                 key={card.id}
+                data-testid="thesis-card"
                 size="small"
                 title={(
                   <Space size={8} wrap>
@@ -156,6 +236,38 @@ const ThesisListView: React.FC = () => {
                 )}
                 style={{ border: '1px solid var(--border-subtle)' }}
               >
+                {review.needsReview && (
+                  <div
+                    data-testid="thesis-review-alert"
+                    style={{
+                      marginBottom: 10,
+                      padding: '8px 10px',
+                      borderRadius: 6,
+                      background: 'var(--bg-secondary, rgba(0,0,0,0.02))',
+                      borderLeft: '3px solid ' + reviewColor,
+                      display: 'flex',
+                      gap: 8,
+                      flexWrap: 'wrap',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                    }}
+                  >
+                    <Space size={8} wrap style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+                      <Text strong style={{ fontSize: 12, color: reviewColor }}>
+                        {review.label}
+                      </Text>
+                      <Text type="secondary" style={{ fontSize: 12 }}>
+                        {review.reasons.join('；')}
+                      </Text>
+                    </Space>
+                    <Space size={12} wrap>
+                      {firstEvidenceUrl && (
+                        <Link to={firstEvidenceUrl} style={{ fontSize: 12 }}>回看证据</Link>
+                      )}
+                      <Link to={`/stocks/${card.symbol}#stock-thesis`} style={{ fontSize: 12 }}>去复核</Link>
+                    </Space>
+                  </div>
+                )}
                 <Paragraph style={{ marginBottom: 10, whiteSpace: 'pre-wrap', lineHeight: 1.7 }}>
                   {card.thesis || '尚未写下核心逻辑'}
                 </Paragraph>
