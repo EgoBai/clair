@@ -154,6 +154,10 @@ export default defineConfig(({ mode, command }) => {
       '@shared': path.resolve(__dirname, '../shared'),
       '@': path.resolve(__dirname, 'src'),
     },
+    // 强制 React 单实例：dev server 重启/HMR 后旧标签页若残留两份 react，
+    // 第二份的 ReactCurrentDispatcher.current 为 null，会抛
+    // "Cannot read properties of null (reading 'useEffect')" 并触发页面级 ErrorBoundary。
+    dedupe: ['react', 'react-dom', 'react/jsx-runtime', 'react/jsx-dev-runtime'],
     extensions: ['.ts', '.tsx', '.js', '.jsx', '.json'],
   },
   server: {
