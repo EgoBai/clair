@@ -101,6 +101,36 @@ interface QuoteData {
   tradeDate?: string;
 }
 
+/** 仅保留 OHLC 均为有限正数的 K 线行，避免缺值被强转成 0 假蜡烛；停牌/零成交量 0 值合法保留。 */
+export function normalizeKlineQuotes(quotes: any[]): KLineData[] {
+  const result: KLineData[] = [];
+  for (const q of quotes) {
+    const open = Number(q?.open);
+    const close = Number(q?.close);
+    const high = Number(q?.high);
+    const low = Number(q?.low);
+    if (
+      q?.open == null || q?.close == null || q?.high == null || q?.low == null
+      || !Number.isFinite(open) || !Number.isFinite(close) || !Number.isFinite(high) || !Number.isFinite(low)
+      || open <= 0 || close <= 0 || high <= 0 || low <= 0
+    ) {
+      continue;
+    }
+    const rawVol = Number(q?.volume);
+    const rawTurn = Number(q?.turnover);
+    result.push({
+      tradeDate: q.tradeDate,
+      open,
+      close,
+      high,
+      low,
+      volume: Number.isFinite(rawVol) && rawVol >= 0 ? rawVol : 0,
+      turnover: Number.isFinite(rawTurn) && rawTurn >= 0 ? rawTurn : 0,
+    });
+  }
+  return result;
+}
+
 const StockDetailPage: React.FC = () => {
 
   // 离开本页即清空数据可用性，避免把上一页的状态带进 AI 对话
@@ -149,7 +179,9 @@ const StockDetailPage: React.FC = () => {
   const [diagnosisError, setDiagnosisError] = useState<string | null>(null);
 
   const changeColor = useMemo(() => {
-    if (!latestQuote) return COLOR_FLAT;
+    if (!latestQuote || latestQuote.changePercent == null || !Number.isFinite(Number(latestQuote.changePercent))) {
+      return COLOR_FLAT;
+    }
     return Number(latestQuote.changePercent) >= 0 ? COLOR_UP : COLOR_DOWN;
   }, [latestQuote]);
 
@@ -247,17 +279,7 @@ const StockDetailPage: React.FC = () => {
       const kResp = await readJson<any>(resp);
       // K-line data
       if (kResp.success && kResp.data?.quotes?.length > 0) {
-        const kData: KLineData[] = kResp.data.quotes
-          .map((q: any) => ({
-            tradeDate: q.tradeDate,
-            open: q.open || 0,
-            close: q.close || 0,
-            high: q.high || 0,
-            low: q.low || 0,
-            volume: q.volume || 0,
-            turnover: q.turnover || 0,
-          }));
-        setKlineData(kData);
+        setKlineData(normalizeKlineQuotes(kResp.data.quotes));
       }
     } catch (e) {
       const message = (e as Error)?.message || String(e);
@@ -560,8 +582,8 @@ const StockDetailPage: React.FC = () => {
             <Row gutter={[0, 8]}>
               <Col xs={12} sm={8} md={4}><StatItem label="涨跌幅" value={fmtNum(latestQuote.changePercent) === '—' ? '—' : `${Number(latestQuote.changePercent) >= 0 ? '+' : ''}${fmtNum(latestQuote.changePercent)}%`} color={changeColor} /></Col>
               <Col xs={12} sm={8} md={4}><StatItem label="振幅" value={fmtNum(latestQuote.amplitude) === '—' ? '—' : `${fmtNum(latestQuote.amplitude)}%`} /></Col>
-              <Col xs={12} sm={8} md={4}><StatItem label="PE(动)" value={latestQuote.peRatio?.toFixed(2) || '-'} /></Col>
-              <Col xs={12} sm={8} md={4}><StatItem label="PB" value={latestQuote.pbRatio?.toFixed(2) || '-'} /></Col>
+              <Col xs={12} sm={8} md={4}><StatItem label="PE(动)" value={fmtNum(latestQuote.peRatio)} /></Col>
+              <Col xs={12} sm={8} md={4}><StatItem label="PB" value={fmtNum(latestQuote.pbRatio)} /></Col>
               <Col xs={12} sm={8} md={4}><StatItem label="换手率" value={fmtNum(latestQuote.turnoverRate) === '—' ? '—' : `${fmtNum(latestQuote.turnoverRate)}%`} /></Col>
               <Col xs={12} sm={8} md={4}><StatItem label="总市值" value={formatLargeNumber(latestQuote.marketCap)} /></Col>
             </Row>

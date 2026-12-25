@@ -326,7 +326,7 @@ export default function FinancialsPage() {
             <Col xs={12} sm={8} md={6}>
               <Card size="small">
                 {/* 毛利率口径：东财指标源 XSMLL；银行/保险无营业成本 → null → 显示「—」 */}
-                <Statistic title="毛利率" value={pctOrDash(indicators.grossMargin)} precision={2} suffix={indicators.grossMargin==null?"":"%"} valueStyle={{ color: (indicators.grossMargin ?? 0) > 30 ? '#52c41a' : '#faad14' }} />
+                <Statistic title="毛利率" value={pctOrDash(indicators.grossMargin)} precision={2} suffix={indicators.grossMargin==null?"":"%"} valueStyle={{ color: indicators.grossMargin == null ? undefined : indicators.grossMargin > 30 ? '#52c41a' : '#faad14' }} />
               </Card>
             </Col>
             <Col xs={12} sm={8} md={6}>
@@ -479,7 +479,7 @@ export default function FinancialsPage() {
           <Row gutter={[16, 16]} style={{ marginBottom: 24 }}>
             <Col xs={8}>
               <Card size="small">
-                <Statistic title="经营现金流" value={pctOrDash(toYi(cashFlow.netOperatingCashFlow))} precision={2} suffix={cashFlow.netOperatingCashFlow==null?"":"亿"} valueStyle={{ color: cashFlow.netOperatingCashFlow > 0 ? '#52c41a' : '#ff4d4f' }} />
+                <Statistic title="经营现金流" value={pctOrDash(toYi(cashFlow.netOperatingCashFlow))} precision={2} suffix={cashFlow.netOperatingCashFlow==null?"":"亿"} valueStyle={{ color: cashFlow.netOperatingCashFlow == null ? undefined : cashFlow.netOperatingCashFlow > 0 ? '#52c41a' : '#ff4d4f' }} />
               </Card>
             </Col>
             <Col xs={8}>
