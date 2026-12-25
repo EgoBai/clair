@@ -75,6 +75,7 @@ export interface ThesisCard {
   valuation: ThesisValuation;
   confidence: ThesisConfidence;
   reviewOn?:string;
+  tags?: string[];
   evidence: ThesisEvidence[];
   research: ThesisResearchLink[];
   revisions: ThesisRevision[];
@@ -93,11 +94,29 @@ export interface ThesisInput {
   valuation: ThesisValuation;
   confidence: ThesisConfidence;
   reviewOn?:string;
+  tags?: string[];
   evidence: ThesisEvidence[];
 }
 
-const STORAGE_KEY = 'clair-thesis-cards-v1';
+export const THESIS_STORAGE_KEY = 'clair-thesis-cards-v1';
+const STORAGE_KEY = THESIS_STORAGE_KEY;
 let seq = 0;
+
+/** 规范化观点卡标签：去空白、限长、保序去重、限数量。 */
+export function normalizeThesisTags(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of value) {
+    if (typeof raw !== 'string') continue;
+    const tag = raw.trim().slice(0, 24);
+    if (!tag || seen.has(tag)) continue;
+    seen.add(tag);
+    result.push(tag);
+    if (result.length >= 20) break;
+  }
+  return result;
+}
 
 function nextId(): string {
   seq += 1;
@@ -128,6 +147,7 @@ interface ThesisState {
   cards: ThesisCard[];
   upsert: (input: ThesisInput) => { card: ThesisCard; created: boolean };
   remove: (id: string) => void;
+  setTags: (symbol: string, tags: string[]) => void;
   findBySymbol: (symbol: string) => ThesisCard | undefined;
   linkResearch: (symbol: string, link: ThesisResearchInput) => boolean;
   unlinkResearch: (symbol: string, kind: ThesisResearchKind, id: string) => void;
@@ -166,6 +186,7 @@ const createThesisStore = (name: string) => create<ThesisState>()(
           valuation: input.valuation,
           confidence: input.confidence,
           reviewOn:input.reviewOn,
+          ...(input.tags !== undefined ? { tags: normalizeThesisTags(input.tags) } : {}),
           evidence: input.evidence,
           updatedAt: now,
         };
@@ -186,6 +207,8 @@ const createThesisStore = (name: string) => create<ThesisState>()(
         const card: ThesisCard = {
           ...existing,
           ...base,
+          // 未传 tags 时保留已有标签（避免未支持标签编辑的入口静默清空）。
+          ...(input.tags === undefined && existing.tags !== undefined ? { tags: existing.tags } : {}),
           // 内容没变时保留原更新时间，避免「更新时间变了但没有复盘记录」
           updatedAt: changed.length ? now : existing.updatedAt,
           revisions: changed.length
@@ -199,6 +222,16 @@ const createThesisStore = (name: string) => create<ThesisState>()(
         return { card, created: false };
       },
       remove: (id) => set((state) => ({ cards: state.cards.filter((card) => card.id !== id) })),
+      setTags: (symbol, tags) => {
+        const card = get().cards.find((item) => item.symbol === symbol);
+        if (!card) return;
+        const nextTags = normalizeThesisTags(tags);
+        if (JSON.stringify(card.tags ?? []) === JSON.stringify(nextTags)) return;
+        // 整理标签不代表重新复核观点，不改写 updatedAt，也不追加虚假复盘记录。
+        set((state) => ({
+          cards: state.cards.map((item) => (item.id === card.id ? { ...item, tags: nextTags } : item)),
+        }));
+      },
       linkResearch: (symbol, link) => {
         const card = get().cards.find((item) => item.symbol === symbol);
         if (!card) return false;

@@ -158,4 +158,24 @@ describe('观点卡 store', () => {
     expect(useThesisStore.getState().cards).toHaveLength(1);
     expect(useThesisStore.getState().findBySymbol('600519')).toBeUndefined();
   });
+
+  it('更新标签去重裁剪，且不重置 updatedAt 或伪造复盘记录', () => {
+    act(() => {
+      useThesisStore.getState().upsert(baseInput());
+    });
+    const before = useThesisStore.getState().findBySymbol('600519')!;
+    act(() => {
+      useThesisStore.getState().setTags('600519', [' 白酒 ', '白酒', '', '核心消费']);
+    });
+    const after = useThesisStore.getState().findBySymbol('600519')!;
+    expect(after.tags).toEqual(['白酒', '核心消费']);
+    expect(after.updatedAt).toBe(before.updatedAt);
+    expect(after.revisions).toEqual(before.revisions);
+
+    // 经 upsert 未传 tags 时保留已有标签（不从 StockThesisPanel 静默清空）
+    act(() => {
+      useThesisStore.getState().upsert(baseInput({ thesis: '补充直营渠道数据。' }));
+    });
+    expect(useThesisStore.getState().findBySymbol('600519')?.tags).toEqual(['白酒', '核心消费']);
+  });
 });

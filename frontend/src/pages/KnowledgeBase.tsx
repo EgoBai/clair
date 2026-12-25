@@ -47,6 +47,7 @@ import {
 import { renderMarkdown } from '../utils/markdown';
 import { splitNoteParagraphs } from '../utils/noteParagraphs';
 import { polishNote } from '../utils/notePolish';
+import { RESEARCH_ARCHIVE_UPDATED_EVENT } from '../utils/researchArchive';
 import { useGamificationStore } from '../store/useGamificationStore';
 import { useThesisStore } from '../store/useThesisStore';
 import ThesisListView from '../components/Research/ThesisListView';
@@ -335,8 +336,13 @@ const KnowledgeBase: React.FC = () => {
     const refresh = (event: StorageEvent) => {
       if (!event.key || event.key.startsWith('clair_knowledge_base')) loadData();
     };
+    const refreshArchive = () => loadData();
     window.addEventListener('storage', refresh);
-    return () => window.removeEventListener('storage', refresh);
+    window.addEventListener(RESEARCH_ARCHIVE_UPDATED_EVENT, refreshArchive);
+    return () => {
+      window.removeEventListener('storage', refresh);
+      window.removeEventListener(RESEARCH_ARCHIVE_UPDATED_EVENT, refreshArchive);
+    };
   }, [loadData]);
 
   // 从观点卡的研究档案点进来时，清掉筛选并展开对应笔记。

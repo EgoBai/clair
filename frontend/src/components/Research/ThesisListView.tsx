@@ -6,9 +6,10 @@ import {
   message, Button, Card, Empty, Input, Modal, Segmented, Space, Tag, Typography,
 } from 'antd';
 import {
-  BulbOutlined, ClockCircleOutlined, DeleteOutlined, EditOutlined, HistoryOutlined, SearchOutlined,
+  BulbOutlined, ClockCircleOutlined, DeleteOutlined, EditOutlined, HistoryOutlined, PlusOutlined, SearchOutlined,
 } from '@ant-design/icons';
 import { EmptyState } from '../Common/StateComponents';
+import { ResearchArchiveActions } from './ResearchArchiveActions';
 import { ThesisResearchLinks } from './ThesisResearchSection';
 import {
   evaluateThesis,
@@ -54,9 +55,13 @@ const ThesisListView: React.FC = () => {
   const navigate = useNavigate();
   const cards = useThesisStore((state) => state.cards);
   const remove = useThesisStore((state) => state.remove);
+  const setTags = useThesisStore((state) => state.setTags);
   const [stance, setStance] = useState<StanceFilter>('all');
   const [reviewOnly, setReviewOnly] = useState(false);
+  const [selectedTag, setSelectedTag] = useState<string | null>(null);
   const [query, setQuery] = useState('');
+  const [editingTagSymbol, setEditingTagSymbol] = useState<string | null>(null);
+  const [tagDraft, setTagDraft] = useState('');
   const symbols = useMemo(() => cards.map((card) => card.symbol), [cards]);
   const prices = useThesisPrices(symbols);
 
@@ -86,14 +91,26 @@ const ThesisListView: React.FC = () => {
     return counts;
   }, [enriched]);
 
+  const tagCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const card of cards) {
+      for (const tag of card.tags ?? []) {
+        counts.set(tag, (counts.get(tag) ?? 0) + 1);
+      }
+    }
+    return Array.from(counts.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'zh-CN'));
+  }, [cards]);
+
   const filtered = useMemo(() => {
     const keyword = query.trim().toLowerCase();
     const matched = enriched.filter(({ card, review }) => {
       if (stance !== 'all' && card.stance !== stance) return false;
       if (reviewOnly && !review.needsReview) return false;
+      if (selectedTag && !(card.tags ?? []).includes(selectedTag)) return false;
       if (!keyword) return true;
       const archive = (card.research ?? []).flatMap((item) => [item.title, item.meta]);
-      return [card.symbol, card.name, card.thesis, card.catalysts, card.risks, card.invalidation, ...archive]
+      const tags = card.tags ?? [];
+      return [card.symbol, card.name, card.thesis, card.catalysts, card.risks, card.invalidation, ...tags, ...archive]
         .some((field) => field.toLowerCase().includes(keyword));
     });
     if (!reviewOnly) return matched;
@@ -102,7 +119,28 @@ const ThesisListView: React.FC = () => {
         || (b.review.overdueDays - a.review.overdueDays)
         || (a.index - b.index),
     );
-  }, [enriched, query, reviewOnly, stance]);
+  }, [enriched, query, reviewOnly, selectedTag, stance]);
+
+  const updateCardTags = async (card: ThesisCard, nextTags: string[]) => {
+    const owner = accountId();
+    try {
+      await withLocalWrite(owner, () => {
+        const current = useThesisStore.getState().cards.find((item) => item.id === card.id);
+        if (JSON.stringify(current) !== JSON.stringify(card)) throw Error('观点已变化');
+        setTags(card.symbol, nextTags);
+      });
+    } catch {
+      message.warning('标签未更新，请刷新核对');
+    }
+  };
+
+  const commitNewTag = async (card: ThesisCard) => {
+    const tag = tagDraft.trim();
+    setEditingTagSymbol(null);
+    setTagDraft('');
+    if (!tag) return;
+    await updateCardTags(card, [...(card.tags ?? []), tag]);
+  };
 
   const confirmDelete = (card: ThesisCard) => {
     const owner = accountId();
@@ -126,19 +164,23 @@ const ThesisListView: React.FC = () => {
 
   if (cards.length === 0) {
     return (
-      <EmptyState
-        icon={<BulbOutlined style={{ fontSize: 48, color: 'var(--text-tertiary)' }} />}
-        title="还没有观点卡"
-        description="到个股详情页写下结论、催化、风险与证伪条件，观点会集中在这里，方便回看与复盘。"
-        action={{ text: '去个股写观点', onClick: () => navigate('/stocks'), type: 'primary' }}
-      />
+      <div>
+        <ResearchArchiveActions />
+        <EmptyState
+          icon={<BulbOutlined style={{ fontSize: 48, color: 'var(--text-tertiary)' }} />}
+          title="还没有观点卡"
+          description="到个股详情页写下结论、催化、风险与证伪条件，观点会集中在这里，方便回看与复盘。"
+          action={{ text: '去个股写观点', onClick: () => navigate('/stocks'), type: 'primary' }}
+        />
+      </div>
     );
   }
 
   return (
     <div>
-      <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center', marginBottom: 16 }}>
-        {/* 375px 下五个筛选项总宽超过视口：只让筛选条内部横滚，不撑破页面 */}
+      <ResearchArchiveActions />
+      <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center', marginBottom: 12 }}>
+        {/* 375px 下筛选项总宽超过视口：只让筛选条内部横滚，不撑破页面 */}
         <div style={{ flex: '1 1 320px', minWidth: 0, maxWidth: '100%', overflowX: 'auto' }}>
           <Segmented
             value={stance}
@@ -155,7 +197,7 @@ const ThesisListView: React.FC = () => {
         </div>
         <Input
           prefix={<SearchOutlined />}
-          placeholder="搜索标的、逻辑、风险或证伪条件"
+          placeholder="搜索公司、论点、标签、风险或证伪条件"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           allowClear
@@ -170,7 +212,7 @@ const ThesisListView: React.FC = () => {
           gap: 10,
           flexWrap: 'wrap',
           alignItems: 'center',
-          marginBottom: 16,
+          marginBottom: 12,
           padding: '10px 12px',
           borderRadius: 8,
           background: 'var(--bg-secondary, rgba(0,0,0,0.02))',
@@ -194,6 +236,28 @@ const ThesisListView: React.FC = () => {
           仅按本地观点与当前返回行情提示复核，不自动修改立场或结论
         </Text>
       </div>
+
+      {tagCounts.length > 0 && (
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 12 }}>
+          <Button
+            size="small"
+            type={selectedTag === null ? 'primary' : 'default'}
+            onClick={() => setSelectedTag(null)}
+          >
+            全部标签
+          </Button>
+          {tagCounts.map(([tag, count]) => (
+            <Button
+              key={tag}
+              size="small"
+              type={selectedTag === tag ? 'primary' : 'default'}
+              onClick={() => setSelectedTag(selectedTag === tag ? null : tag)}
+            >
+              {`${tag} (${count})`}
+            </Button>
+          ))}
+        </div>
+      )}
 
       {filtered.length === 0 ? (
         <Empty
@@ -268,6 +332,45 @@ const ThesisListView: React.FC = () => {
                     </Space>
                   </div>
                 )}
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginBottom: 8 }}>
+                  {(card.tags ?? []).map((tag) => (
+                    <Tag
+                      key={tag}
+                      closable
+                      style={{ margin: 0 }}
+                      onClose={(event) => {
+                        event.preventDefault();
+                        void updateCardTags(card, (card.tags ?? []).filter((item) => item !== tag));
+                      }}
+                    >
+                      {tag}
+                    </Tag>
+                  ))}
+                  {editingTagSymbol === card.symbol ? (
+                    <Input
+                      size="small"
+                      autoFocus
+                      value={tagDraft}
+                      placeholder="输入标签后回车"
+                      onChange={(event) => setTagDraft(event.target.value)}
+                      onPressEnter={() => void commitNewTag(card)}
+                      onBlur={() => void commitNewTag(card)}
+                      style={{ width: 140 }}
+                    />
+                  ) : (
+                    <Button
+                      size="small"
+                      type="dashed"
+                      icon={<PlusOutlined />}
+                      onClick={() => {
+                        setEditingTagSymbol(card.symbol);
+                        setTagDraft('');
+                      }}
+                    >
+                      标签
+                    </Button>
+                  )}
+                </div>
                 <Paragraph style={{ marginBottom: 10, whiteSpace: 'pre-wrap', lineHeight: 1.7 }}>
                   {card.thesis || '尚未写下核心逻辑'}
                 </Paragraph>

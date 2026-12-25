@@ -88,7 +88,7 @@ describe('观点卡列表', () => {
     expect(screen.queryByText('万科A')).toBeNull();
 
     fireEvent.click(screen.getByText('全部 2'));
-    const input = screen.getByPlaceholderText('搜索标的、逻辑、风险或证伪条件');
+    const input = screen.getByPlaceholderText('搜索公司、论点、标签、风险或证伪条件');
     fireEvent.change(input, { target: { value: '销售数据' } });
     expect(screen.queryByText('贵州茅台')).toBeNull();
     expect(screen.getByText('万科A')).toBeTruthy();
@@ -121,7 +121,7 @@ describe('观点卡列表', () => {
     expect(screen.getByRole('link', { name: '白酒批价跟踪' }).getAttribute('href')).toBe('/knowledge?note=n1');
     expect(screen.getByRole('link', { name: 'Q3 点评' }).getAttribute('href')).toBe('/report-center/r1');
 
-    const input = screen.getByPlaceholderText('搜索标的、逻辑、风险或证伪条件');
+    const input = screen.getByPlaceholderText('搜索公司、论点、标签、风险或证伪条件');
     fireEvent.change(input, { target: { value: '国信证券' } });
     expect(screen.getByText('贵州茅台')).toBeTruthy();
     expect(screen.queryByText('万科A')).toBeNull();
@@ -298,7 +298,7 @@ describe('观点卡列表', () => {
     // 叠加立场与关键词过滤
     fireEvent.click(screen.getByText('看多 3'));
     expect(screen.getAllByTestId('thesis-card')).toHaveLength(3);
-    const input = screen.getByPlaceholderText('搜索标的、逻辑、风险或证伪条件');
+    const input = screen.getByPlaceholderText('搜索公司、论点、标签、风险或证伪条件');
     fireEvent.change(input, { target: { value: '五粮液' } });
     expect(screen.getAllByTestId('thesis-card')).toHaveLength(1);
     expect(screen.getByText('五粮液')).toBeTruthy();
@@ -326,5 +326,49 @@ describe('观点卡列表', () => {
     const queueToggle = screen.getByRole('button', { name: /待复查\s*0/ });
     fireEvent.click(queueToggle);
     expect(screen.getByText('当前没有到期或触发复核的观点卡')).toBeTruthy();
+  });
+
+  it('支持按标签筛选、关键词搜标签以及与待复查队列协同过滤', () => {
+    useThesisStore.setState({
+      cards: [
+        makeCard({
+          id: 't_due',
+          symbol: '600519',
+          name: '贵州茅台',
+          reviewOn: '2020-01-01',
+          updatedAt: '2026-12-20T00:00:00.000Z',
+          tags: ['白酒', '核心'],
+        }),
+        makeCard({
+          id: 't_future',
+          symbol: '000002',
+          name: '万科A',
+          reviewOn: '2099-12-31',
+          updatedAt: '2026-12-20T00:00:00.000Z',
+          tags: ['地产'],
+        }),
+      ],
+    });
+    renderList();
+
+    // 到期筛选复用 N2-2 待复查队列
+    const queueToggle = screen.getByRole('button', { name: /待复查\s*1/ });
+    fireEvent.click(queueToggle);
+    expect(screen.getByText('贵州茅台')).toBeTruthy();
+    expect(screen.getByText('复查已逾期')).toBeTruthy();
+    expect(screen.queryByText('万科A')).toBeNull();
+
+    // 关闭待复查后按标签筛选
+    fireEvent.click(queueToggle);
+    fireEvent.click(screen.getByRole('button', { name: '地产 (1)' }));
+    expect(screen.getByText('万科A')).toBeTruthy();
+    expect(screen.queryByText('贵州茅台')).toBeNull();
+
+    // 切回全部标签，通过搜索框匹配标签
+    fireEvent.click(screen.getByRole('button', { name: '全部标签' }));
+    const input = screen.getByPlaceholderText('搜索公司、论点、标签、风险或证伪条件');
+    fireEvent.change(input, { target: { value: '白酒' } });
+    expect(screen.getByText('贵州茅台')).toBeTruthy();
+    expect(screen.queryByText('万科A')).toBeNull();
   });
 });
