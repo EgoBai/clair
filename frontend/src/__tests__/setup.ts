@@ -4,11 +4,11 @@
  */
 import { vi } from 'vitest';
 
-// Node ≥ 22 会在全局注入实验性 localStorage 占位对象（只有接口形状，setItem/getItem 均为
-// undefined），vitest 的 jsdom 环境不会覆盖这个既有全局，于是 zustand persist 落盘时抛出
-// "storage.setItem is not a function"（本机 Node 25 实测；CI Node 20 无该全局故不暴露）。
-// 这里补一个内存实现，行为与浏览器 Storage 契约一致（不参与被测逻辑，仅为接口可用）。
-if (typeof (globalThis as any).localStorage?.setItem !== 'function') {
+// 测试存储实现统一用内存 Storage（仅测试环境，不参与被测逻辑）：
+// - Node ≥ 22 注入的实验性 localStorage 占位对象 setItem/getItem 为 undefined（本机 Node 25 实测）；
+// - Node 20 下 jsdom 的 Storage 是遗留代理对象，vi.spyOn(localStorage, 'setItem') 无法拦截（CI 实测）。
+// 无条件替换后，写入失败注入测试在本地 Node 25 与 CI Node 20 行为一致。
+{
   const store = new Map<string, string>();
   const memoryStorage = {
     getItem: (key: string) => (store.has(key) ? store.get(key)! : null),
