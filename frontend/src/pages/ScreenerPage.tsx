@@ -43,23 +43,32 @@ const COLOR_UP = THEME.up;
 const COLOR_DOWN = THEME.down;
 const ACCENT = THEME.accent;
 
+function finiteOrNull(value: unknown): number | null {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'string' && value.trim() !== '') {
+    const n = Number(value);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
 interface StockData {
   raw:Record<string,unknown>;
   proof?:FundamentalEvidence|null;
   symbol: string;
   name: string;
-  price: number;
-  changePercent: number;
-  change: number;
+  price: number | null;
+  changePercent: number | null;
+  change: number | null;
   volume: string;
   marketCap: string;
-  marketCapNum: number;
+  marketCapNum: number | null;
   tradeDate?: string;
   industry?: string;
   pe?: number;
   pb?: number;
   roe?: number;
-  turnoverRate?: number;
+  turnoverRate?: number | null;
   amplitude?: number;
   high?: number;
   low?: number;
@@ -780,13 +789,13 @@ const ScreenerPage: React.FC = () => {
       const results = (data?.data?.results || []) as any[];
       const stocks: StockData[] = results.map((s: any) => ({
         raw:s,proof:s.fundamentalEvidence,tradeDate:s.tradeDate, symbol: s.symbol || '', name: s.name || '',
-        price: Number(s.price || s.close_price || 0),
-        change: Number(s.change_amount || 0),
-        changePercent: Number(s.changePercent || s.change_percent || 0),
+        price: finiteOrNull(s.price ?? s.close_price),
+        change: finiteOrNull(s.change_amount),
+        changePercent: finiteOrNull(s.changePercent ?? s.change_percent),
         volume: s.volume || '—', marketCap: s.marketCap || s.market_cap || '—',
-        marketCapNum: Number(s.marketCap || s.market_cap || 0),
+        marketCapNum: finiteOrNull(s.marketCap ?? s.market_cap),
         industry: s.industry || '—', pe: s.pe_ratio ?? s.pe ?? s.peRatio, pb:s.pb_ratio ?? s.pbRatio,
-        turnoverRate: s.turnoverRate || s.turnover_rate || 0,
+        turnoverRate: finiteOrNull(s.turnoverRate ?? s.turnover_rate),
       }));
       if (stocks.length > 0) {
         setAiFilterStocks(stocks);
@@ -863,17 +872,21 @@ const ScreenerPage: React.FC = () => {
       render: (v: string) => <Tag style={{ fontSize: 11, margin: 0 }}>{v}</Tag>
     },
     { title: '最新价', dataIndex: 'price', width: 80, align: 'right' as const,
-      render: (v: number) => <span style={{ fontFamily: 'monospace', color: TEXT, fontWeight: 600 }}>{Number(v).toFixed(2)}</span>
+      render: (v: number | null) => v != null && Number.isFinite(v)
+        ? <span style={{ fontFamily: 'monospace', color: TEXT, fontWeight: 600 }}>{v.toFixed(2)}</span>
+        : <span style={{ color: TEXT_SEC }}>—</span>
     },
     { title: '涨跌幅', dataIndex: 'changePercent', width: 85, align: 'right' as const,
-      sorter: (a: StockData, b: StockData) => a.changePercent - b.changePercent,
-      render: (v: number) => <span style={{ fontFamily: 'monospace', fontWeight: 700, color: v >= 0 ? COLOR_UP : COLOR_DOWN }}>
-        {v >= 0 ? '+' : ''}{Number(v).toFixed(2)}%
-      </span>
+      sorter: (a: StockData, b: StockData) => (a.changePercent ?? -Infinity) - (b.changePercent ?? -Infinity),
+      render: (v: number | null) => v != null && Number.isFinite(v)
+        ? <span style={{ fontFamily: 'monospace', fontWeight: 700, color: v >= 0 ? COLOR_UP : COLOR_DOWN }}>
+            {v >= 0 ? '+' : ''}{v.toFixed(2)}%
+          </span>
+        : <span style={{ color: TEXT_SEC }}>—</span>
     },
     { title: '换手率', dataIndex: 'turnoverRate', width: 75, align: 'right' as const,
-      render: (v?: number) => <span style={{ fontFamily: 'monospace', color: TEXT_SEC, fontSize: 12 }}>
-        {v != null ? `${Number(v).toFixed(1)}%` : '—'}
+      render: (v?: number | null) => <span style={{ fontFamily: 'monospace', color: TEXT_SEC, fontSize: 12 }}>
+        {v != null && Number.isFinite(v) ? `${Number(v).toFixed(1)}%` : '—'}
       </span>
     },
     { title: '振幅', dataIndex: 'amplitude', width: 70, align: 'right' as const,
@@ -936,11 +949,22 @@ const ScreenerPage: React.FC = () => {
         <Space size={4}>
           <Tooltip title={watchlistStore.has(r.symbol) ? '取消自选' : '加入自选'}>
             <Button type="text" size="small"
+              aria-label={watchlistStore.has(r.symbol) ? `取消自选 ${r.name || r.symbol}` : `加入自选 ${r.name || r.symbol}`}
               icon={watchlistStore.has(r.symbol) ? <StarFilled style={{ color: GOLD }} /> : <StarOutlined />}
               onClick={() => toggleWatchlist(r.symbol, r.name)}
             />
           </Tooltip>
-          <Button type="link" size="small" onClick={() => navigate(`/stocks/${r.symbol}`)}>详情</Button>
+          <Button
+            type="link"
+            size="small"
+            onClick={() => navigate(
+              r.proof?.id
+                ? `/stocks/${r.symbol}?evidence=${encodeURIComponent(r.proof.id)}#stock-thesis`
+                : `/stocks/${r.symbol}`,
+            )}
+          >
+            详情
+          </Button>
         </Space>
       ),
     },
@@ -1122,8 +1146,14 @@ const ScreenerPage: React.FC = () => {
                   </thead>
                   <tbody>
                     {aiGems.map((gem, i) => (
-                      <tr key={gem.symbol} style={{ borderBottom: '1px solid rgba(255,255,255,0.05)', cursor: 'pointer' }}
+                      <tr key={gem.symbol} tabIndex={0} style={{ borderBottom: '1px solid rgba(255,255,255,0.05)', cursor: 'pointer' }}
                         onClick={() => navigate(`/stocks/${gem.symbol.replace(/\.(SH|SZ)$/, '')}`)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            navigate(`/stocks/${gem.symbol.replace(/\.(SH|SZ)$/, '')}`);
+                          }
+                        }}
                         onMouseEnter={e => e.currentTarget.style.background = 'rgba(255,255,255,0.03)'}
                         onMouseLeave={e => e.currentTarget.style.background = 'transparent'}
                       >

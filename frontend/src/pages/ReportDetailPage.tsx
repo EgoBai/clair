@@ -187,9 +187,14 @@ export default function ReportDetailPage() {
             </div>
             <Space size={8} wrap style={{ marginTop: 16 }}>
               {detail.stockCode ? (
-                <Link to={`/stocks/${encodeURIComponent(detail.stockCode)}`}>
-                  <Button>查看个股 {detail.stockName || detail.stockCode}</Button>
-                </Link>
+                <>
+                  <Link to={`/stocks/${encodeURIComponent(detail.stockCode)}`}>
+                    <Button>查看个股 {detail.stockName || detail.stockCode}</Button>
+                  </Link>
+                  <Link to={`/stocks/${encodeURIComponent(detail.stockCode)}#stock-thesis`}>
+                    <Button type="primary">写/更新观点</Button>
+                  </Link>
+                </>
               ) : null}
               {isHttpUrl(detail.pdfUrl) ? (
                 <Button icon={<FilePdfOutlined />} onClick={() => openExternal(detail.pdfUrl)}>
