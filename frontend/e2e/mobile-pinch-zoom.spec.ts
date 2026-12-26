@@ -13,30 +13,63 @@ test.beforeEach(async ({ context, baseURL }) => {
   });
 });
 
-async function pinch(page: Page, cdp: CDPSession, factor: number) {
-  // 让 Chromium 发送触屏手势。另查实际到达文档的两个触点，不用强制设置页面比例代替手势。
-  const starts = await page.evaluateHandle(() => {
-    const touches: boolean[] = [];
-    const record = (event: TouchEvent) => {
+async function pinch(page: Page, cdp: CDPSession, direction: 'in' | 'out') {
+  // 仅收到两个 touchstart 不能证明两指移动过。用屏幕坐标核对间距，避免页面缩放影响读数。
+  const gesture = await page.evaluateHandle(() => {
+    const record = { starts: [] as boolean[], first: 0, last: 0 };
+    const controller = new AbortController();
+    const options = { capture: true, passive: true, signal: controller.signal };
+    const span = (e: TouchEvent) => Math.abs(e.touches[1].screenY - e.touches[0].screenY);
+    document.addEventListener('touchstart', event => {
       if (event.touches.length !== 2) return;
-      document.removeEventListener('touchstart', record, true);
       for (const t of event.touches) {
-        touches.push(event.isTrusted && t.screenX >= 0 && t.screenX < innerWidth &&
+        record.starts.push(event.isTrusted && t.screenX >= 0 && t.screenX < innerWidth &&
           t.screenY >= 0 && t.screenY < innerHeight &&
           !(t.target as Element).closest('button, a, input, textarea, [role="tab"], canvas'));
       }
-    };
-    document.addEventListener('touchstart', record, { capture: true, passive: true });
-    return touches;
+      record.first = span(event);
+    }, options);
+    document.addEventListener('touchmove', event => {
+      if (event.isTrusted && event.touches.length === 2) record.last = span(event);
+    }, options);
+    // CDP 的回执可能早于页面收到最后一次 touchend。先订阅，再等待页面确认结束或取消。
+    const finished = new Promise<boolean>(resolve => {
+      document.addEventListener('touchend', event => {
+        if (event.touches.length === 0) resolve(event.isTrusted);
+      }, options);
+      document.addEventListener('touchcancel', () => resolve(false), options);
+    }).then(ended => {
+      controller.abort();
+      return { ...record, ended };
+    });
+    return { finished };
   });
-  const center = await page.evaluate(() => ({
-    x: visualViewport!.width / 2, y: visualViewport!.height / 2,
-  }));
-  await cdp.send('Input.synthesizePinchGesture', {
-    ...center, gestureSourceType: 'touch', scaleFactor: factor, relativeSpeed: 660,
-  });
-  expect(await starts.jsonValue()).toEqual([true, true]);
-  await starts.dispose();
+
+  // Linux 上 synthesizePinchGesture 能派发移动事件却不缩放。逐帧发送两指，间距 150 → 360px，再反向合拢。
+  // 只把固定的屏幕轨迹换算为 CDP 的可视区 CSS 坐标，缩放由浏览器处理。
+  const [from, to] = direction === 'in' ? [75, 180] : [180, 75];
+  const steps = 16;
+  try {
+    for (let i = 0; i <= steps; i++) {
+      const radius = from + (to - from) * i / steps;
+      const touchPoints = await page.evaluate(async r => {
+        await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+        const { width, height, scale } = visualViewport!;
+        return [-1, 1].map((side, id) => ({ id, x: width / 2, y: height / 2 + side * r / scale }));
+      }, radius);
+      await cdp.send('Input.dispatchTouchEvent', { type: i === 0 ? 'touchStart' : 'touchMove', touchPoints });
+    }
+  } finally {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  }
+
+  const result = await gesture.evaluate(({ finished }) => finished);
+  await gesture.dispose();
+  expect(result.starts).toEqual([true, true]);
+  expect(result.ended).toBe(true);
+  expect(result.last).toBeGreaterThan(0);
+  if (direction === 'in') expect(result.last).toBeGreaterThan(result.first);
+  else expect(result.last).toBeLessThan(result.first);
 }
 
 async function expectZoomedFocus(button: Locator) {
@@ -72,7 +105,7 @@ for (const [width, height] of [[375, 844], [768, 1024]]) {
     const cdp = await context.newCDPSession(page);
     const scale = () => page.evaluate(() => visualViewport!.scale);
     expect(await scale()).toBeCloseTo(1, 2);
-    await pinch(page, cdp, 2);
+    await pinch(page, cdp, 'in');
     await expect.poll(scale).toBeCloseTo(2, 1);
     expect(await page.evaluate(() => visualViewport!.width)).toBeCloseTo(width / 2, 0);
 
@@ -106,7 +139,7 @@ for (const [width, height] of [[375, 844], [768, 1024]]) {
       }
     }
 
-    await pinch(page, cdp, 0.45);
+    await pinch(page, cdp, 'out');
     await expect.poll(scale).toBeCloseTo(1, 2);
     expect(await page.evaluate(() => visualViewport!.width)).toBeCloseTo(width, 0);
     await expect(page).toHaveURL(/\/macro$/);
