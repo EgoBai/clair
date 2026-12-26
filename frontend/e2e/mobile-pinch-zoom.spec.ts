@@ -1,4 +1,4 @@
-import { expect, test, type CDPSession, type Locator, type Page } from '@playwright/test';
+import { expect, test, type CDPSession, type ElementHandle, type Locator, type Page } from '@playwright/test';
 
 test.use({ isMobile: true, hasTouch: true, deviceScaleFactor: 2, serviceWorkers: 'block' });
 
@@ -72,28 +72,61 @@ async function pinch(page: Page, cdp: CDPSession, direction: 'in' | 'out') {
   else expect(result.last).toBeLessThan(result.first);
 }
 
+async function readZoomedFocus(button: Locator, cover?: ElementHandle<HTMLDivElement>) {
+  return button.evaluate((el, cover) => {
+    const v = visualViewport!;
+    // 整行菜单会宽于放大后的屏幕，应能看清菜单文字。
+    const r = (el.querySelector('.more-sheet-item-label') ?? el).getBoundingClientRect();
+    if (v.scale < 1.9 || !el.matches(':focus-visible') ||
+        r.left < v.offsetLeft - 1 || r.right > v.offsetLeft + v.width + 1 ||
+        r.top < v.offsetTop - 1 || r.bottom > v.offsetTop + v.height + 1) return null;
+    const x = r.left + r.width / 2;
+    const y = r.top + r.height / 2;
+    const hit = document.elementFromPoint(x, y);
+    return {
+      position: el.contains(hit) ? [v.offsetLeft, v.offsetTop, x, y].join() : null,
+      hitCover: hit === cover,
+    };
+  }, cover);
+}
+
 async function expectZoomedFocus(button: Locator) {
   await expect(button).toBeFocused();
   await expect(button).toHaveCSS('outline-style', 'solid');
   // 弹层挂载后仍可能滚动。连续两次可视区稳定、控件在屏内且中心没被遮挡才通过。
   let previous: string | null = null;
   await expect.poll(async () => {
-    const position = await button.evaluate(el => {
-      const v = visualViewport!;
-      // 整行菜单会宽于放大后的屏幕，应能看清菜单文字。
-      const r = (el.querySelector('.more-sheet-item-label') ?? el).getBoundingClientRect();
-      const x = r.left + r.width / 2;
-      const y = r.top + r.height / 2;
-      if (v.scale < 1.9 || !el.matches(':focus-visible') ||
-          r.left < v.offsetLeft - 1 || r.right > v.offsetLeft + v.width + 1 ||
-          r.top < v.offsetTop - 1 || r.bottom > v.offsetTop + v.height + 1 ||
-          !el.contains(document.elementFromPoint(x, y))) return null;
-      return [v.offsetLeft, v.offsetTop, x, y].join();
-    });
+    const position = (await readZoomedFocus(button))?.position ?? null;
     const stable = position !== null && previous === position;
     previous = position;
     return stable;
   }, { message: '缩放后应能看到获焦控件 ' + button }).toBe(true);
+}
+
+async function expectCenterObstruction(button: Locator) {
+  // 仅遮住中心，保留按钮的键盘焦点、轮廓和可视区位置。
+  const cover = await button.evaluateHandle(el => {
+    const r = el.getBoundingClientRect();
+    const layer = document.createElement('div');
+    Object.assign(layer.style, {
+      position: 'fixed', zIndex: '2147483647', background: 'crimson',
+      left: `${r.left + r.width / 4}px`, top: `${r.top + r.height / 4}px`,
+      width: `${r.width / 2}px`, height: `${r.height / 2}px`,
+    });
+    document.body.append(layer);
+    return layer;
+  });
+  try {
+    await expect(button).toBeFocused();
+    await expect(button).toHaveCSS('outline-style', 'solid');
+    const state = await readZoomedFocus(button, cover);
+    expect(state?.hitCover, '获焦按钮仍在放大视口内，中心应命中测试遮挡层').toBe(true);
+    expect(state?.position, '中心被遮挡的 AI 入口不能判为可操作').toBeNull();
+  } finally {
+    await cover.evaluate(layer => layer.remove());
+    await cover.dispose();
+  }
+  await expectZoomedFocus(button);
 }
 
 for (const [width, height] of [[375, 844], [768, 1024]]) {
@@ -118,6 +151,7 @@ for (const [width, height] of [[375, 844], [768, 1024]]) {
         await page.keyboard.press('Tab');
       }
       await expectZoomedFocus(trigger);
+      if (label === '关闭 AI 助手') await expectCenterObstruction(trigger);
       await page.keyboard.press('Enter');
       const close = page.getByRole('button', { name: label });
       await expectZoomedFocus(close);
