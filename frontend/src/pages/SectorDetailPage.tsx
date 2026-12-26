@@ -303,10 +303,13 @@ export default function SectorDetailPage() {
   /* ---------- 展示变量 ---------- */
 
   const selectOptions = [
-    ...sectorList.map(s => ({
-      value: s.industry,
-      label: `${s.industry}（${(toNum(s.avg_change_percent) ?? 0) >= 0 ? '+' : ''}${fmt2(toNum(s.avg_change_percent))}%）`,
-    })),
+    ...sectorList.map(s => {
+      const chg = toNum(s.avg_change_percent);
+      return {
+        value: s.industry,
+        label: chg == null ? `${s.industry}（—）` : `${s.industry}（${chg >= 0 ? '+' : ''}${fmt2(chg)}%）`,
+      };
+    }),
     // URL 直达但不在列表中的行业：仍保留一个可选项，避免 Select 白框
     ...(activeIndustry && !sectorList.some(s => s.industry === activeIndustry)
       ? [{ value: activeIndustry, label: activeIndustry }]
@@ -403,8 +406,8 @@ export default function SectorDetailPage() {
       {sectorList.length > 0 && (
         <Row gutter={[12, 12]} style={{ marginBottom: 16 }}>
           {sectorList.slice(0, 10).map(s => {
-            const change = toNum(s.avg_change_percent) ?? 0;
-            const sc = toNum(s.score) ?? 0;
+            const change = toNum(s.avg_change_percent);
+            const sc = toNum(s.score);
             const active = s.industry === activeIndustry;
             return (
               <Col key={s.industry} xs={12} sm={8} md={6} lg={4} xl={3}>
@@ -421,14 +424,18 @@ export default function SectorDetailPage() {
                   <div style={{ fontWeight: 600, fontSize: 13, color: TEXT, marginBottom: 4 }}>{s.industry}</div>
                   <Statistic
                     title="综合评分"
-                    value={sc}
-                    suffix="/100"
-                    valueStyle={{ color: scoreColor(sc), fontSize: 18 }}
+                    value={sc == null ? '—' : sc}
+                    suffix={sc == null ? '' : '/100'}
+                    valueStyle={{ color: sc == null ? TEXT_SEC : scoreColor(sc), fontSize: 18 }}
                   />
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: TEXT_SEC, marginTop: 4 }}>
-                    <span style={{ color: change >= 0 ? COLOR_UP : COLOR_DOWN, fontWeight: 600 }}>
-                      {change >= 0 ? '+' : ''}{change.toFixed(2)}%
-                    </span>
+                    {change == null ? (
+                      <span style={{ color: TEXT_SEC, fontWeight: 600 }}>—</span>
+                    ) : (
+                      <span style={{ color: change >= 0 ? COLOR_UP : COLOR_DOWN, fontWeight: 600 }}>
+                        {change >= 0 ? '+' : ''}{change.toFixed(2)}%
+                      </span>
+                    )}
                     <span>{toNum(s.stock_count) ?? '—'}只</span>
                   </div>
                 </Card>
@@ -592,10 +599,19 @@ export default function SectorDetailPage() {
             <Tooltip title="板块动量评分（0-100）= 动量35% + 涨跌25% + 广度25% + 量能15%（成分<10 只按比例折减），口径同发掘页">
               <Card size="small">
                 <div style={{ color: TEXT_SEC, fontSize: 12, marginBottom: 4 }}>综合评分</div>
-                <span style={{ fontSize: 26, fontWeight: 800, color: scoreColor(toNum(selected.score) ?? 0), fontFamily: 'monospace' }}>
-                  {fmtInt(toNum(selected.score))}
-                </span>
-                <Tag color="default" style={{ marginLeft: 8, fontSize: 11 }}>{scoreLabel(toNum(selected.score) ?? 0)}</Tag>
+                {(() => {
+                  const selectedScore = toNum(selected.score);
+                  return (
+                    <>
+                      <span style={{ fontSize: 26, fontWeight: 800, color: selectedScore == null ? TEXT_SEC : scoreColor(selectedScore), fontFamily: 'monospace' }}>
+                        {fmtInt(selectedScore)}
+                      </span>
+                      <Tag color="default" style={{ marginLeft: 8, fontSize: 11 }}>
+                        {selectedScore == null ? '暂无评分' : scoreLabel(selectedScore)}
+                      </Tag>
+                    </>
+                  );
+                })()}
               </Card>
             </Tooltip>
           </Col>

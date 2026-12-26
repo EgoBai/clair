@@ -407,8 +407,11 @@ const BacktestPage: React.FC = () => {
                     title={<span style={{ color: TEXT_SEC }}>基准收益（买入持有）</span>}
                     value={result.benchmarkReturn ?? '—'}
                     precision={2}
-                    suffix="%"
-                    valueStyle={{ color: (result.benchmarkReturn ?? 0) >= 0 ? COLOR_UP : COLOR_DOWN, fontSize: 28 }}
+                    suffix={result.benchmarkReturn == null ? '' : '%'}
+                    valueStyle={{
+                      color: result.benchmarkReturn == null ? TEXT : (result.benchmarkReturn >= 0 ? COLOR_UP : COLOR_DOWN),
+                      fontSize: 28,
+                    }}
                   />
                 </Card>
               </Col>
@@ -418,7 +421,7 @@ const BacktestPage: React.FC = () => {
                     title={<span style={{ color: TEXT_SEC }}>超额收益</span>}
                     value={result.benchmarkReturn == null ? '—' : result.totalReturn - result.benchmarkReturn}
                     precision={2}
-                    suffix="%"
+                    suffix={result.benchmarkReturn == null ? '' : '%'}
                     valueStyle={{
                       color: result.benchmarkReturn == null ? TEXT : (result.totalReturn - result.benchmarkReturn >= 0 ? COLOR_UP : COLOR_DOWN),
                       fontSize: 28,
@@ -447,8 +450,11 @@ const BacktestPage: React.FC = () => {
                     title={<span style={{ color: TEXT_SEC }}>年化收益</span>}
                     value={result.annualizedReturn ?? '—'}
                     precision={2}
-                    suffix="%"
-                    valueStyle={{ color: (result.annualizedReturn ?? 0) >= 0 ? COLOR_UP : COLOR_DOWN, fontSize: 24 }}
+                    suffix={result.annualizedReturn == null ? '' : '%'}
+                    valueStyle={{
+                      color: result.annualizedReturn == null ? TEXT : (result.annualizedReturn >= 0 ? COLOR_UP : COLOR_DOWN),
+                      fontSize: 24,
+                    }}
                   />
                 </Card>
               </Col>
@@ -458,7 +464,10 @@ const BacktestPage: React.FC = () => {
                     title={<Tooltip title="按权益日收益年化计算，无风险利率取 0">夏普比率</Tooltip>}
                     value={result.sharpeRatio ?? '—'}
                     precision={2}
-                    valueStyle={{ color: (result.sharpeRatio ?? 0) >= 1 ? COLOR_UP : COLOR_DOWN, fontSize: 24 }}
+                    valueStyle={{
+                      color: result.sharpeRatio == null ? TEXT : (result.sharpeRatio >= 1 ? COLOR_UP : COLOR_DOWN),
+                      fontSize: 24,
+                    }}
                   />
                 </Card>
               </Col>
@@ -482,7 +491,10 @@ const BacktestPage: React.FC = () => {
                     title={<Tooltip title="总盈利 / 总亏损；无亏损交易时数学上无定义，显示 —">盈亏比</Tooltip>}
                     value={result.profitFactor ?? '—'}
                     precision={2}
-                    valueStyle={{ color: (result.profitFactor ?? 0) >= 1.5 ? COLOR_UP : COLOR_DOWN, fontSize: 24 }}
+                    valueStyle={{
+                      color: result.profitFactor == null ? TEXT : (result.profitFactor >= 1.5 ? COLOR_UP : COLOR_DOWN),
+                      fontSize: 24,
+                    }}
                   />
                 </Card>
               </Col>
