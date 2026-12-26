@@ -356,6 +356,27 @@ function prepareSignals(closes: number[], params: StrategyParams): (index: numbe
 
 // ==================== 回测引擎核心 ====================
 
+/** 先估算整手数，再按成交单实际记账次序复核边界，避免浮点除法多算或少算一手。 */
+function affordableBuy(cash: number, price: number, rate: number) {
+  // 每股恰为整分时，100 股的元金额就是该整数；滑点带来的分以下精度原样保留。
+  const cents = Math.round(price * 100);
+  const lotCost = cents / 100 === price ? cents : price * 100;
+  const lots = Math.floor(cash / (lotCost + lotCost * rate));
+  if (!Number.isSafeInteger((lots + 1) * 100)) {
+    throw new BacktestInputError('价格或资金超出可计算的交易数量范围');
+  }
+  const order = (count: number) => {
+    const quantity = count * 100;
+    const amount = count * lotCost;
+    const commission = amount * rate;
+    return { quantity, amount, commission, debit: amount + commission };
+  };
+  const candidate = order(lots);
+  if (candidate.debit > cash) return order(lots - 1);
+  const next = order(lots + 1);
+  return next.debit <= cash ? next : candidate;
+}
+
 export function runBacktest(
   klineData: KLineData[],
   params: StrategyParams
@@ -365,9 +386,17 @@ export function runBacktest(
   }
 
   const strategy = params.type;
-  const initialCapital = params.initialCapital || 1000000;
-  const commission = params.commission || 0.0003;
-  const slippage = params.slippage || 0.001;
+  const initialCapital = params.initialCapital ?? 1000000;
+  const commission = params.commission ?? 0.0003;
+  const slippage = params.slippage ?? 0.001;
+  const stampDuty = 0.001; // A股印花税 0.1% (卖出时收取)
+  if (!Number.isFinite(initialCapital) || initialCapital <= 0) {
+    throw new BacktestInputError('初始资金须为正数');
+  }
+  if (!Number.isFinite(commission) || commission < 0 || commission + stampDuty >= 1
+    || !Number.isFinite(slippage) || slippage < 0 || slippage >= 1) {
+    throw new BacktestInputError('佣金和滑点须为非负数，含税费率与滑点均须低于 100%');
+  }
 
   const closes = klineData.map((d) => d.close);
   if (closes.some(close => !Number.isFinite(close) || close <= 0)) {
@@ -386,7 +415,6 @@ export function runBacktest(
   let prevTotalValue = initialCapital;
   let lastBuyDate = ''; // A股T+1: 记录买入日期
   let capitalInsufficient = false; // 资金不足以买入1手（100股）
-  const stampDuty = 0.001; // A股印花税 0.1% (卖出时收取)
 
   for (let i = 0; i < klineData.length; i++) {
     const bar = klineData[i];
@@ -396,20 +424,18 @@ export function runBacktest(
     // 执行交易（A股T+1 + 印花税 + 100股整数倍）
     if (signal.type === 'buy' && position === 0) {
       const buyPrice = price * (1 + slippage); // 滑点
-      const buyAmount = Math.floor(cash / (buyPrice * 100)) * 100; // A股100股整数倍
-      if (buyAmount >= 100) {
-        const cost = buyAmount * buyPrice;
-        const comm = cost * commission;
-        position = buyAmount;
-        cash -= (cost + comm);
+      const order = affordableBuy(cash, buyPrice, commission);
+      if (order.quantity >= 100 && order.debit <= cash) {
+        position = order.quantity;
+        cash -= order.debit;
         lastBuyDate = bar.tradeDate;
         trades.push({
           date: bar.tradeDate,
           type: 'buy',
           price: buyPrice,
-          quantity: buyAmount,
-          amount: cost,
-          commission: comm,
+          quantity: order.quantity,
+          amount: order.amount,
+          commission: order.commission,
           reason: signal.reason,
           signal: `${strategy}:${signal.type}`,
         });
@@ -483,7 +509,7 @@ export function runBacktest(
   // 资金不足告警
   const warnings: string[] = [];
   if (capitalInsufficient) {
-    warnings.push('策略产生了买入信号，但初始资金不足以买入1手（100股）。请提高 initialCapital 后重试。');
+    warnings.push('策略产生了买入信号，但当时的可用现金不足以支付 1 手（100 股）的成交金额和佣金。');
   }
 
   // 基准收益（买入持有）

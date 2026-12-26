@@ -148,3 +148,111 @@ it('对比中单个策略异常时，其余结果可用，错误行不能包含�
   ] } });
   expect(JSON.stringify(response.body)).not.toContain('SYNTHETIC_DETAIL_ONLY');
 });
+
+it('243 根行情复现：单次、策略对比和批量按含佣金的最大整手数成交，现金与费用逐笔守恒', async () => {
+  rows = bars([...flat(20), 11, 9.98, ...flat(221)]);
+  const single = await post('run', { strategy: 'breakout', initialCapital: 1000000 });
+  const compare = await post('compare', {
+    initialCapital: 1000000, strategies: [{ strategy: 'breakout' }, { strategy: 'ma_cross' }],
+  });
+  const batch = runParallelBacktest(rows, [{ type: 'boll' }, { type: 'ma_cross' }]);
+  const reports: engine.BacktestResult[] = [single.body.data, ...compare.body.data.results, ...batch];
+  for (const report of reports) {
+    const [buy, sell] = report.trades;
+    expect(report.totalDays).toBe(243);
+    expect(report.trades).toHaveLength(report.strategy === 'boll' ? 2 : 4);
+    expect(buy.quantity).toBe(90700);
+    expect(buy.price).toBeCloseTo(11.011, 10);
+    expect(buy.amount).toBeCloseTo(998697.7, 7);
+    expect(buy.commission).toBeCloseTo(299.60931, 7);
+    expect(buy.amount + buy.commission).toBeLessThanOrEqual(report.initialCapital);
+    expect((buy.quantity + 100) * buy.price * 1.0003).toBeGreaterThan(report.initialCapital);
+    const afterBuy = report.initialCapital - buy.amount - buy.commission;
+    expect(report.dailyPortfolio[20].cash).toBeCloseTo(afterBuy, 7);
+    expect(report.dailyPortfolio[20].cash).toBeCloseTo(1002.69069, 7);
+    expect(report.dailyPortfolio.every(day => day.cash >= 0)).toBe(true);
+    expect(sell.quantity).toBe(buy.quantity);
+    // 均线与布林带的买点相同，卖点按各自信号核对。
+    const soldAt = rows.findIndex(row => row.tradeDate === sell.date);
+    expect(soldAt).toBeGreaterThan(20);
+    expect(sell.price).toBeCloseTo(rows[soldAt].close * 0.999, 10);
+    expect(sell.commission).toBeCloseTo(sell.amount * (0.0003 + 0.001), 7);
+    const afterSell = afterBuy + sell.amount - sell.commission;
+    expect(report.dailyPortfolio[soldAt].cash).toBeCloseTo(afterSell, 7);
+    // 均线还有第二次买入与期末强平，按实际成交单独立重建资金账。
+    let balance = report.initialCapital;
+    for (const trade of report.trades) {
+      expect(trade.quantity % 100).toBe(0);
+      expect(trade.amount).toBeCloseTo(trade.price * trade.quantity, 7);
+      const rate = trade.type === 'buy' ? 0.0003 : 0.0013;
+      expect(trade.commission).toBeCloseTo(trade.amount * rate, 7);
+      if (trade.type === 'buy') {
+        expect(trade.amount + trade.commission).toBeLessThanOrEqual(balance);
+        expect((trade.quantity + 100) * trade.price * (1 + rate)).toBeGreaterThan(balance);
+      }
+      balance += (trade.type === 'buy' ? -trade.amount : trade.amount) - trade.commission;
+      expect(balance).toBeGreaterThanOrEqual(0);
+    }
+    expect(report.finalValue).toBeCloseTo(balance, 2);
+    if (report.strategy === 'boll') {
+      expect(soldAt).toBe(21);
+      expect(report.finalValue).toBe(904107.94);
+    }
+  }
+});
+
+const hundred = bars([...Array<number>(20).fill(90), 100, 89, ...flat(18)]);
+it.each([
+  [10003, 100, 0],
+  [10002.99, 0, 10002.99],
+  [10000, 0, 10000],
+  [20005.99, 100, 10002.99],
+  [20006, 200, 0],
+])('本金 %d 元按每手 10000 元、佣金 3 元下单', (initialCapital, quantity, cash) => {
+  const result = runBacktest(hundred, { type: 'boll', initialCapital, slippage: 0 });
+  expect(result.dailyPortfolio[20].position).toBe(quantity);
+  expect(result.dailyPortfolio[20].cash).toBeCloseTo(cash, 7);
+  if (!quantity) {
+    expect(result.trades).toEqual([]);
+    expect(result.warnings.join('')).toContain('佣金');
+    expect(result.finalValue).toBe(initialCapital);
+    expect(result.totalReturn).toBe(0);
+  } else {
+    expect(result.trades[0]).toMatchObject({ quantity, price: 100, amount: quantity * 100 });
+    expect(result.trades[0].commission).toBeCloseTo(quantity * 0.03, 7);
+  }
+});
+
+it('显式零佣金、零滑点保留原价及零买入费用，卖出印花税仍独立扣除', async () => {
+  rows = hundred;
+  const parameters = { commission: 0, slippage: 0 };
+  const compare = await post('compare', {
+    initialCapital: 10000, strategies: [{ strategy: 'breakout', parameters }, { strategy: 'ma_cross' }],
+  });
+  const direct = runBacktest(rows, { type: 'boll', ...parameters, initialCapital: 10000 });
+  for (const result of [direct, compare.body.data.results[0]]) {
+    expect(result.trades[0]).toMatchObject({ price: 100, quantity: 100, commission: 0 });
+    expect(result.dailyPortfolio[20].cash).toBe(0);
+    expect(result.trades[1].commission).toBeCloseTo(8.9, 7);
+    expect(result.finalValue).toBe(8891.1);
+  }
+});
+
+it.each([{ commission: -0.01 }, { commission: 1 }, { slippage: -0.1 }, { slippage: 1 }])(
+  '批量参数 %j 不能制造负成交成本或负卖出收入', invalid => {
+    expect(() => runBacktest(rows, { type: 'boll', ...invalid })).toThrow(/佣金|滑点/);
+  },
+);
+
+it.each([
+  [10.02, 551265.33, 55000],
+  [10.05, 261378.39, 26000],
+])('成交价 %d 元时恰够整手不能因浮点除法或乘法损失一手', (price, exact, shares) => {
+  const data = bars([...flat(20), price, 9.98, ...flat(18)]);
+  const buy = (cash: number) => runBacktest(data, { type: 'boll', initialCapital: cash, slippage: 0 });
+  const result = buy(exact);
+  expect(result.trades[0].quantity).toBe(shares);
+  expect(result.trades[0].amount + result.trades[0].commission).toBe(exact);
+  expect(result.dailyPortfolio[20].cash).toBe(0);
+  expect(buy(exact - 0.01).trades[0].quantity).toBe(shares - 100);
+});
