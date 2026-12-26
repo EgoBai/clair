@@ -356,27 +356,24 @@ function sum(values: (number | null)[]): number | null {
   return Number.isFinite(total) ? total : null;
 }
 
-/** 同股同日按原契约累加不同原因。重复原因或金额相同时，无法证明两笔独立。 */
+/** 同股同日按不同上榜原因逐行计入，金额相同不等于重复。原因相同或缺失时无法确认独立性。 */
 function detailTotals(rows: any[]) {
   const reasons = new Set<string>();
-  const amounts = new Set<string>();
   const invalid = (issue: string) => ({ buyTotal: null, sellTotal: null, netTotal: null, issue });
   const buys = [], sells = [], nets = [];
   for (const row of rows) {
     const buy = amount(row.BILLBOARD_BUY_AMT);
     const sell = amount(row.BILLBOARD_SELL_AMT);
     const net = amount(row.BILLBOARD_NET_AMT, true);
-    const reason = String(row.EXPLANATION ?? '').trim();
-    const key = JSON.stringify([buy, sell, net]);
-    if (reasons.has(reason) || amounts.has(key) || (rows.length > 1 && !reason)) {
-      return invalid('同股同日上榜原因或金额可能重复，无法确认合计');
+    const reason = typeof row.EXPLANATION === 'string' ? row.EXPLANATION.trim() : '';
+    if (reasons.has(reason) || (rows.length > 1 && !reason)) {
+      return invalid('同股同日上榜原因缺失或重复，无法确认合计');
     }
     // 原始金额单位为元。按分核对，容忍十进制小数的浮点误差，不据差额补缺。
     if (buy !== null && sell !== null && net !== null && Math.abs(buy - sell - net) >= 0.005) {
       return invalid('明细买卖额与披露净额不符');
     }
     reasons.add(reason);
-    amounts.add(key);
     buys.push(buy);
     sells.push(sell);
     nets.push(net);

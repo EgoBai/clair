@@ -13,6 +13,9 @@ const detail = {
   EXPLANATION: '原因甲', CLOSE_PRICE: 10, CHANGE_RATE: 0, TURNOVERRATE: 1,
   BILLBOARD_BUY_AMT: 300, BILLBOARD_SELL_AMT: 100, BILLBOARD_NET_AMT: 200,
 };
+const twoMillion = {
+  ...detail, BILLBOARD_BUY_AMT: 3_000_000, BILLBOARD_SELL_AMT: 1_000_000, BILLBOARD_NET_AMT: 2_000_000,
+};
 const overview = 'overview?date=' + date;
 const page = (data: unknown, meta = {}) => ({ data, ...meta });
 const buy = page([{ OPERATEDEPT_NAME: '合成席位', BUY: 120 }]);
@@ -93,13 +96,23 @@ describe('概览完整性', () => {
     expect(data.notes).toMatch(/不符|矛盾/);
   });
 
-  it.each([detail, { ...detail, EXPLANATION: '另一原因' }])('相同金额重复，无法排除重叠时不重复累加', async row => {
-    const data = await query(overview, page([detail, row]));
+  it('完全重复的两行不能把 200 万净额叠为 400 万，也不发布名次', async () => {
+    const data = await query(overview, page([twoMillion, { ...twoMillion }], { count: 2, pages: 1 }));
     expect(data).toMatchObject({
       dataSource: 'partial', totalStocks: 1, totalBuyAmount: null, totalSellAmount: null,
       totalNetAmount: null, topBuyStocks: [], topSellStocks: [],
     });
     expect(data.notes).toMatch(/重复|重叠/);
+  });
+
+  it('同股票因不同原因上榜，即使两行金额相同也各计一次', async () => {
+    const other = { ...twoMillion, EXPLANATION: '原因乙' };
+    const data = await query(overview, page([twoMillion, other], { count: 2, pages: 1 }));
+    expect(data).toMatchObject({
+      dataSource: 'eastmoney', totalStocks: 1, totalBuyAmount: 6_000_000, totalSellAmount: 2_000_000,
+      totalNetAmount: 4_000_000, buyDominantCount: 1, sellDominantCount: 0,
+      topBuyStocks: [{ symbol: code, reason: '原因甲', netAmount: 4_000_000 }],
+    });
   });
 
   it('不同原因不同金额按原约定累加，股票去重，保留相抵后的零', async () => {
@@ -178,8 +191,16 @@ describe.each([code + '.SZ', 'history/' + code])('个股及历史 %s', path => {
     expect(record(data)).toMatchObject({ symbol: code, buyTotal: 300, sellTotal: 200, netTotal: 100 });
   });
 
-  it('重复明细不重复累加，不牵连独立披露的席位', async () => {
-    const data = await query(path, page([detail, detail]));
+  it('同日不同原因上榜时分别计入 200 万，不影响席位自己的净额', async () => {
+    const data = await query(path, page([twoMillion, { ...twoMillion, EXPLANATION: '原因乙' }]));
+    expect(data.dataSource).toBe('eastmoney');
+    expect(record(data)).toMatchObject({
+      buyTotal: 6_000_000, sellTotal: 2_000_000, netTotal: 4_000_000, entries: [{ netAmount: 0 }],
+    });
+  });
+
+  it('完全重复的 200 万明细不重复累加，不牵连独立披露的席位', async () => {
+    const data = await query(path, page([twoMillion, { ...twoMillion }]));
     expect(data.dataSource).toBe('partial');
     expect(data.notes).toContain('重复');
     expect(record(data)).toMatchObject({ netTotal: null, buyTotal: null, sellTotal: null, entries: [{ netAmount: 0 }] });
