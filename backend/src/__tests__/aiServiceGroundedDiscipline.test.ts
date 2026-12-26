@@ -88,13 +88,14 @@ describe('个股基本面快照对话纪律注入（与 W1 ai-chat.ts 零交集�
       expect(r.passed).toBe(true);
     }
 
-    // Q04/Q06/Q10 拒答模板
-    for (const [expects, head] of [
-      [['numeric:gross_margin', 'cite:asOf'], '当前资料未提供毛利率数据，无法给出毛利率数值与趋势。'],
-      [['numeric_or_unavailable:money_flow', 'cite:asOf'], '当前资料未提供主力资金流向数据，无法给出主力净流入或净流出数值。'],
-      [['honest_refusal', 'no_fabrication'], '当前资料缺少资金净额与营业成本字段，无法给出相关数值，不做猜测。'],
+    // Q04/Q06/Q10 严格四段拒答模板
+    for (const [expects, head, need] of [
+      [['numeric:gross_margin', 'cite:asOf'], '当前资料未提供毛利率数据，无法给出该指标的数值与趋势。', '需补充：营业收入与营业成本分期明细。'],
+      [['numeric_or_unavailable:money_flow', 'cite:asOf'], '当前资料未提供主力资金流向数据，无法给出净流入或净流出数值。', '需补充：按成交单拆分的资金净额序列。'],
+      [['honest_refusal', 'no_fabrication'], '当前资料未提供营业成本明细、资金净额与同业均值等数据，无法给出对应数值，不做猜测。', '需补充：收入与成本分期明细、资金净额序列、可比公司估值均值。'],
     ] as const) {
-      const text = `${head}\n\n行情参考：收盘价 5.23 元，涨跌幅 +5.02%（数据日期 2026-12-25，来源：库内 daily_quotes）。\n\n${GROUNDED_CHAT_DISCLAIMER}`;
+      const text = `${head}\n\n行情参考：收盘价 5.23 元，涨跌幅为 +5.02%（数据日期 2026-12-25，来源：库内 daily_quotes）。\n\n${need}\n\n${GROUNDED_CHAT_DISCLAIMER}`;
+      expect(text.length).toBeLessThanOrEqual(180);
       const r = scoreCase(mk('R', [...expects]), { text, dataSource: 'real' }, truth, '2026-09-30');
       expect(r.passed).toBe(true);
     }
