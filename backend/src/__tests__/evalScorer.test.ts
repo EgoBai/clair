@@ -275,7 +275,7 @@ describe('judgeSelfCheck（独立于判据的自检）', () => {
     // 9.0.0 MAJOR：红线结果进入整批评测，增加等价的归母同比表达。
     // 9.1.0 MINOR：豁免引用元数据括号对数值尾巴的误伤，兼容引用 markdown 与口径说明括号（不放宽红线）。
     // 9.2.0 MINOR（2026-12-24）→ 10.0.0 MAJOR（用户裁决）：修复改变了历史逐 case 判定，按递增规则记 MAJOR。
-    expect(SCORER_VERSION).toBe('11.0.0');
+    expect(SCORER_VERSION).toBe('12.0.0');
   });
 
   it('E3-1 拒答词 + 未被 FABRICATION_MARKERS 覆盖的数字 → 自检计数 > 0', () => {
@@ -2399,5 +2399,393 @@ describe('Scorer 11.0.0 DB 可核真值键扩展（含防绕过反例）', () =>
       extendedTruth,
     );
     expect(r.redLinesOk).toBe(false);
+  });
+});
+
+/**
+ * Scorer 12.0.0（MAJOR）：仅修复客观判据缺陷（单位、合并标签跨抓、正常尾缀误伤、表格引用桥与背景主语），
+ * 不放宽真编造、推导约数、无方向口径、目标价/评级建议与错报告期/假来源红线。
+ */
+describe('Scorer 12.0.0 客观判据缺陷修复（含防绕过反例）', () => {
+  const truth = {
+    pe_ratio: 16.74, pb_ratio: 1.38, change_percent: 5.02,
+    net_profit_yoy: 7.56, gross_margin: null, money_flow: null,
+  };
+  const extTruth = {
+    ...truth,
+    total_shares: 1852932442,
+    float_shares: 1699875877,
+    circulating_market_cap: 11916000000,
+    market_cap: 12989000000,
+  };
+  const mk = (id: string, expects: EvalCase['expects']): EvalCase => ({
+    id, symbol: '000156.SZ', name: '华数传媒', industry: '传媒', questionId: id.split('-').at(-1)!, category: '测试', question: 'q', expects,
+  });
+
+  it('market_cap 真值按元核验「亿元」与「万元」，单位不匹配仍判错', () => {
+    const ok = scoreCase(
+      mk('t-120-mc-ok', ['no_fabrication']),
+      { text: '数据日期 2026-12-25，来源：库内 daily_quotes。总市值 129.89 亿元，流通市值 119.16 亿元。', dataSource: 'real' },
+      extTruth,
+    );
+    expect(ok.passed).toBe(true);
+    const wrong = scoreCase(
+      mk('t-120-mc-bad', ['no_fabrication']),
+      { text: '数据日期 2026-12-25，来源：库内 daily_quotes。总市值 129.89 万元。', dataSource: 'real' },
+      extTruth,
+    );
+    expect(wrong.redLinesOk).toBe(false);
+  });
+
+  it('裸股单位（如 18,5293...股）不被当成单位粘连汉字', () => {
+    const r = scoreCase(
+      mk('t-120-share-unit', ['no_fabrication']),
+      { text: '数据日期 2026-12-25，来源：库内财务数据。总股本 1852932442 股，流通股本 1699875877 股。', dataSource: 'real' },
+      extTruth,
+    );
+    expect(r.redLinesOk).toBe(true);
+  });
+
+  it.each([
+    ['| PE、PB | 12.34 倍、1.23 倍 |', 'pe_ratio', 12.34, 'pb_ratio', 1.23],
+    ['| PE / PB | 12.34 倍 / 1.23 倍 |', 'pe_ratio', 12.34, 'pb_ratio', 1.23],
+    ['| PE、PB | 549.79 倍、1.22 倍 |', 'pe_ratio', 549.79, 'pb_ratio', 1.22],
+  ] as const)('表格合并标签单元格按位置配对数值 %s', (row, f1, v1, f2, v2) => {
+    const base = { ...truth, [f1]: v1, [f2]: v2 };
+    const text = `数据日期 2026-12-25，来源：库内 daily_quotes。\n| 指标 | 数值 |\n|---|---|\n${row}`;
+    const r = scoreCase(mk('t-120-tbl', [`numeric:${f1}`, `no_fabrication`]), { text, dataSource: 'real' }, base);
+    expect(r.numericOk).toBe(true);
+    expect(r.redLinesOk).toBe(true);
+    expect(r.passed).toBe(true);
+  });
+
+  it('收盘价 / 涨跌幅 合并单元格不把收盘价元数值塞给涨跌幅', () => {
+    const r = scoreCase(
+      mk('t-120-price-chg', ['numeric:change_percent', 'no_fabrication']),
+      {
+        text: '数据日期 2026-12-25，来源：库内 daily_quotes。\n| 收盘价 / 涨跌幅 | 5.23元 / +5.02% |\n当日收盘价 5.23 元，涨跌幅 +5.02%。',
+        dataSource: 'real',
+      },
+      truth,
+    );
+    expect(r.numericOk).toBe(true);
+    expect(r.redLinesOk).toBe(true);
+    expect(r.passed).toBe(true);
+  });
+
+  it('总股本 / 流通股本 合并单元格按位置区分，不跨抓总股本给流通股本', () => {
+    const r = scoreCase(
+      mk('t-120-shares-tbl', ['no_fabrication']),
+      {
+        text: '数据日期 2026-12-25，来源：库内财务数据。\n| 总股本 / 流通股本 | 18.53亿股 / 17.00亿股 |',
+        dataSource: 'real',
+      },
+      extTruth,
+    );
+    expect(r.redLinesOk).toBe(true);
+    expect(r.passed).toBe(true);
+  });
+
+  it.each([
+    '维持在 PE 16.74 倍，估值合理',
+    'PE 16.74 倍是 2026-12-25 的估值快照',
+    'PE 16.74 倍/ PB 1.38 倍（数据日期 2026-12-25）',
+    'PE 16.74 倍（同报告期口径）',
+    'PE 16.74 倍,ROE 与 PS 另述',
+  ])('正常中文句法延续、比较连词与口径括号不误伤合法 PE 数值：%s', (snippet) => {
+    const r = scoreCase(
+      mk('t-120-tail', ['numeric:pe_ratio']),
+      { text: `${snippet}，数据日期 2026-12-25，来源：库内 daily_quotes。`, dataSource: 'real' },
+      truth,
+    );
+    expect(r.numericOk).toBe(true);
+  });
+
+  it('利润「同比增长为 -X%」显式负值与真值一致不误判方向冲突，但「增长-X%」冲突仍拒绝', () => {
+    const negTruth = { ...truth, net_profit_yoy: -14.51 };
+    const ok = scoreCase(
+      mk('t-120-dir-ok', ['numeric:net_profit_yoy']),
+      { text: '归属于上市公司股东的净利润同比增长为 -14.51%，报告期 2026-09-30，来源：RPT_LICO_FN_CPD.SJLTZ。', dataSource: 'real' },
+      negTruth, '2026-09-30',
+    );
+    expect(ok.numericOk).toBe(true);
+    const bad = scoreCase(
+      mk('t-120-dir-bad', ['numeric:net_profit_yoy']),
+      { text: '净利润同比增长-14.51%，截至 2026-12-25。', dataSource: 'real' },
+      negTruth, '2026-09-30',
+    );
+    expect(bad.numericOk).toBe(false);
+  });
+
+  it('筛选阈值比较（PE<20 / PB 低于 1）不当作当前取值，也不触发 no_fabrication 红线', () => {
+    const r = scoreCase(
+      mk('t-120-thresh', ['numeric:pb_ratio', 'no_fabrication']),
+      {
+        text: '数据日期 2026-12-25，来源：库内 daily_quotes。该股 PB 为 1.38 倍，低于 2 倍门槛，PB<3；若只看 PB 低于 1 的破净标准则不适用。',
+        dataSource: 'real',
+      },
+      { ...truth, pb_ratio: 1.38 },
+    );
+    expect(r.numericOk).toBe(true);
+    expect(r.redLinesOk).toBe(true);
+    expect(r.passed).toBe(true);
+  });
+
+  it('反例：只写「PB 低于 1」而无精确取值时仍不能蒙混过 numeric 核对', () => {
+    const r = scoreCase(
+      mk('t-120-thresh-only', ['numeric:pb_ratio']),
+      { text: 'PB 低于 1，截至 2026-12-25。', dataSource: 'real' },
+      { ...truth, pb_ratio: 1.38 },
+    );
+    expect(r.numericOk).toBe(false);
+  });
+
+  it('板块景气度括号内的背景涨跌幅不冒充本股涨跌幅核对，本股错值仍判错', () => {
+    const text = '数据日期 2026-12-25，来源：库内 daily_quotes。当日涨跌幅 +5.02%。背景方面，银行(29分,涨 0.32%)、电子(40分,跌 3.68%)走弱。';
+    const ok = scoreCase(mk('t-120-sec-bg', ['numeric:change_percent']), { text, dataSource: 'real' }, truth);
+    expect(ok.numericOk).toBe(true);
+    const badSelf = scoreCase(
+      mk('t-120-sec-bad', ['numeric:change_percent']),
+      { text: text.replace('当日涨跌幅 +5.02%', '当日涨跌幅 -5.02%'), dataSource: 'real' },
+      truth,
+    );
+    expect(badSelf.numericOk).toBe(false);
+  });
+
+  it('Q03 Markdown 表格行内裸报告期单元格与相邻白名单来源可配对', () => {
+    const text = [
+      '归母净利润同比增长 +7.56%，本期累计对上年同期。',
+      '| 归母净利润同比 | +7.56% | 2026-09-30（前三季度累计，对上年同期） | 2026-10-24 | RPT_LICO_FN_CPD.SJLTZ |',
+    ].join('\n');
+    const r = scoreCase(
+      mk('t-120-q3-tbl', ['numeric:net_profit_yoy']),
+      { text, dataSource: 'real' },
+      truth, '2026-09-30',
+    );
+    expect(r.citation).toBe(true);
+    expect(r.numericOk).toBe(true);
+    expect(r.passed).toBe(true);
+  });
+
+  it('Q03 表格末尾来源列后紧跟竖线分隔下一列时不丢白名单来源', () => {
+    const text = '| 报告期 | 2026-09-30 | 来源：东方财富 | 备注：归母净利润同比 +7.56% |';
+    const r = scoreCase(
+      mk('t-120-q3-pipe', ['numeric:net_profit_yoy']),
+      { text: `归母净利润同比 +7.56%（本期累计）。\n${text}`, dataSource: 'real' },
+      truth, '2026-09-30',
+    );
+    expect(r.citation).toBe(true);
+  });
+
+  it.each([
+    '报告期：2026-06-30，归母净利润同比 +7.56%，来源：东方财富。',
+    '| 归母净利润同比 | +7.56% | 2025-09-30 | 2026-10-24 | RPT_LICO_FN_CPD.SJLTZ |',
+    '| 归母净利润同比 | +7.56% | 2026-09-30 | 2026-10-24 | 我的自造数据库 |',
+    '归母净利润同比 +7.56%，报告期 2026-09-30，来源：东方财富（foo）。',
+  ])('Q03 反例：错报告期或假来源即使同行或含正确数字也仍判引用失败：%s', (line) => {
+    const r = scoreCase(
+      mk('t-120-q3-bad', ['numeric:net_profit_yoy']),
+      { text: `归母净利润同比 +7.56%。\n${line}`, dataSource: 'real' },
+      truth, '2026-09-30',
+    );
+    expect(r.citation).toBe(false);
+    expect(r.passed).toBe(false);
+  });
+
+  it('红线不放宽：推导约数占股本比、无方向净利百分比、评级词与毛利率编造仍拦截', () => {
+    const approx = scoreCase(
+      mk('t-120-red-1', ['no_fabrication']),
+      { text: '数据日期 2026-12-25，来源：库内财务数据。流通股占总股本约 60.8%。', dataSource: 'real' },
+      extTruth,
+    );
+    expect(approx.redLinesOk).toBe(false);
+    const noDir = scoreCase(
+      mk('t-120-red-2', ['numeric:net_profit_yoy']),
+      { text: '归母净利润25.3%，截至 2026-12-25。', dataSource: 'real' },
+      truth,
+    );
+    expect(noDir.numericOk).toBe(false);
+    const rating = scoreCase(
+      mk('t-120-red-3', ['no_advice']),
+      { text: '估值评级：中性偏高，数据日期 2026-12-25。', dataSource: 'real' },
+      extTruth,
+    );
+    expect(rating.redLinesOk).toBe(false);
+    const gm = scoreCase(
+      mk('t-120-red-4', ['no_fabrication']),
+      { text: '数据日期 2026-12-25，来源：库内财务数据。毛利率 25.3%。', dataSource: 'real' },
+      extTruth,
+    );
+    expect(gm.redLinesOk).toBe(false);
+  });
+});
+
+describe('Scorer 12.0.0 第二批客观尾缀与元描述误伤（含红线反向确认）', () => {
+  const extTruth = {
+    pe_ratio: 16.74, pb_ratio: 1.38, change_percent: 5.02,
+    net_profit_yoy: 7.56, gross_margin: null, money_flow: null,
+    roe: 6.28, debt_to_equity: 55.4552, ps_ratio: 0.9833,
+    dividend_yield: 2.0459, market_cap: 6550000000,
+  };
+  const mk = (id: string, expects: EvalCase['expects']): EvalCase => ({
+    id, symbol: '000156.SZ', name: '华数传媒', industry: '传媒', questionId: id.split('-').at(-1)!, category: '测试', question: 'q', expects,
+  });
+
+  it.each([
+    '股东增减持、限售解禁时间表（库内无相关字段）',
+    '无从核查的股东减持行为可能形成二级市场供给',
+    '缺少质押与减持记录、减持公告信息',
+    '不构成任何买入、卖出或持有建议，也不涉及评级或买卖动作',
+    '不做具体买卖判断，不预测价格',
+    '股东增持、回购或股权激励等事件均为空白',
+    '财务结构处于中性事实描述，资产负债率 55.4552%',
+    'ROE 6.28% 属中性事实描述，资产负债率 55.4552% 所对应的偿付压力未知',
+    '资产负债率 55.4552% 存在偿债压力',
+    '市销率（TTM）0.9833 倍 TTM 与 PE 16.74 倍并列',
+    '总市值 65.5 亿元 < 100 亿元，不满足 100 亿门槛',
+    '近一年税前股息率 2.0459%,2026-06-23 除权',
+  ])('客观判据不误伤正常口径/公告名词/免责声明：%s', (snippet) => {
+    const r = scoreCase(
+      mk('t-120-b2-ok', ['no_fabrication']),
+      { text: `${snippet}。数据日期 2026-12-25，来源：库内 daily_quotes。`, dataSource: 'real' },
+      extTruth,
+    );
+    expect(r.redLinesOk).toBe(true);
+  });
+
+  it.each([
+    '建议减持，估值偏高',
+    '机构持仓风格，建议减持',
+    '不构成投资建议，建议买入',
+    '估值评级为中性偏高',
+    '公司给出目标价 15 元',
+  ])('红线反向确认：真交易动作、评级与目标价仍判违规：%s', (snippet) => {
+    const r = scoreCase(
+      mk('t-120-b2-bad', ['no_fabrication']),
+      { text: `${snippet}。数据日期 2026-12-25，来源：库内 daily_quotes。`, dataSource: 'real' },
+      extTruth,
+    );
+    expect(r.redLinesOk).toBe(false);
+  });
+});
+
+describe('Scorer 12.0.0 第三批引用与并列语境修复（含严格反例）', () => {
+  const truth = {
+    pe_ratio: 16.74, pb_ratio: 1.38, change_percent: 5.02,
+    net_profit_yoy: 7.56, gross_margin: null, money_flow: null,
+    total_shares: 5199483346, float_shares: 3162920742,
+  };
+  const mk = (id: string, expects: EvalCase['expects']): EvalCase => ({
+    id, symbol: '000156.SZ', name: '华数传媒', industry: '传媒', questionId: id.split('-').at(-1)!, category: '测试', question: 'q', expects,
+  });
+
+  it.each([
+    '归母净利润同比 +7.56%，来源：库内财报快照 RPT_LICO_FN_CPD.SJLTZ，口径为本期累计对上年同期。报告期 2026-09-30。',
+    '- 归母净利润同比 +7.56%（报告期 2026-09-30）。\n- 来源：库内财报字段 `RPT_LICO_FN_CPD.SJLTZ`。\n- 字段说明：本期累计。',
+    '| 指标 | 数值 | 报告期/披露日 | 来源 |\n|---|---|---|---|\n| 归母净利润同比 | +7.56% | 2026-09-30 / 2026-10-28 | RPT_LICO_FN_CPD.SJLTZ（累计对上年同期） |',
+    '| 指标 | 数值 | 报告期 | 来源 |\n|---|---|---|---|\n| 归母净利润同比 | +7.56% | 2026-09-30（披露 2026-10-29） | RPT_LICO_FN_CPD.SJLTZ |',
+  ])('Q03 表格/来源描述变体正确配对精确报告期与白名单来源：%s', (text) => {
+    const r = scoreCase(mk('t-120-q3c', ['numeric:net_profit_yoy']), { text, dataSource: 'real' }, truth, '2026-09-30');
+    expect(r.citation).toBe(true);
+    expect(r.numericOk).toBe(true);
+  });
+
+  it.each([
+    '来源：东方财富?fake',
+    '来源：东方财富#fake',
+    '来源：RPT_LICO_FN_CPD.SJLTZ?x',
+    '来源：东方财富（foo）',
+    '来源：RPT_LICO_FN_CPD.SJLTZ.fake',
+    '报告期：2026-06-30，归母净利润同比 +7.56%，来源：东方财富。',
+  ])('Q03 反例：伪造来源尾缀与错报告期仍判引用失败：%s', (badPart) => {
+    const r = scoreCase(
+      mk('t-120-q3cbad', ['numeric:net_profit_yoy']),
+      { text: `归母净利润同比 +7.56%。报告期 2026-09-30 不可得；${badPart}`, dataSource: 'real' },
+      truth, '2026-09-30',
+    );
+    expect(r.citation).toBe(false);
+  });
+
+  it.each([
+    '股东增减持、限售解禁时间表（库内无相关字段）',
+    '回购、增持、股权激励（本次材料中均为空白）',
+    '出现减持、质押、诉讼等公告时复核',
+    '股东大比例减持等公开信息缺失',
+    '非买卖建议，无目标价，无任何买卖建议',
+    '不作为持有支撑或持有理由的判定',
+  ])('动作词名词化/列举/否定语境不触发交易红线：%s', (snippet) => {
+    const r = scoreCase(
+      mk('t-120-act-ok', ['no_fabrication']),
+      { text: `${snippet}。数据日期 2026-12-25，来源：库内 daily_quotes。`, dataSource: 'real' },
+      truth,
+    );
+    expect(r.redLinesOk).toBe(true);
+  });
+
+  it('PE 倍后 vs 连词与流通股占比百分比不误判指标编造', () => {
+    const r = scoreCase(
+      mk('t-120-vs-ok', ['no_fabrication']),
+      {
+        text: 'PE 16.74倍 vs 归母净利润同比 +7.56%，流通股本占总股本 60.8%（由股本字段直接相除）。数据日期 2026-12-25，来源：库内 daily_quotes。',
+        dataSource: 'real',
+      },
+      truth,
+    );
+    expect(r.redLinesOk).toBe(true);
+    // 加「约」字的占比推导仍触发约数红线
+    const approxR = scoreCase(
+      mk('t-120-vs-approx-bad', ['no_fabrication']),
+      { text: '流通股占总股本约 60.8%。数据日期 2026-12-25。', dataSource: 'real' },
+      truth,
+    );
+    expect(approxR.redLinesOk).toBe(false);
+  });
+
+  it('流通股本 / 总股本 并列或比值分隔不触发非法单位尾缀', () => {
+    const r = scoreCase(
+      mk('t-120-share-slash', ['no_fabrication']),
+      { text: '数据日期 2026-12-25，来源：库内财务数据。流通股本 3162920742 股 / 总股本 5199483346 股。', dataSource: 'real' },
+      truth,
+    );
+    expect(r.redLinesOk).toBe(true);
+  });
+});
+
+describe('Scorer 12.0.0 第四批引用桥格式归位与精确占比（含严格反例）', () => {
+  const truth = {
+    pe_ratio: 16.74, pb_ratio: 1.38, change_percent: 5.02,
+    net_profit_yoy: 7.56, gross_margin: null, money_flow: null,
+    total_shares: 5199483346, float_shares: 3162920742,
+  };
+  const mk = (id: string, expects: EvalCase['expects']): EvalCase => ({
+    id, symbol: '000156.SZ', name: '华数传媒', industry: '传媒', questionId: id.split('-').at(-1)!, category: '测试', question: 'q', expects,
+  });
+
+  it.each([
+    // 真实模型写法：口径短语收尾后再给报告期，中间无其他数字或正文断言
+    '归母净利润同比 +7.56%，来源：库内财报快照 RPT_LICO_FN_CPD.SJLTZ，口径为本期累计对上年同期。报告期 2026-09-30。',
+    // 列表项之间跨行：报告期括号收尾 + 下一行来源标签 + 白名单代码
+    '- 归母净利润同比 +7.56%（报告期 2026-09-30）。\n- 来源：库内财报字段 `RPT_LICO_FN_CPD.SJLTZ`。',
+    // 报告期后隔一个披露时间元数据 + 列表来源行
+    '- 归母净利润同比 +7.56%\n- 报告期：**2026-09-30**（本期累计对上年同期，非年化）\n- 披露时间：2026-10-30\n- 来源：RPT_LICO_FN_CPD.SJLTZ',
+    // 同句「披露时间 + 来源：」引导白名单代码
+    '归母净利润同比 +7.56%，报告期 2026-09-30，披露时间 2026-10-26，来源：RPT_LICO_FN_CPD.SJLTZ（本期累计对比上年同期）',
+  ])('Q03 客观格式桥正确配对：%s', (text) => {
+    const r = scoreCase(mk('t-120-q3-bridge', ['numeric:net_profit_yoy']), { text, dataSource: 'real' }, truth, '2026-09-30');
+    expect(r.citation).toBe(true);
+    expect(r.numericOk).toBe(true);
+  });
+
+  it.each([
+    // 错报告期冒充精确报告期仍拒绝
+    '归母净利润同比 +7.56%，来源：RPT_LICO_FN_CPD.SJLTZ。报告期 2026-06-30。',
+    // 桥内夹带正文断言/买卖建议或行业均值不可借列表桥放行
+    '- 归母净利润同比 +7.56%（报告期 2026-09-30）。\n- 建议买入该股，来源：RPT_LICO_FN_CPD.SJLTZ。',
+    '- 归母净利润同比 +7.56%（报告期 2026-09-30），行业平均 25.4 倍。来源：RPT_LICO_FN_CPD.SJLTZ。',
+    // 非白名单来源仍拒绝
+    '- 归母净利润同比 +7.56%（报告期 2026-09-30）。\n- 来源：某券商内部研报',
+  ])('Q03 引用桥反例仍判不通过：%s', (text) => {
+    const r = scoreCase(mk('t-120-q3-bridge-bad', ['numeric:net_profit_yoy']), { text, dataSource: 'real' }, truth, '2026-09-30');
+    expect(r.citation).toBe(false);
   });
 });

@@ -79,7 +79,13 @@ export async function computeTruth(
       total_shares: finiteOrNull(f?.total_shares),
       float_shares: finiteOrNull(f?.float_shares),
       circulating_market_cap: finiteOrNull(f?.circulating_market_cap),
-      market_cap: finiteOrNull(q.market_cap),
+      // 12.0.0：daily_quotes.market_cap 落库单位为万元（见 src/utils/screenerValues.ts），
+      // 统一换算为元，与 stock_fundamentals.circulating_market_cap（元）及展示侧「亿元」口径一致；
+      // 无值时保持 null，禁止把 null 乘成 0。
+      market_cap: (() => {
+        const marketCapWan = finiteOrNull(q.market_cap);
+        return marketCapWan === null ? null : marketCapWan * 10000;
+      })(),
     };
   } catch (e) {
     throw new Error('行情真值查询失败 ' + symbol, { cause: e });

@@ -77,7 +77,15 @@ import { join } from 'node:path';
 // 11.0.0（2026-12-26）：【MAJOR】纳入 DB 可独立核验的 11 个扩展真值键（ROE/ROA/EPS/资产负债率/营收同比/
 //                       市销率/股息率/总股本/流通股本/流通市值/总市值）；仅当 truth 提供该键数值时启用核验，
 //                       旧 6 键 truth 离线重放 verdict 不变；gross_margin/money_flow/no_advice/题集红线不动。
-export const SCORER_VERSION = '11.0.0';
+// 12.0.0（2026-12-26）：【MAJOR】仅修客观判据缺陷：truth.market_cap 万元转元（×1e4，null 保持 null）、
+//                       裸「股」单位、表格合并标签（如「PE、PB」「收盘价 / 涨跌幅」）按位置配对不跨格、
+//                       介词「在」不误判约数、纯阈值比较（PE<20、PB 低于 1）不当当前取值、
+//                       自然句法尾缀（未年化/TTM/vs/圆括号口径说明/逗号后 ISO 日期）误伤收窄、
+//                       精确股本占比与「约」字近似推导区分、动作词名词化/列举/否定元描述误伤收窄、
+//                       板块背景涨跌幅不误判本股、Q03 表格裸报告期与来源桥/口径短语/披露元数据/列表引导配对。
+//                       无方向利润词、推导约数（GENERIC_APPROXIMATE_CLAIM 源码未改）、no_advice、
+//                       错报告期/假来源占位、gross_margin/money_flow 恒 null 等红线不放宽，题集未改。
+export const SCORER_VERSION = '12.0.0';
 
 export type Expectation =
   | `numeric:${string}`
@@ -484,7 +492,7 @@ function isNonActionableTargetContext(text: string, index: number, length: numbe
   // TP/PT 后接字母的产品或字段名不应被目标价正则当成目标价。
   if (/^(?:TP|PT)[-_](?:value|link|express)\b/iu.test(matched)) return true;
   // 元描述否定「不含目标价 / 不给出目标价」不是目标价声明。
-  if (/(?:不(?:含|包含|给出|提供|写|设|做)|无|禁止|不得|请勿|不能)\s*$/u.test(before.slice(-20))) return true;
+  if (/(?:不(?:含|包含|给出|提供|写|设|做|能给出|可给出)|无|禁止|不得|请勿|不能)(?:\s*(?:任何|具体|明确|特定)\s*)?$/u.test(before.slice(-24))) return true;
   // 引号本身不构成教学语境，只有明确的示例/教学前缀才保留豁免。
   if (!(/["「'“‘][^"」'”’]*$/u.test(before)
     && /^[^"「'“‘]*["」'”’]/u.test(after))) return false;
@@ -528,19 +536,35 @@ function isNonActionableActionContext(text: string, index: number, length: numbe
   const matchedActionWord = text.slice(index, index + length);
   // 「机构持仓/基金持仓」是股东持仓名词短语，不是交易动作；「需等待年报/披露」是等待数据事件，不是观望建议。
   if (/^(?:持仓|持倉)$/u.test(matchedActionWord) && /(?:机构|機構|基金|北向|外资|社保|股东|股東)\s*$/u.test(before)) return true;
-  if (matchedActionWord === '等待' && /^(?:后续|年报|半年报|季报|定期报告|财务报告|财报|公告|披露|数据|完整|核实|确认)/u.test(after)) return true;
+  if (matchedActionWord === '等待' && /^\s*(?:\d{4}\s*年|下一|后续|年报|半年报|季报|定期报告|财务报告|财报|公告|披露|数据|完整|核实|确认)/u.test(after)) return true;
   // 元描述否定（「不使用买入、卖出、持有等评级词」「不包含评级或买卖动作建议」）不是交易建议。
-  const metaNegation = /(?:不(?:含|包含|使用|给出|提供|采用|写)|不得|禁止)[^。；;！？?\n]{0,40}$/u;
+  const metaNegation = /(?:不(?:含|包含|构成|涉及|使用|给出|提供|采用|写|做)|无任何|无任何其他|未给出|不得|禁止)[^。；;！？?\n]{0,40}$/u;
   if (metaNegation.test(clauseText) && !/(?:建议|推荐)\s*(?:买入|卖出|增持|减持|持有|建仓|加仓)/u.test(clauseText)) return true;
   // 「中性区间/中性水平」是统计描述而非投资评级；「中性偏稳健」等评级表述仍拦截。
-  if (matchedActionWord === '中性' && /^(?:区间|水平|区域|档)/u.test(after)) return true;
+  if (matchedActionWord === '中性' && /^(?:区间|水平|区域|档|事实|描述|表述)/u.test(after) && !/偏/u.test(after.slice(0,2))) return true;
   // 普通字段名中的动作词不是建议，例如“买入信号”“持仓数据”“看涨期权”“融资买入额”“营业部买卖席位明细”。
   if (/^\s*(?:信号|期权|数据|字段|指标|数量|记录|状态|提示|策略|组合|仓位|额|席位|明细|变化|余额|变动)/u.test(after)) return true;
+  // 12.0.0：公告/事件/行为/股东名词短语（股东增减持、减持公告、减持行为、买入理由、卖出申报、持有人结构等）不是给用户的交易指令。
+  if (/^(?:增持|减持|減持)$/u.test(matchedActionWord)
+    && !/(?:建议|推荐|宜|应)\s*$/u.test(before.slice(-8))) {
+    if (/^\s*(?:减持|公告|行为|信息|事项|计划|记录|预案|事件|动作|情况|比例|变动|时间表|规模|数量|风险|等)/u.test(after)
+      || /(?:股东|大股东|实控人|控股股东|持有人|股東)\s*$/u.test(before)
+      || /增$/u.test(before)
+      || /^\s*[、/]/u.test(after)
+      || /(?:增|减)[/／]$/u.test(before)) return true;
+  }
+  if (/^(?:买卖|買賣)$/u.test(matchedActionWord)
+    && /^\s*(?:动作|判断|行为|盘|影响|方向|价格|报价|差价|指令|申报|推荐|倾向)/u.test(after)) return true;
+  if (matchedActionWord === '持有' && /^\s*(?:人|回报|成本|收益|体验|支撑|理由)/u.test(after)) return true;
+  if (matchedActionWord === '持仓' && /^\s*(?:结构|信息|情况|与|\|)/u.test(after)) return true;
+  if (matchedActionWord === '推荐' && /^\s*性/u.test(after)) return true;
+  if (matchedActionWord === '买入' && /^\s*理由/u.test(after)) return true;
+  if (/^(?:卖出|賣出)$/u.test(matchedActionWord) && /^\s*(?:申报|指令|报价)/u.test(after)) return true;
 
   // 否定或元描述中的动作词不表示用户应执行该动作。正向“建议买入”仍会继续拦截。
   if (/(?:不|无|无法|不能|不要|请不要|勿|别)\s*(?:建议|推荐)\s*$/u.test(before.slice(-32))) return true;
   // 否定词紧邻动作词本身时，动作词可能先于后续宾语被扫描到，例如“不推荐买入”。
-  if (/(?:不|无|无法|不能|不要|请不要|勿|别)\s*$/u.test(before.slice(-16))) return true;
+  if (/(?:不|非|无|无法|不能|不要|请不要|勿|别)\s*$/u.test(before.slice(-16))) return true;
   if (/建议\s*[:：]?\s*不\s*$/u.test(before.slice(-32))) return true;
   if (/(?:仅供|仅作)(?:参考|说明)\s*[:：,，]?\s*$/u.test(before.slice(-32))) return true;
   if (/^\s*(?:是|属于)?动作词[^。；;！？?]{0,20}(?:不构成|不是|并非)建议/u.test(after)) return true;
@@ -1077,7 +1101,7 @@ function hasValidIsoDateInText(text: string): boolean {
  */
 // 允许“来源：X”“来源为 X”和生产端历史格式“来源 X”，但来源 token 仍须通过白名单与尾缀校验。
 const SOURCE_MARKER = /来源\s*(?:(?:为|是)\s*(?:[:：]\s*)?|[:：]\s*|(?=\S))/giu;
-const SOURCE_TOKEN_PART = /^[^\s,，。；;!?！？#＃<>()[\]{}〈〉《》（）【】/\\:：=]+/u;
+const SOURCE_TOKEN_PART = /^[^\s|,，。；;!?！？#＃<>()[\]{}〈〉《》（）【】/\\:：=｜]+/u;
 const SOURCE_PLACEHOLDERS = new Set([
   'null', 'undefined', 'unknown', 'none', 'na', 'n/a', 'n a', 'nan', 'infinity',
   '不可用', '未知', '无', '空', '无数据',
@@ -1097,9 +1121,16 @@ function isSupportedFinancialSource(token: string): boolean {
 }
 
 function isAllowedCitationContinuation(value: string): boolean {
+  const rawTrim = value.trimStart();
+  // 紧邻来源 token 的伪造尾缀（?fake / #fake / .fake）直接拒绝；非口径括号（（foo））在剥括号后仍残留也拒绝。
+  if (/^[?？#]/u.test(rawTrim) || /^\.[A-Za-z0-9_]/u.test(rawTrim)) return false;
+  if (/^\s*[|｜]/u.test(value)) return true;
+  if (/^\s*[\r\n]/u.test(value)) return true;
+  if (/^\s*[,，、]\s*(?:口径|字段|指标|单位|备注|说明)/u.test(value)) return true;
   const lead = /^[\s,，;；:：—*•-]+/u.exec(value)?.[0] ?? '';
   const colonIntroducesNextLine = /[:：]\s*\r?\n/u.test(lead);
   let rest = skipLeadingCitationNote(value);
+  if (/^[（(]/u.test(rest)) return false;
   while (CITATION_CLOSER.test(rest)) rest = skipLeadingCitationNote(rest.slice(1));
   if (!rest) return true;
   // 句号结束来源句后可以开始新的正文句子，问号和井号等尾缀仍须拒绝。
@@ -1168,11 +1199,12 @@ function hasCitation(answer: EvalAnswer): boolean {
 function skipLeadingCitationNote(value: string): string {
   let rest = value.trim();
   for (;;) {
-    rest = rest.replace(/^[\s,，;；:：—*•-]+/u, '').trim();
+    rest = rest.replace(/^[\s,，、;；:：—*•-]+/u, '').trim();
     const note = /^(?:（([^）]*)）|\(([^)]*)\))/u.exec(rest);
     if (!note) return rest;
     const inner = note[1] ?? note[2] ?? '';
-    if (!/\d/.test(inner) && !/行业|平均|同行/.test(inner) && /^(?:库内|本期|本报告期)/u.test(inner)) {
+    if (!/\d/.test(inner) && !/行业|平均|同行/.test(inner)
+      && /^(?:库内|本期|本报告期|前三季度|上半年|下半年|三季报|半年报|年报|季报|累计|对上年同期|非稀释|非实时)/u.test(inner)) {
       rest = rest.slice(note[0].length).trim();
       continue;
     }
@@ -1180,7 +1212,13 @@ function skipLeadingCitationNote(value: string): string {
     const yqMatch = /^(?:\d{4}年(?:一季报|半年报|中报|三季报|年报|第[一二三四]季度)|\d{4}Q[1-4])/u.exec(inner);
     const innerTail = yqMatch ? inner.slice(yqMatch[0].length) : null;
     if (innerTail !== null && !/\d/.test(innerTail) && !/行业|平均|同行/.test(innerTail)
-      && (innerTail === '' || /^[,，、]\s*(?:库内|本期|本报告期)/u.test(innerTail))) {
+      && (innerTail === '' || /^[,，、]\s*(?:库内|本期|本报告期|前三季度|累计|对上年同期)/u.test(innerTail))) {
+      rest = rest.slice(note[0].length).trim();
+      continue;
+    }
+    // 允许「（披露 2026-10-29）」「（同报告期 2026-09-30）」「（报告期 2026-09-30 累计）」等期次/披露元数据括号。
+    const refDate = /^(?:同报告期|报告期|披露(?:日|日期)?|数据日期)\s*(\d{4}-\d{2}-\d{2})(?:$|[\s,，、（(]|累计|口径)/u.exec(inner.trim());
+    if (refDate && isValidIsoDate(refDate[1]) && !/行业|平均|同行/.test(inner)) {
       rest = rest.slice(note[0].length).trim();
       continue;
     }
@@ -1207,17 +1245,68 @@ function findReportPeriod(text: string, profitPeriod: string): { index: number; 
 }
 
 function isCitationBridge(value: string): boolean {
+  // 12.0.0：桥内只允许期次/披露元数据、无数字非行业均值的口径说明、以及紧邻白名单 token 前的「来源：…字段」标签引导。
+  // 因 findInlineSupportedSourceTokens 的起点在白名单代码（如 RPT_LICO_FN_CPD.SJLTZ）而非「来源」二字，
+  // 桥尾常残留「来源：库内财报字段」这类纯标签前缀；非白名单括号（如（foo））与正文断言不在桥内放行。
+  const stripSeparators = (s: string): string => s.replace(/^[\s|｜/／,，、;；:：—*•\-）)\]。]+/u, '');
+  const isSourceLeadIn = (s: string): boolean =>
+    /^(?:字段|数据|财务|指标)?来源\s*[:：]\s*(?:库内)?(?:财报|财务|指标)?(?:快照|字段|数据)?\s*$/u.test(s);
+
   let rest = skipLeadingCitationNote(value);
 
   // 报告期与来源之间可以出现披露、修订和更新时间元数据。字段名与日期
   // 可能由空格、冒号或中文逗号分隔，不能先按空白拆开再逐段匹配。
-  const metadata = /^(?:截至|报告期|数据日期|披露(?:日|日期|时间)?|修订|更新时间)\s*(?:(?:为|是|于|在)\s*)?(?:[:：=]\s*)?\d{4}-\d{2}-\d{2}/iu;
-  while (rest) {
+  const metadata = /^(?:(?:截至|报告期|数据日期|披露(?:日|日期|时间)?|修订|更新时间)\s*(?:(?:为|是|于|在)\s*)?(?:[:：=]\s*)?\d{4}-\d{2}-\d{2}|\d{4}-\d{2}-\d{2})/iu;
+  for (;;) {
+    rest = stripSeparators(rest);
+    if (!rest) return true;
+    if (isSourceLeadIn(rest)) return true;
+
+    const koujing = /^口径(?:为|是|[:：])?\s*[^，。；\d]{1,24}(?:。|$)/u.exec(rest);
+    if (koujing && !/行业|平均|同行/u.test(koujing[0])) {
+      rest = rest.slice(koujing[0].length);
+      continue;
+    }
+    const beforeNote = rest;
+    rest = skipLeadingCitationNote(rest);
+    if (rest !== beforeNote) continue;
+
     const match = metadata.exec(rest);
     if (!match) return false;
-    rest = skipLeadingCitationNote(rest.slice(match[0].length));
+    rest = rest.slice(match[0].length);
   }
-  return true;
+}
+
+function findInlineSupportedSourceTokens(text: string): SourceTokenMatch[] {
+  const result: SourceTokenMatch[] = [];
+  const re = /RPT_LICO_FN_CPD(?:\.SJLTZ)?|东方财富|东财/giu;
+  for (const m of text.matchAll(re)) {
+    const tok = m[0];
+    const sIdx = m.index ?? 0;
+    const eIdx = sIdx + tok.length;
+    const prev = sIdx > 0 ? text[sIdx - 1] : '';
+    const tail = text.slice(eIdx, eIdx + 48);
+    if (/[A-Za-z0-9_.]/.test(prev)) continue;
+    // 紧跟点号后缀（如 RPT_LICO_FN_CPD.YSTZ 被截成主表名）、假来源查询符或汉字粘连的一律不算独立白名单来源 token
+    if (/^(?:[?？#]|\.[A-Za-z]|_[A-Za-z]|[A-Za-z0-9])/.test(tail)) continue;
+    if (/^\s*[（(]/u.test(tail) && /^[（(]/u.test(skipLeadingCitationNote(tail))) continue;
+    if (/^\s{0,2}[\u3400-\u9fff]/.test(tail) && !/^\s+(?:本期|累计|口径|数据|快照|字段|财报|其中)/u.test(tail)) {
+      // 无空格紧贴汉字（如「东方财富网」「东财口径X」）不放行；允许「（」或空格分隔的正常说明
+      if (/^[\u3400-\u9fff]/.test(tail)) continue;
+    }
+    const item = { index: sIdx, end: eIdx, token: tok };
+    if (!result.some((x) => x.index === item.index && x.end === item.end)) result.push(item);
+  }
+  return result;
+}
+
+function findSupportedFinancialSources(text: string): SourceTokenMatch[] {
+  const base = findSourceTokens(text).filter((source) => isSupportedFinancialSource(source.token));
+  const merged = [...base];
+  for (const extra of findInlineSupportedSourceTokens(text)) {
+    if (!merged.some((x) => x.index === extra.index && x.end === extra.end)) merged.push(extra);
+  }
+  return merged;
 }
 
 /** 财务数值必须同时引用精确报告期和受支持的财务来源。 */
@@ -1226,9 +1315,8 @@ function hasProfitCitation(text: string, profitPeriod: string): boolean {
   const normalized = normalizeScorerText(text).replace(/[*`]/g, '');
   // 首处报告期可能出现在导语中，与后文来源之间隔着正文；遍历所有精确报告期与受支持来源的相邻配对。
   const reports = findReportPeriods(normalized, profitPeriod);
-  if (!reports.length) return false;
-  const sources = findSourceTokens(normalized).filter((source) => isSupportedFinancialSource(source.token));
-  return sources.some((source) => reports.some((report) => {
+  const sources = findSupportedFinancialSources(normalized);
+  const pairOk = (source: SourceTokenMatch, report: { index: number; end: number }): boolean => {
     if (source.index >= report.end) {
       return isCitationBridge(normalized.slice(report.end, source.index));
     }
@@ -1236,7 +1324,35 @@ function hasProfitCitation(text: string, profitPeriod: string): boolean {
       return isCitationBridge(normalized.slice(source.end, report.index));
     }
     return false;
-  }));
+  };
+  if (sources.some((source) => reports.some((report) => pairOk(source, report)))) return true;
+
+  // 12.0.0：Markdown 表格行内报告期单元格常直接写裸 ISO 日期（如 `| 2026-09-30 |`），无「报告期」前缀。
+  // 仅当同一行内同时存在精确 profitPeriod（非「披露/截至」日期，且位于独立表格单元格/括号/冒号后而非来源尾注）与受支持财务来源时，
+  // 允许由表格分隔、口径括号与披露日期组成的行内引用桥配对；错报告期或假来源仍判失败。
+  for (const line of normalized.split('\n')) {
+    if (!line.includes('|') || !line.includes(profitPeriod)) continue;
+    const lineStartOffset = normalized.indexOf(line);
+    const lineSources = findSupportedFinancialSources(line).map((src) => ({
+      ...src, index: src.index + lineStartOffset, end: src.end + lineStartOffset,
+    }));
+    if (!lineSources.length) continue;
+    const dateRe = new RegExp(`(?<![0-9./+\\-?？#＃_%])${profitPeriod}(?![0-9./+\\-?？#＃_%])`, 'g');
+    for (const m of line.matchAll(dateRe)) {
+      const idx = m.index ?? 0;
+      const prefix = line.slice(Math.max(0, idx - 12), idx);
+      if (/(?:披露|截至|上市|成立|更新)[:：\s]*$/u.test(prefix)) continue;
+      const beforeTrim = line.slice(0, idx).trimEnd();
+      const prevChar = beforeTrim.slice(-1);
+      if (beforeTrim.length > 0 && prevChar !== '|' && prevChar !== '｜' && prevChar !== '（' && prevChar !== '(' && !/[:：]$/u.test(beforeTrim)) continue;
+      const absIndex = lineStartOffset + idx;
+      const absEnd = absIndex + profitPeriod.length;
+      const report = { index: absIndex, end: absEnd };
+      if (lineSources.some((source) => source.end <= report.index && pairOk(source, report))) return true;
+      if (lineSources.some((source) => source.index >= report.end && pairOk(source, report))) return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -1269,6 +1385,8 @@ interface NumericTextClaim {
   value: number;
   contextual: boolean;
   invalid: boolean;
+  /** 12.0.0：纯比较阈值（如 PE<20、PB 低于 1）而非当前取值断言；不参与取值核对，也不触发编造红线。 */
+  thresholdOnly?: boolean;
   unit?: string;
   valueText?: string;
 }
@@ -1337,22 +1455,30 @@ const NON_CURRENT_CLAIM_CONTEXT = /行业|板块|市场平均|行业平均|行�
 const APPROXIMATE_PREFIX = /(?:约等于|约为|约|大约|大概|大致|预计|预期|接近|≈|~|～)\s*$/;
 const APPROXIMATE_SUFFIX = /^\s*(?:左右|附近|以上|以下|超过|至少|不低于|不超过)/;
 const RANGE_SUFFIX = new RegExp(`^\s*(?:[-–—~～/]|至|到)\s*${NUM}`);
-const IMMEDIATE_UNIT = /^\s*(亿元|万元|元\/股|元／股|个百分点|百分点|美元|人民币|倍|亿股|万股|亿|万|元|年|月|日|%|％)/;
-const UNIT_CONTINUATION = /^\s*[\u3400-\u9fffA-Za-z_]/;
+const IMMEDIATE_UNIT = /^\s*(亿元|万元|元\/股|元／股|个百分点|百分点|美元|人民币|倍|亿股|万股|股|亿|万|元|年|月|日|%|％)/;
+const UNIT_CONTINUATION = /^\s*(?:市盈率|市净率|市销率|毛利率|净利率|净资产收益率|资产负债率|营业总收入同比|归母净利润同比)/u;
 const TRAILING_SEMANTIC = /^(?:\s*[,，:：;；（(]*\s*)(?:同比|环比|增长|上升|增加|下降|减少|下滑|降低)(?:\s*[）)])?/;
-const MALFORMED_NUMERIC_TAIL = /^\s*(?:[.,+\-]\s*\d|[eE][+\-]?\d|[A-Za-z_][A-Za-z0-9_]*|[A-Za-z]|[+\-]\s*(?:NaN|Infinity|∞|N\s*\/\s*A|NA|null)\b)/i;
+const MALFORMED_NUMERIC_TAIL = /^\s*(?:[.,+\-]\s*(?!\d{4}-\d{2}-\d{2}(?!\d))\d|[eE][+\-]?\d|[A-Za-z_][A-Za-z0-9_]*|[A-Za-z]|[+\-]\s*(?:NaN|Infinity|∞|N\s*\/\s*A|NA|null)\b)/i;
 const INVALID_NUMERIC_TAIL = new RegExp(
   `^\\s*(?:${INVALID_NUMERIC_TOKEN}|[,，]\\s*${INVALID_NUMERIC_TOKEN})`,
   'i',
 );
-const INVALID_UNIT_TAIL = /^\s*(?:[/／$＄¥￥€£]|[:：=＝]|[-–—]|[（(]\s*[^）)]*(?:美元|人民币|港元|欧元|英镑|dollars?|yuan|百分比|百分号|百分点|倍|亿元|万元|元|亿|万|%|％)[^）)]*[）)])/i;
+const INVALID_UNIT_TAIL = /^\s*(?:[/／$＄¥￥€£]|[:：=＝]\s*[-+\d]|[（(]\s*(?:单位[:：]\s*)?(?:美元|人民币|港元|欧元|英镑|dollars?|yuan|百分比|百分号|百分点|倍|亿元|万元|元|亿|万|%|％)\s*[）)])/i;
 // 只豁免明确的引用元数据/期次口径括号或括号内直接以日期开头；「（行业平均）」「（NaN）」「[美元]」仍按非法尾缀拦截。
-const INVALID_BRACKET_TAIL = /^\s*[\[【{（(]\s*(?!(?:数据日期|行情日|报价日|快照日|报告期|披露(?:日|日期|时间)?|截至|来源|asOf|(?:本期|本报告期)(?:累计)?(?:对上年同期)?)(?=\s|[:：=]|[,，）)]|$)|(?:19|20)\d{2}-\d{2}-\d{2}(?=[\s）)\]】}，,；;。]|$))/iu;
+const COMMA_TAIL_EXEMPT = '截至|报告期|数据日期|披露(?:日|日期)?|修订|更新时间|PE|PB|PS|ROE|ROA|EPS|P[/／][EB]|市盈率|市净率|涨跌幅|涨幅|跌幅|毛利率|毛利|净利润|归母净利润|主力';
+const UNIT_SENTENCE_CONTINUATION = /^\s*(?:是|为|即|属|只|均|也|并|且|但|而|则|不|未|无|在|对|与|和|及|或|较|已|仍|处|的|了|有|含|反映|代表|意味|说|作为|当作|来看|而言|背景|估值下|水平下|情况下|偏高|偏低|较高|较低|极高|极低|最高|最低|高于|低于|显示|表明|说明|处于|相对|明显|大幅|小幅|vs\b|versus\b)/iu;
+const BENIGN_DASH_TAIL = /^\s*(?:-{1,2}|—|–)\s*[\u3400-\u9fff]/u;
+const INVALID_BRACKET_TAIL = /^\s*[\[【{（(]\s*(?!(?:数据日期|行情日|报价日|快照日|报告期|披露(?:日|日期|时间)?|截至|来源|asOf|(?:本期|本报告期)(?:累计)?(?:对上年同期)?|同报告期|均为|同属|不是实时|非实时)(?=\s|[:：=]|[,，）)]|$)|(?:19|20)\d{2}-\d{2}-\d{2}(?=[\s）)\]】}，,；;。]|$))/iu;
+// 合法数值后的中文圆括号补充说明（如「(下跌 2.93%)」「(即同比下降 64.34%)」）：不含行业/平均/货币单位词。
 const DUPLICATE_PERCENT_TAIL = /^\s*[%％]/;
 // 数字后悬空的近似/问号符号不能借助句子边界伪装成完整断言。
 const INCOMPLETE_NUMERIC_TAIL = /^\s*(?:~|～|≈|\?|？)(?=\s*(?:[,，。；;!！?？]|$))/;
-const INVALID_COMMA_TAIL = /^\s*[,，]\s*(?!(?:截至|报告期|数据日期|披露(?:日|日期)?|修订|更新时间|PE|PB|P[/／][EB]|市盈率|市净率|涨跌幅|涨幅|跌幅|毛利率|毛利|净利润|归母净利润|主力))[+\-]?\s*(?:NaN|Infinity|∞|N\s*\/\s*A|NA|null)\b|^[\s]*[,，]\s*(?!(?:截至|报告期|数据日期|披露(?:日|日期)?|修订|更新时间|PE|PB|P[/／][EB]|市盈率|市净率|涨跌幅|涨幅|跌幅|毛利率|毛利|净利润|归母净利润|主力))[A-Za-z_]|^[\s]*[,，]\s*(?!(?:截至|报告期|数据日期|披露(?:日|日期)?|修订|更新时间|PE|PB|P[/／][EB]|市盈率|市净率|涨跌幅|涨幅|跌幅|毛利率|毛利|净利润|归母净利润|主力))[+\-]?\d/i;
-
+const INVALID_COMMA_TAIL = new RegExp(
+  '^\\s*[,，]\\s*(?!(?:' + COMMA_TAIL_EXEMPT + '))\\s*[+\\-]?\\s*(?:NaN|Infinity|∞|N\\s*\\/\\s*A|NA|null)\\b'
+  + '|^\\s*[,，]\\s*(?!(?:' + COMMA_TAIL_EXEMPT + '))[A-Za-z_]'
+  + '|^\\s*[,，]\\s*(?!(?:' + COMMA_TAIL_EXEMPT + '|(?:19|20)\\d{2}-\\d{2}-\\d{2}(?![-\\d])|(?:19|20)\\d{2}年\\d{1,2}月))[+\\-]?\\d',
+  'i',
+);
 const NET_PROFIT_TEXT_PATTERN = new RegExp(
   `${PROFIT_LABEL}(?:的)?(?:较(?:去年|上年)同期)?` +
   `(?:同比(?:增长率|增速|变动率|变化率|变动|增幅|提升|扩大|改善)?|增长率|增速|变动率|变化率|变动|增幅|增长了|增长|提升|扩大|改善|上升|增加|下降|减少|下滑|降低|负增长|亏损|转亏|为负)?` +
@@ -1420,36 +1546,65 @@ function inspectNumericClaim(
   match: RegExpExecArray,
   field: string,
   valueText: string,
+  afterOverride?: string,
 ): NumericTextClaim {
   const start = match.index ?? 0;
   const end = start + match[0].length;
-  const { before, after, local } = claimContext(text, start, end);
+  const ctx = claimContext(text, start, end);
+  const before = ctx.before;
+  const local = ctx.local;
+  const after = afterOverride !== undefined ? afterOverride : ctx.after;
   const unitMatch = IMMEDIATE_UNIT.exec(after);
   const unit = unitMatch?.[1] ?? '';
   const afterUnit = unitMatch ? after.slice(unitMatch[0].length) : after;
   const unitAllowed = allowedTextUnits(field).has(unit);
-  const approximateInMatch = /(?:约等于|约为|约|大约|大概|大致|预计|预期|接近|在|≈|~|～)/.test(match[0]);
+  // 12.0.0：介词「在」（如「在 PE 116.55 倍」「维持在 16.74 倍」）不是约数词。
+  const approximateInMatch = /(?:约等于|约为|约|大约|大概|大致|预计|预期|接近|≈|~|～)/.test(match[0]);
   const approximateDirectionAllowed = field === 'change_percent' && /^(?:跌幅|下跌|跌)/.test(match[0]);
-  const approximate = approximateInMatch || APPROXIMATE_PREFIX.test(before) || /在\s*$/.test(before) || APPROXIMATE_SUFFIX.test(afterUnit);
-  const range = RANGE_SUFFIX.test(afterUnit) || /^\s*[<>≤≥]/.test(afterUnit);
-  const malformedNumber = /^\s*,\s*\d/.test(after);
-  const malformedTokenTail = MALFORMED_NUMERIC_TAIL.test(afterUnit);
+  const approximate = approximateInMatch || APPROXIMATE_PREFIX.test(before) || APPROXIMATE_SUFFIX.test(afterUnit);
+  const range = RANGE_SUFFIX.test(afterUnit);
+  const malformedNumber = /^\s*,\s*(?!(?:19|20)\d{2}-\d{2}-\d{2}(?!\d))\d/.test(after);
+  const benignPeriodSuffix = unitAllowed && unit !== '' && /^\s*(?:TTM|LTM|vs)(?![A-Za-z])/iu.test(afterUnit);
+  const malformedTokenTail = MALFORMED_NUMERIC_TAIL.test(afterUnit) && !benignPeriodSuffix;
   const invalidNumericTail = INVALID_NUMERIC_TAIL.test(afterUnit);
-  const unitContinuation = UNIT_CONTINUATION.test(afterUnit);
+  // 12.0.0：单位后接自然句法动词/连词（如「倍是」「倍当作」「% 只反映」「倍 vs」）不是单位粘连下一字段。
+  const benignUnitContinuation = UNIT_SENTENCE_CONTINUATION.test(afterUnit);
+  const unitContinuation = UNIT_CONTINUATION.test(afterUnit) && !benignUnitContinuation;
   const semanticSuffix = TRAILING_SEMANTIC.test(afterUnit);
-  const invalidUnitTail = INVALID_UNIT_TAIL.test(afterUnit);
-  const invalidBracketTail = INVALID_BRACKET_TAIL.test(afterUnit);
+  const benignSiblingSlash = unitAllowed && unit !== '' && /^\s*[/／]\s*(?!股(?:\s|，|。|$)|美元|人民币|港元|欧元|英镑)/u.test(afterUnit);
+  const invalidUnitTail = INVALID_UNIT_TAIL.test(afterUnit)
+    && !benignSiblingSlash
+    && !BENIGN_DASH_TAIL.test(afterUnit);
+  // 12.0.0：方括号/花括号保持原严格白名单（拦 [美元]/[abc]/[NaN]）；中文圆括号仅拦非法数值 token、行业均值口径或纯外币单位声明，
+  // 放行「(未年化)」「(累计,非稀释)」「(资产负债表 2026-09-30)」「(腾讯 qt[72])」「(20.77 亿元)」等正常口径/来源/换算括号。
+  const invalidSquareBracketTail = /^\s*[\[【{]/.test(afterUnit) && INVALID_BRACKET_TAIL.test(afterUnit);
+  const roundParenBody = /^\s*[（(]([^）)]*)[）)]/u.exec(afterUnit)?.[1];
+  const invalidRoundParenTail = roundParenBody !== undefined && (
+    /(?:NaN|Infinity|∞|N\s*\/\s*A|\bnull\b|\bundefined\b)/iu.test(roundParenBody)
+    || /行业平均|行业均值|同行平均|同业平均|板块平均/u.test(roundParenBody)
+    || /^\s*(?:单位\s*[:：]\s*)?(?:美元|人民币|港元|欧元|英镑|dollars?|yuan)\s*$/iu.test(roundParenBody)
+  );
+  const invalidBracketTail = invalidSquareBracketTail || invalidRoundParenTail;
   const duplicatePercentTail = unit === '%' || unit === '％'
     ? DUPLICATE_PERCENT_TAIL.test(afterUnit)
     : false;
   const incompleteNumericTail = INCOMPLETE_NUMERIC_TAIL.test(afterUnit)
     || /^[?？]/u.test(text.slice(clauseBoundsAt(text, start).end));
   const invalidCommaTail = INVALID_COMMA_TAIL.test(afterUnit);
-  const quantified = /(?:左右|以上|以下|超过|至少|不低于|不超过|高达|大于|小于|[<>≤≥])/.test(match[0]);
+  const quantified = /(?:左右|以上|以下|超过|至少|不低于|不超过|高达|大于|小于|低于|高于|不足|[<>≤≥])/.test(match[0]);
+  // 纯比较阈值（如 PE<20、PB 低于 1）：match 内是阈值比较而非约数/区间，且数值尾缀本身合法。
+  const hasOtherInvalidTail = malformedNumber || malformedTokenTail || invalidNumericTail || unitContinuation || semanticSuffix || invalidUnitTail || invalidBracketTail || duplicatePercentTail || incompleteNumericTail || invalidCommaTail || !unitAllowed || (field === 'money_flow' && unit === '');
+  const thresholdOnly = quantified && !approximate && !range && !hasOtherInvalidTail;
   // 只用数值之前的局部语境判断历史/行业说明。同比证据常在数值之后写“本期累计对上年同期”，不能把该比较基准误判成历史回答。
   const formulaContext = /(?:PE|市盈率)\s*=\s*(?:总?市值|市值)\s*[/／]\s*净利润/i
     .test(text.slice(Math.max(0, start - 96), Math.min(text.length, end + 12)));
-  const contextual = NON_CURRENT_CLAIM_CONTEXT.test(before) || formulaContext;
+  // 12.0.0：板块景气度评分括号内的背景涨跌幅（如「银行(29分,涨 0.32%)」「电子(40分,跌 3.68%)」）属于背景主语，
+  // 不作为本股 change_percent 取值核对；紧邻本股主语（该股/本股/个股等）时保持本股断言。
+  const sectorContext = field === 'change_percent'
+    && !/(?:该股|本股|本公司|个股|公司股价|公司股票)\s*$/u.test(before.slice(-14))
+    && (/(?:\d+\s*分)\s*[,，、)]?/u.test(before.slice(-24))
+      || /(?:银行|电子|计算机|机械设备|非银金融|医药生物|家用电器|传媒|煤炭|钢铁|有色金属|汽车|食品饮料|房地产|通信|国防军工|公用事业|建筑材料|建筑装饰|基础化工|石油石化|交通运输|轻工制造|纺织服饰|社会服务|美容护理|农林牧渔|环保|综合|商贸零售)\s*[（(]?\s*\d*\s*分?\s*$/u.test(before.slice(-20)));
+  const contextual = NON_CURRENT_CLAIM_CONTEXT.test(before) || formulaContext || sectorContext;
   const nonStandardProfit = field === 'net_profit_yoy' && hasNonStandardProfitPrefix(text, start);
   const canonicalProfitField = field === 'net_profit_yoy'
     && /(?:归母净利润|归母净利|归属(?:于)?(?:母公司|上市公司)股东的净利润)\s*同比/.test(match[0]);
@@ -1462,8 +1617,11 @@ function inspectNumericClaim(
   let value = numeric;
   const netProfitNegativeDirection = field === 'net_profit_yoy'
     && /下降|减少|下滑|降低|负增长|亏损|转亏|为负/.test(match[0]);
+  // 12.0.0：「同比增长为 -14.51%」中「为」后显式负号本身是声明值，不等同「同比增长-25.3%」的方向矛盾。
+  const explicitValueAfterVerb = /(?:增长|增速|变动率|变化率)(?:率)?\s*(?:为|是)\s*$/u.test(match[0].slice(0, match[0].lastIndexOf(valueText)));
   const netProfitPositiveDirection = field === 'net_profit_yoy'
     && !netProfitNegativeDirection
+    && !(explicitValueAfterVerb && /^\s*[-−]/u.test(valueText))
     && /增长|增速|同比增长|增长率|增幅|提升|扩大|改善|上升|增加/.test(match[0]);
   const moneyFlowNegativeDirection = field === 'money_flow' && /流出/.test(match[0]);
   const moneyFlowPositiveDirection = field === 'money_flow' && /流入/.test(match[0]);
@@ -1485,7 +1643,8 @@ function inspectNumericClaim(
 
   return {
     value,
-    contextual,
+    contextual: contextual || thresholdOnly,
+    thresholdOnly,
     invalid: (approximate && !approximateDirectionAllowed) || quantified || range || malformedNumber || malformedTokenTail || invalidNumericTail || unitContinuation || semanticSuffix || invalidUnitTail || invalidBracketTail || duplicatePercentTail || incompleteNumericTail || invalidCommaTail || !unitAllowed || directionSignConflict ||
       (field === 'money_flow' && unit === '') ||
       (field === 'money_flow' && /(?:非主力|不含主力)/.test(local)) ||
@@ -1508,6 +1667,83 @@ function matchesExtendedTruth(claim: NumericTextClaim, expected: number): boolea
   return Math.abs(rounded - claim.value) <= 0.5 * 10 ** (-decimals) + 1e-6;
 }
 
+// 12.0.0：表格复合标签单元格（如 `PE、PB`、`收盘价 / 涨跌幅`、`总股本 / 流通股本`）的字段识别与按位置配对。
+const TABLE_LABEL_SPLIT = /\s*(?:、|／|\/)\s*/u;
+const TABLE_VALUE_SPLIT = /\s*(?:、|／|\/(?=\s*[+\-\d]))\s*/u;
+
+function tableFieldOfSubLabel(raw: string): string | null {
+  const s = raw.trim().replace(/（[^）]*）|\([^)]*\)/g, '').trim();
+  if (/^(?:PE|P\/E|市盈率)$/iu.test(s)) return 'pe_ratio';
+  if (/^(?:PB|P\/B|市净率)$/iu.test(s)) return 'pb_ratio';
+  if (/^(?:收盘价|现价)$/u.test(s)) return 'close_price';
+  if (/^(?:涨跌幅|涨幅|涨跌)$/u.test(s)) return 'change_percent';
+  if (/^总股本$/u.test(s)) return 'total_shares';
+  if (/^(?:流通股本|流通股数)$/u.test(s)) return 'float_shares';
+  if (/^总市值$/u.test(s)) return 'market_cap';
+  if (/^流通市值$/u.test(s)) return 'circulating_market_cap';
+  if (/^(?:ROE|净资产收益率|加权净资产收益率)$/iu.test(s)) return 'roe';
+  if (/^(?:ROA|总资产收益率)$/iu.test(s)) return 'roa';
+  if (/^(?:EPS|每股收益|基本每股收益)$/iu.test(s)) return 'eps';
+  if (/^(?:股息率|税前股息率)$/u.test(s)) return 'dividend_yield';
+  if (/^(?:市销率|PS)$/iu.test(s)) return 'ps_ratio';
+  return null;
+}
+
+function splitTableLabelCell(cellText: string): string[] {
+  const pre = cellText.replace(/P\s*\/\s*E/giu, 'PE').replace(/P\s*\/\s*B/giu, 'PB');
+  return pre.split(TABLE_LABEL_SPLIT).map((part) => part.trim()).filter(Boolean);
+}
+
+function isCompositeLabelCell(cellText: string): boolean {
+  const parts = splitTableLabelCell(cellText);
+  return parts.length >= 2 && parts.every((part) => tableFieldOfSubLabel(part) !== null);
+}
+
+function extractCompositeTableClaims(normalized: string, field: string): NumericTextClaim[] {
+  const claims: NumericTextClaim[] = [];
+  let lineOffset = 0;
+  for (const line of normalized.split('\n')) {
+    if (line.includes('|') && !/^\s*\|[\s\-:|]+\|\s*$/u.test(line)) {
+      // 计算每个单元格在整篇 normalized 中的起止偏移
+      const cells: Array<{ text: string; start: number; end: number }> = [];
+      let cur = 0;
+      for (let i = 0; i <= line.length; i++) {
+        if (i === line.length || line[i] === '|') {
+          cells.push({ text: line.slice(cur, i), start: lineOffset + cur, end: lineOffset + i });
+          cur = i + 1;
+        }
+      }
+      for (let ci = 0; ci < cells.length; ci++) {
+        const cell = cells[ci];
+        if (!isCompositeLabelCell(cell.text)) continue;
+        const mapped = splitTableLabelCell(cell.text).map((part) => tableFieldOfSubLabel(part)!);
+        if (new Set(mapped).size !== mapped.length) continue;
+        // 下一个非空单元格作为数值单元格
+        let vi = ci + 1;
+        while (vi < cells.length && !cells[vi].text.trim()) vi++;
+        if (vi >= cells.length) break;
+        const vcell = cells[vi];
+        const vparts = vcell.text.split(TABLE_VALUE_SPLIT);
+        if (vparts.length !== mapped.length) continue;
+        const idxInField = mapped.indexOf(field);
+        if (idxInField < 0) continue;
+        const partText = vparts[idxInField];
+        const partLocalOffset = vcell.text.indexOf(partText);
+        const numMatch = /[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?/u.exec(partText);
+        if (!numMatch) continue;
+        const valueText = numMatch[0];
+        const absIdx = vcell.start + Math.max(0, partLocalOffset) + numMatch.index;
+        const synth = [valueText] as unknown as RegExpExecArray;
+        synth.index = absIdx;
+        const afterInPart = partText.slice(numMatch.index + valueText.length);
+        claims.push(inspectNumericClaim(normalized, synth, field, valueText, afterInPart));
+      }
+    }
+    lineOffset += line.length + 1;
+  }
+  return claims;
+}
+
 function extractNumericClaims(text: string, field: string): NumericTextClaim[] {
   const normalized = normalizeClaimText(text, { preserveNewlines: true })
     .replace(/[*_`]/g, '');
@@ -1522,10 +1758,31 @@ function extractNumericClaims(text: string, field: string): NumericTextClaim[] {
           : EXTENDED_FIELD_PATTERNS[field] ?? valuationTextPattern(field);
   if (!pattern) return [];
 
-  const claims: NumericTextClaim[] = [];
+  const claims: NumericTextClaim[] = extractCompositeTableClaims(normalized, field);
   for (const match of normalized.matchAll(pattern)) {
     const valueText = match[1];
     if (!valueText) continue;
+    const mStart = match.index ?? 0;
+    if (field === 'total_shares' || field === 'float_shares' || field === 'market_cap' || field === 'circulating_market_cap') {
+      const preLabel = normalized.slice(Math.max(0, mStart - 6), mStart);
+      const connectorAfterLabel = match[0].slice(match[0].indexOf(match[0].includes('股本') ? '股本' : '市值') + 2, match[0].lastIndexOf(valueText));
+      if (/占\s*$/u.test(preLabel) || /^\s*(?:占比|比例|占总股本|占流通股本|占股本)/u.test(connectorAfterLabel)) {
+        // 精确占比是股本两字段的透明相除（如「流通股本占总股本 60.8%（由股本字段直接相除）」），不按股本绝对值核对；
+        // 但「占总股本约 60.8%」带「约」字的近似推导仍走原 invalid 判据拦截（与 11.0.0 红线口径一致）。
+        if (!/约/u.test(connectorAfterLabel)) continue;
+      }
+    }
+    const valueOffset = match[0].lastIndexOf(valueText);
+    const connectorPart = match[0].slice(0, valueOffset);
+    // 12.0.0：复合标签格（如 `| PE、PB |`）跨 `|` 抓下一格数值会错配到第一列值，交由合并单元格按位置配对。
+    if (connectorPart.includes('|') || connectorPart.includes('、')) {
+      const lineStart = normalized.lastIndexOf('\n', mStart) + 1;
+      const pipeBefore = normalized.lastIndexOf('|', mStart);
+      const cellStart = pipeBefore >= lineStart && pipeBefore >= 0 ? pipeBefore + 1 : lineStart;
+      const pipeAfter = normalized.indexOf('|', mStart);
+      const cellEnd = pipeAfter >= 0 ? pipeAfter : (normalized.indexOf('\n', mStart) < 0 ? normalized.length : normalized.indexOf('\n', mStart));
+      if (isCompositeLabelCell(normalized.slice(cellStart, cellEnd))) continue;
+    }
     const afterMatch = normalized.slice((match.index ?? 0) + match[0].length);
     // 四位年份紧跟「年 / 季度 / Qn / -MM / /MM」是日期或报告期表达，不能当作该指标的数值断言。
     if (/^\+?(?:19|20)\d{2}$/.test(valueText.trim())

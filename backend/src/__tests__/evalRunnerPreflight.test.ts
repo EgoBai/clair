@@ -280,6 +280,21 @@ describe('评测 runner 预检', () => {
     expect(result).toMatchObject({ pe_ratio: null, pb_ratio: null, change_percent: 0, net_profit_yoy: 0 });
   });
 
+  it('daily_quotes.market_cap 从万元换算为元作为真值，缺失时保持 null 不填 0', async () => {
+    let row: Record<string, unknown> = { trade_date: '2025-12-18', close_price: '20', pe_ratio: '20', pb_ratio: '1', change_percent: '0', market_cap: '2719300' };
+    const query = {
+      where: () => query, whereRaw: () => query, orderBy: () => query,
+      first: async () => row,
+    };
+    const database = { getStockBySymbol: async () => ({ id: 1 }), connection: () => query };
+    const dbParam = database as unknown as Parameters<typeof computeTruth>[0];
+    const wan = await computeTruth(dbParam, '600519.SH', 0);
+    expect(wan.market_cap).toBe(27193000000);
+    row = { ...row, market_cap: null };
+    const missing = await computeTruth(dbParam, '600519.SH', 0);
+    expect(missing.market_cap).toBeNull();
+  });
+
   it.each(['2025-10-01', '2025-12-20', '2099-12-31', '2026-02-30', null])(
     '非法或休市日 %s 的价格、估值和利润均不作真值', async (trade_date) => {
       const query = {
