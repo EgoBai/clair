@@ -17,7 +17,7 @@ import {
 } from '@ant-design/icons';
 import { toStockSymbol } from '../utils/symbolCode';
 import { statusFromFailure } from '../services/apiGateway';
-import { classifyApiResponse, readDataSource, type ApiStatus } from '../utils/apiStatus';
+import { classifyApiResponse, type ApiStatus } from '../utils/apiStatus';
 import { ApiStatusNotice } from '../components/Common/ApiStatusNotice';
 import { useSyncPageDataSource } from '../utils/pageDataSource';
 import { useGamificationStore } from '../store/useGamificationStore';
@@ -77,6 +77,7 @@ interface RunRequest {
 
 // 旧版服务只返回成交列表，不一定包含引擎参数、逐笔费用及持仓明细。
 interface ExecutionResult extends BacktestResult {
+  dataSource?: string;
   params?: { type?: string; slippage?: number };
   dailyPortfolio?: Array<{ date: string; position: number; totalValue: number }>;
   trades: Array<BacktestResult['trades'][number] & { commission?: number; signal?: string }>;
@@ -90,6 +91,48 @@ interface RunReport {
 }
 
 type RunState = { kind: 'loading' } | { kind: 'error'; status: ApiStatus } | { kind: 'done'; report: RunReport };
+
+function reportSource(outer?: string, inner?: string) {
+  const sources = [outer, inner].filter(source => source != null);
+  if (sources.includes('unavailable')) return 'unavailable';
+  return sources.length && sources.every(source => source === 'real') ? 'real' : 'partial';
+}
+
+function validDate(date: string) {
+  return typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date) && dayjs(date).format('YYYY-MM-DD') === date;
+}
+
+const cents = (value: number) => Math.round(value * 100);
+
+// 简版可能省略或抽样序列，只核对明确返回的记录与汇总，不按自然日推算点数。
+function evidenceConflict(result: ExecutionResult, start: string, end: string) {
+  const count = result.actualRange?.klineCount;
+  if (count != null && (!Number.isSafeInteger(count) || count <= 0)) return '实际区间的 K 线条数无效';
+  if (result.totalDays != null && (!Number.isSafeInteger(result.totalDays) || result.totalDays <= 0)) return '交易日数无效';
+  if (count != null && result.totalDays != null && count !== result.totalDays) return '实际区间的 K 线条数与交易日数不一致';
+  if ((start && !validDate(start)) || (end && !validDate(end))) return '实际回测区间日期无效';
+  const curve = result.equityCurve;
+  if (curve != null && !Array.isArray(curve)) return '权益曲线格式无效';
+  if (curve?.length) {
+    for (const [i, point] of curve.entries()) {
+      if (!point || !validDate(point.date) || !Number.isFinite(point.value)) return '权益曲线存在无效日期或资产金额';
+      if (point.date < start || (i > 0 && point.date <= curve[i - 1].date)) return '权益曲线日期越界或顺序异常';
+    }
+    const last = curve[curve.length - 1];
+    if (end && last.date !== end) return '权益曲线末日与实际回测结束日不一致';
+    if (cents(last.value) !== cents(result.finalValue)) return '权益曲线末值与最终资产不一致';
+  }
+  const portfolio = result.dailyPortfolio;
+  if (portfolio != null && !Array.isArray(portfolio)) return '每日资产格式无效';
+  if (portfolio?.length) {
+    const last = portfolio[portfolio.length - 1];
+    if (!last || !validDate(last.date) || (end && end !== last.date)) return '每日资产末日无效或与回测结束日不一致';
+    if (!Number.isFinite(last.totalValue) || cents(last.totalValue) !== cents(result.finalValue)) {
+      return '每日资产末值无效或与最终资产不一致，无法确认手续费及结算方式';
+    }
+  }
+  return undefined;
+}
 
 function checkReport(request: RunRequest, result: ExecutionResult & { requestedInitialCapital?: number }, source?: string): RunState {
   const strategy = STRATEGIES.find(s => s.id === request.strategy);
@@ -111,6 +154,8 @@ function checkReport(request: RunRequest, result: ExecutionResult & { requestedI
     return { kind: 'error', status: { kind: 'unavailable', reason: '缺少回测收益或交易统计，无法核对结果' } };
   }
 
+  const conflict = evidenceConflict(result, start, end);
+  if (conflict) return { kind: 'error', status: { kind: 'failed', reason: conflict } };
   let coverageNote: string | undefined;
   if (!start || !end || !Number.isFinite(result.totalDays)) {
     coverageNote = '回测区间或交易日数缺失，无法确认完整覆盖';
@@ -141,7 +186,7 @@ function settlementNote(result: ExecutionResult) {
   const unknown = '本次报告的结算依据不足，无法确认手续费、滑点、卖出印花税及 T+1 的处理方式。';
   if (result.source === 'unknown' || params?.type !== strategy || !end || end.date !== result.endDate
     || !Number.isInteger(end.position) || end.position < 0
-    || !Number.isFinite(end.totalValue) || Math.round(end.totalValue * 100) / 100 !== result.finalValue
+    || !Number.isFinite(end.totalValue) || cents(end.totalValue) !== cents(result.finalValue)
     || !Array.isArray(trades)) return unknown;
 
   // 只汇总能与报告核对的完整成交明细，旧报告可能有同日强平或缺少部分成交。
@@ -258,15 +303,15 @@ const BacktestPage: React.FC = () => {
         return;
       }
       const body = await response.json() as {
-        success?: boolean; data?: ExecutionResult; details?: string; error?: string; message?: string;
+        success?: boolean; data?: ExecutionResult; dataSource?: string; details?: string; error?: string; message?: string;
       };
       if (id !== version.current) return;
-      const source = readDataSource(body);
+      const source = reportSource(body?.dataSource, body?.data?.dataSource);
       const status = classifyApiResponse(response.status, body);
-      if (status.kind !== 'ok' || body?.success !== true) {
+      if (source === 'unavailable' || status.kind !== 'ok' || body?.success !== true) {
         const reason = [body?.details, body?.error, body?.message, status.reason]
           .find(item => typeof item === 'string' && item.trim());
-        const kind = response.status === 400 && source === 'unavailable' ? 'unavailable'
+        const kind = source === 'unavailable' ? 'unavailable'
           : status.kind === 'ok' ? 'failed' : status.kind;
         setRun({ kind: 'error', status: { ...status, kind, endpoint, reason } });
         return;

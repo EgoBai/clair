@@ -351,3 +351,56 @@ it('费用为零与缺失分开，重试失败撤下说明和导出', async () =
   noResult();
   expect(document.body.textContent).not.toMatch(/回测口径说明|未平仓|SYNTHETIC_DETAIL_ONLY/);
 });
+
+it.each([
+  ['real', 'partial', 'partial'], ['partial', 'real', 'partial'],
+  ['real', 'unavailable', 'unavailable'], ['unavailable', 'real', 'unavailable'],
+  ['partial', 'unavailable', 'unavailable'], [undefined, undefined, 'partial'],
+])('来源外层 %s 内层 %s 按较弱状态 %s 处理', async (outer, inner, expected) => {
+  const finish = defer();
+  start('布林带策略');
+  const data = settlement('无成交');
+  await act(async () => finish(new Response(JSON.stringify({
+    success: true, dataSource: outer, data: { ...data, dataSource: inner },
+  }))));
+  expect(getPageDataSource()).toBe(expected);
+  if (expected === 'unavailable') {
+    noResult();
+    expect(screen.getByTestId('api-status-notice').dataset.status).toBe('unavailable');
+  } else {
+    expect(document.body.textContent).toContain('部分可用');
+    expect(await exported()).toMatchObject({ dataSource: expected, result: { ...data, dataSource: expected } });
+  }
+});
+
+it.each([
+  ['曲线末日', '权益曲线末日'], ['曲线末值', '权益曲线末值'], ['组合末日', '每日资产末日'],
+  ['组合末值', '每日资产末值'], ['条数冲突', 'K 线条数'], ['条数无效', 'K 线条数'],
+  ['数值缺失', '权益曲线'], ['日期无效', '权益曲线'],
+])('报告冲突 %s 撤销导出和结算说明，重试恢复', async (mode, reason) => {
+  const first = defer();
+  const retry = defer();
+  start('布林带策略');
+  const data = settlement('强平');
+  const earlier = dayjs(data.endDate).subtract(1, 'day').format('YYYY-MM-DD');
+  const curve = data.equityCurve[0];
+  if (mode === '曲线末日') curve.date = earlier;
+  if (mode === '曲线末值') curve.value = 1000000;
+  if (mode === '组合末日') data.dailyPortfolio[0].date = earlier;
+  if (mode === '组合末值') data.dailyPortfolio[0].totalValue = data.finalValue + 0.01;
+  if (mode === '条数冲突') data.actualRange.klineCount++;
+  if (mode === '条数无效') data.actualRange.klineCount = -1;
+  if (mode === '数值缺失') curve.value = NaN;
+  if (mode === '日期无效') curve.date = '2026-02-30';
+  await act(async () => first(success(data)));
+  noResult();
+  expect(screen.getByTestId('api-status-notice').textContent).toContain(reason);
+  expect(document.body.textContent).not.toContain('成交手续费合计');
+  fireEvent.click(screen.getByRole('button', { name: /重\s*试/ }));
+  const valid = settlement('强平');
+  // 简版只带首末两点，日历日期不连续；曲线按分显示，组合保留原始精度。
+  valid.equityCurve = [{ date: valid.startDate, value: 1000000 }, { date: valid.endDate, value: valid.finalValue }];
+  await act(async () => retry(success(valid)));
+  expect(getPageDataSource()).toBe('real');
+  expect(await exported()).toMatchObject({ request: sent(1), result: valid });
+});
