@@ -75,16 +75,23 @@ interface RunRequest {
   initialCapital: number;
 }
 
+// 旧版服务只返回成交列表，不一定包含引擎参数、逐笔费用及持仓明细。
+interface ExecutionResult extends BacktestResult {
+  params?: { type?: string; slippage?: number };
+  dailyPortfolio?: Array<{ date: string; position: number; totalValue: number }>;
+  trades: Array<BacktestResult['trades'][number] & { commission?: number; signal?: string }>;
+}
+
 interface RunReport {
   request: RunRequest;
-  result: BacktestResult & { dataSource: 'real' | 'partial' };
+  result: ExecutionResult & { dataSource: 'real' | 'partial' };
   dataSource: 'real' | 'partial';
   coverageNote?: string;
 }
 
 type RunState = { kind: 'loading' } | { kind: 'error'; status: ApiStatus } | { kind: 'done'; report: RunReport };
 
-function checkReport(request: RunRequest, result: BacktestResult & { requestedInitialCapital?: number }, source?: string): RunState {
+function checkReport(request: RunRequest, result: ExecutionResult & { requestedInitialCapital?: number }, source?: string): RunState {
   const strategy = STRATEGIES.find(s => s.id === request.strategy);
   const requested = result.requestedRange;
   const actual = result.actualRange;
@@ -124,6 +131,47 @@ function downloadReport(report: RunReport) {
   link.download = `backtest-${report.result.symbol}-${report.request.strategy}-${report.request.endDate}.json`;
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+const money = new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY' });
+
+function settlementNote(result: ExecutionResult) {
+  const { params, dailyPortfolio, strategy, trades } = result;
+  const end = dailyPortfolio?.[dailyPortfolio.length - 1];
+  const unknown = '本次报告的结算依据不足，无法确认手续费、滑点、卖出印花税及 T+1 的处理方式。';
+  if (result.source === 'unknown' || params?.type !== strategy || !end || end.date !== result.endDate
+    || !Number.isInteger(end.position) || end.position < 0
+    || !Number.isFinite(end.totalValue) || Math.round(end.totalValue * 100) / 100 !== result.finalValue
+    || !Array.isArray(trades)) return unknown;
+
+  // 只汇总能与报告核对的完整成交明细，旧报告可能有同日强平或缺少部分成交。
+  let fees = 0;
+  let buyDate: string | undefined;
+  let exits = 0;
+  for (const trade of trades) {
+    if (!trade.date || typeof trade.commission !== 'number' || !Number.isFinite(trade.commission)
+      || trade.commission < 0) return unknown;
+    fees += trade.commission;
+    if (trade.type === 'buy') {
+      if (buyDate || trade.signal !== `${strategy}:buy`) return unknown;
+      buyDate = trade.date;
+    } else {
+      if (trade.type !== 'sell' || !buyDate || buyDate >= trade.date
+        || (trade.signal !== `${strategy}:sell` && trade.signal !== `${strategy}:force_sell`)) return unknown;
+      buyDate = undefined;
+      exits++;
+    }
+  }
+  if (exits !== result.totalTrades || (end.position > 0) !== Boolean(buyDate)) return unknown;
+  const last = trades[trades.length - 1];
+  const rules = '成交以当日收盘价为基准，买入当天不能卖出（T+1）。';
+  if (!last) return rules + '本次无成交，未产生手续费、滑点成本或卖出印花税。';
+  const slip = params.slippage === 0 ? '本次滑点为零。' : '滑点体现在成交价中。';
+  const amount = fees > 0 && fees < 0.01 ? '不足 ¥0.01' : money.format(fees);
+  const costs = `成交手续费合计${amount}` + (exits ? '（含卖出印花税）。' : '，仅卖出时收取印花税。');
+  const settlement = end.position > 0 ? `期末持仓 ${end.position} 股。`
+    : last.signal === `${strategy}:force_sell` ? '本次已在期末强制平仓。' : '期末无持仓。';
+  return rules + slip + costs + settlement;
 }
 
 const BacktestPage: React.FC = () => {
@@ -210,7 +258,7 @@ const BacktestPage: React.FC = () => {
         return;
       }
       const body = await response.json() as {
-        success?: boolean; data?: BacktestResult; details?: string; error?: string; message?: string;
+        success?: boolean; data?: ExecutionResult; details?: string; error?: string; message?: string;
       };
       if (id !== version.current) return;
       const source = readDataSource(body);
@@ -223,7 +271,7 @@ const BacktestPage: React.FC = () => {
         setRun({ kind: 'error', status: { ...status, kind, endpoint, reason } });
         return;
       }
-      setRun(checkReport(request, body.data ?? (body as BacktestResult), source));
+      setRun(checkReport(request, body.data ?? (body as ExecutionResult), source));
     } catch (error) {
       if (id === version.current) {
         const status = statusFromFailure(error, endpoint);
@@ -232,10 +280,6 @@ const BacktestPage: React.FC = () => {
     } finally {
       if (id === version.current) useGamificationStore.getState().track('backtest_run');
     }
-  };
-
-  const formatMoney = (v: number) => {
-    return new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY' }).format(v);
   };
 
   // 获取当前策略信息
@@ -503,7 +547,7 @@ const BacktestPage: React.FC = () => {
                     valueStyle={{ color: result.winRate >= 50 ? COLOR_UP : COLOR_DOWN, fontSize: 24 }}
                   />
                   <div style={{ color: TEXT_SEC, fontSize: 11 }}>
-                    {result.winningTrades}/{result.totalTrades} 笔
+                    已平仓 {result.totalTrades} 笔
                   </div>
                 </Card>
               </Col>
@@ -523,30 +567,30 @@ const BacktestPage: React.FC = () => {
             </Row>
 
             {/* 资金与样本 */}
-            <Row gutter={16} style={{ marginBottom: 16 }}>
-              <Col span={6}>
+            <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
+              <Col xs={24} sm={12} xl={6}>
                 <Card style={{ background: CARD_BG, border: `1px solid ${BORDER}`, textAlign: 'center' }}>
                   <Statistic
                     title={<span style={{ color: TEXT_SEC }}>初始资金</span>}
                     value={result.initialCapital}
-                    precision={0}
+                    precision={2}
                     prefix="¥"
                     valueStyle={{ color: TEXT, fontSize: 20 }}
                   />
                 </Card>
               </Col>
-              <Col span={6}>
+              <Col xs={24} sm={12} xl={6}>
                 <Card style={{ background: CARD_BG, border: `1px solid ${BORDER}`, textAlign: 'center' }}>
                   <Statistic
                     title={<span style={{ color: TEXT_SEC }}>最终资产</span>}
                     value={result.finalValue}
-                    precision={0}
+                    precision={2}
                     prefix="¥"
                     valueStyle={{ color: result.finalValue >= result.initialCapital ? COLOR_UP : COLOR_DOWN, fontSize: 20 }}
                   />
                 </Card>
               </Col>
-              <Col span={6}>
+              <Col xs={12} xl={6}>
                 <Card style={{ background: CARD_BG, border: `1px solid ${BORDER}`, textAlign: 'center' }}>
                   <Statistic
                     title={<span style={{ color: TEXT_SEC }}>盈亏笔数</span>}
@@ -555,7 +599,7 @@ const BacktestPage: React.FC = () => {
                   />
                 </Card>
               </Col>
-              <Col span={6}>
+              <Col xs={12} xl={6}>
                 <Card style={{ background: CARD_BG, border: `1px solid ${BORDER}`, textAlign: 'center' }}>
                   <Statistic
                     title={<span style={{ color: TEXT_SEC }}>回测交易日</span>}
@@ -568,22 +612,20 @@ const BacktestPage: React.FC = () => {
             </Row>
 
             {/* 数据源 / 口径说明 / 告警 —— 诚实披露，不让用户误读 */}
-            {(result.note || (result.warnings && result.warnings.length > 0) || result.source) && (
-              <Alert
-                type={result.warnings && result.warnings.length > 0 ? 'warning' : 'info'}
-                showIcon
-                message="回测口径说明"
-                description={
-                  <div style={{ color: TEXT_SEC, fontSize: 12 }}>
-                    {result.note && <div>· {result.note}</div>}
-                    {(result.warnings || []).map((w, i) => <div key={i}>· {w}</div>)}
-                    {result.source && <div>· 行情数据源：{result.source}（真实历史日K，前复权）</div>}
-                    <div>· 交易规则：收盘价成交、整手买入、全仓进出、期末强制平仓；未计入手续费与滑点</div>
-                  </div>
-                }
-                style={{ background: CARD_BG, border: `1px solid ${BORDER}`, marginBottom: 16 }}
-              />
-            )}
+            <Alert
+              type={result.warnings?.length ? 'warning' : 'info'}
+              showIcon
+              message="回测口径说明"
+              description={
+                <div style={{ color: TEXT_SEC, fontSize: 12 }}>
+                  {result.note && <div>· {result.note}</div>}
+                  {result.warnings?.map((w, i) => <div key={i}>· {w}</div>)}
+                  {result.source && <div>· 行情数据源：{result.source}</div>}
+                  <div>· {settlementNote(result)}</div>
+                </div>
+              }
+              style={{ background: CARD_BG, border: `1px solid ${BORDER}`, marginBottom: 16 }}
+            />
 
             {/* 权益曲线 */}
             <Card 
@@ -610,7 +652,7 @@ const BacktestPage: React.FC = () => {
                       const height = ((p.value - minVal) / range) * 100;
                       const isProfit = p.value >= result.initialCapital;
                       return (
-                        <Tooltip key={i} title={`${p.date}: ${formatMoney(p.value)}`}>
+                        <Tooltip key={i} title={`${p.date}: ${money.format(p.value)}`}>
                           <div
                             style={{
                               flex: 1,
@@ -680,7 +722,7 @@ const BacktestPage: React.FC = () => {
                     title: '金额', 
                     dataIndex: 'amount', 
                     width: 120,
-                    render: (a: number) => <span style={{ color: TEXT }}>{formatMoney(a)}</span>
+                    render: (a: number) => <span style={{ color: TEXT }}>{money.format(a)}</span>
                   },
                   { 
                     title: '原因', 

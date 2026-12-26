@@ -27,8 +27,9 @@ function flat(index = 0) {
 function success(data: object, dataSource = 'real') {
   return new Response(JSON.stringify({ success: true, dataSource, data: { ...data, dataSource } }));
 }
-function start() {
+function start(strategy?: string) {
   render(<BacktestPage />);
+  if (strategy) fireEvent.click(screen.getByText(strategy));
   const input = screen.getByPlaceholderText(/输入股票代码/);
   fireEvent.change(input, { target: { value: '600519' } });
   fireEvent.click(screen.getByText('开始回测'));
@@ -253,4 +254,100 @@ it('布林带有效零交易仍可显示并导出原策略，本金、交易笔�
   expect(await exported()).toMatchObject({
     request: sent(), dataSource: 'real', result: { strategy: 'boll', totalTrades: 0, totalReturn: 0 },
   });
+});
+
+function settlement(mode: '留仓' | '强平' | '卖出' | '无成交') {
+  const base = flat();
+  const date = base.endDate;
+  const held = mode === '留仓';
+  const closed = mode === '强平' || mode === '卖出';
+  const value = { 留仓: 998702.69069, 强平: 996409.2777, 卖出: 904107.9396318, 无成交: 1000000 }[mode];
+  const buy = {
+    date: held ? date : dayjs(date).subtract(1, 'day').format('YYYY-MM-DD'),
+    type: 'buy', quantity: 90700, signal: 'boll:buy', price: 11.011, amount: 998697.7, commission: 299.60931,
+  };
+  const sell = { date, type: 'sell', quantity: 90700, ...(mode === '强平'
+    ? { signal: 'boll:force_sell', price: 10.989, amount: 996702.3, commission: 1295.71299 }
+    : { signal: 'boll:sell', price: 9.97002, amount: 904280.814, commission: 1175.5650582 }) };
+  return {
+    ...base, strategy: 'boll', params: { type: 'boll' }, finalValue: Math.round(value * 100) / 100,
+    totalReturn: Math.round((value / base.initialCapital - 1) * 10000) / 100,
+    trades: closed ? [buy, sell] : held ? [buy] : [],
+    totalTrades: closed ? 1 : 0, losingTrades: closed ? 1 : 0,
+    dailyPortfolio: [{ date, position: held ? 90700 : 0, totalValue: value }], equityCurve: [{ date, value }],
+    warnings: held ? ['受 T+1 限制，末日买入的 90700 股未平仓。期末持仓按当日收盘价计值。'] : [],
+  };
+}
+
+it.each([
+  ['留仓', '998,702.69', '299.61'],
+  ['强平', '996,409.28', '1,595.32'],
+  ['卖出', '904,107.94', '1,475.17'],
+  ['无成交', '1,000,000.00', '无成交'],
+] as const)('期末%s按返回金额显示到分，核对费用、已平仓统计和导出', async (mode, asset, cost) => {
+  const finish = defer();
+  start('布林带策略');
+  const data = settlement(mode);
+  await act(async () => finish(success(data)));
+  expect(screen.getByText('最终资产').closest('.ant-statistic')?.textContent).toBe('最终资产¥' + asset);
+  const text = document.body.textContent!;
+  expect(text).toContain('已平仓 ' + data.totalTrades + ' 笔');
+  expect(text).toContain('收盘价为基准');
+  expect(text).toContain('滑点');
+  expect(text).toContain('T+1');
+  expect(text).toContain(cost);
+  expect(text).not.toMatch(/未计入手续费与滑点|0\.03%|0\.1%/);
+  if (mode === '留仓') expect(text).toContain('90700 股未平仓');
+  if (mode === '强平') expect(text).toContain('期末强制平仓');
+  else expect(text).not.toContain('强制平仓');
+  if (data.totalTrades) expect(text).toContain('含卖出印花税');
+  else expect(text).not.toContain('含卖出印花税');
+  expect(await exported()).toMatchObject({ request: sent(), dataSource: 'real', result: data });
+});
+
+it('旧版缺少费用和持仓证据时保留来源及说明，不推断费率、复权或平仓方式', async () => {
+  const finish = defer();
+  start();
+  const data = { ...flat(), source: 'unknown', note: '旧报告', totalTrades: 1, losingTrades: 1 };
+  await act(async () => finish(success(data)));
+  expect(document.body.textContent).toContain('旧报告');
+  expect(document.body.textContent).toMatch(/无法确认.*手续费.*滑点/);
+  expect(document.body.textContent).not.toMatch(/前复权|未计入手续费|强制平仓|本次无成交/);
+  expect(document.body.textContent).toContain('已平仓 1 笔');
+});
+
+it.each(['来源未知', '末值不符', '买卖同日'])('%s时不能直接套用当前引擎的结算说明', async mode => {
+  const finish = defer();
+  start('布林带策略');
+  const data = settlement('强平');
+  if (mode === '末值不符') data.dailyPortfolio[0].totalValue = 998702.69069;
+  if (mode === '买卖同日') data.trades[0].date = data.endDate;
+  await act(async () => finish(success({ ...data, source: mode === '来源未知' ? 'unknown' : undefined })));
+  expect(document.body.textContent).toMatch(/无法确认.*手续费/);
+  expect(document.body.textContent).not.toMatch(/前复权|本次已在期末强制平仓|含卖出印花税/);
+});
+
+it('费用为零与缺失分开，重试失败撤下说明和导出', async () => {
+  const first = defer();
+  const next = defer();
+  const failure = defer();
+  start('布林带策略');
+  const data = settlement('留仓');
+  const zero = { ...data, params: { type: 'boll', slippage: 0, commission: 0 },
+    trades: [{ ...data.trades[0], price: 11, amount: 997700, commission: 0 }],
+    dailyPortfolio: [{ ...data.dailyPortfolio[0], totalValue: 1000000 }],
+    equityCurve: [{ date: data.endDate, value: 1000000 }], finalValue: 1000000, totalReturn: 0 };
+  await act(async () => first(success(zero)));
+  expect(document.body.textContent).toMatch(/手续费合计[¥￥]0\.00/);
+  expect(document.body.textContent).toContain('滑点为零');
+  fireEvent.click(screen.getByText('开始回测'));
+  expect(request).toHaveBeenCalledTimes(2);
+  await act(async () => next(success({ ...data, trades: [{ ...data.trades[0], commission: null }] })));
+  expect(document.body.textContent).toMatch(/无法确认.*手续费/);
+  expect(document.body.textContent).not.toContain('滑点为零');
+  fireEvent.click(screen.getByText('开始回测'));
+  expect(request).toHaveBeenCalledTimes(3);
+  await act(async () => failure(new Response('SYNTHETIC_DETAIL_ONLY', { status: 500 })));
+  noResult();
+  expect(document.body.textContent).not.toMatch(/回测口径说明|未平仓|SYNTHETIC_DETAIL_ONLY/);
 });
