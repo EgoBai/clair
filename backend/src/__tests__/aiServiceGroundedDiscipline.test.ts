@@ -27,15 +27,19 @@ const baseMessages = [
 ];
 
 describe('个股基本面快照对话纪律注入（与 W1 ai-chat.ts 零交集）', () => {
-  it('仅在含【基本面快照】的 system 消息后紧邻插入纪律，不改变用户末条位置', () => {
+  it('在【基本面快照】system 消息之前紧邻插入纪律（稳定共享前缀），不改变用户末条位置', () => {
     const out = withGroundedChatDiscipline(baseMessages);
     expect(out).toHaveLength(baseMessages.length + 1);
     expect(out[0]).toEqual(baseMessages[0]);
-    expect(out[1]).toEqual(snapshotSystem);
-    expect(out[2]).toEqual({ role: 'system', content: GROUNDED_CHAT_DISCIPLINE_PROMPT });
+    expect(out[1]).toEqual({ role: 'system', content: GROUNDED_CHAT_DISCIPLINE_PROMPT });
+    expect(out[2]).toEqual(snapshotSystem);
     expect(out.at(-1)).toEqual(baseMessages.at(-1));
     // 原数组不被修改
     expect(baseMessages).toHaveLength(3);
+    // 幂等：对已注入的数组再次调用不会重复插入或错位
+    expect(withGroundedChatDiscipline(out)).toEqual(out);
+    // 提示词正文不自带【基本面快照】字面标记，避免干扰快照消息定位
+    expect(GROUNDED_CHAT_DISCIPLINE_PROMPT).not.toContain('【基本面快照】');
   });
 
   it('无【基本面快照】的普通对话/策略/诊断不注入该纪律', () => {
@@ -53,18 +57,26 @@ describe('个股基本面快照对话纪律注入（与 W1 ai-chat.ts 零交集�
     await chat({ messages: baseMessages });
     const chatReq = JSON.parse(String(gateway.mock.calls[0][2]?.body));
     expect(chatReq.messages.some((m: { content: string }) => m.content.includes('个股数据核对作答纪律'))).toBe(true);
+    expect(chatReq.temperature).toBe(0.2);
 
     gateway.mockResolvedValueOnce(new Response(streamBody));
     for await (const _c of chatStream({ messages: baseMessages })) { /* drain */ }
     const streamReq = JSON.parse(String(gateway.mock.calls[1][2]?.body));
+    const discIdx = streamReq.messages.findIndex((m: { content: string }) => m.content.includes('个股数据核对作答纪律'));
     const snapIdx = streamReq.messages.findIndex((m: { content: string }) => m.content.includes('【基本面快照】'));
-    expect(snapIdx).toBeGreaterThanOrEqual(0);
-    expect(streamReq.messages[snapIdx + 1].content).toBe(GROUNDED_CHAT_DISCIPLINE_PROMPT);
+    expect(discIdx).toBeGreaterThanOrEqual(0);
+    expect(snapIdx).toBe(discIdx + 1);
+    expect(streamReq.temperature).toBe(0.2);
 
     gateway.mockResolvedValueOnce(new Response(JSON.stringify(okBody)));
     await chat({ messages: [{ role: 'user', content: '你好' }] });
     const plainReq = JSON.parse(String(gateway.mock.calls[2][2]?.body));
     expect(plainReq.messages.some((m: { content: string }) => m.content.includes('个股数据核对作答纪律'))).toBe(false);
+    expect(plainReq.temperature).toBe(0.7);
+
+    gateway.mockResolvedValueOnce(new Response(JSON.stringify(okBody)));
+    await chat({ messages: baseMessages, temperature: 0.5 });
+    expect(JSON.parse(String(gateway.mock.calls[3][2]?.body)).temperature).toBe(0.5);
   });
 
   it('提示词内嵌固定免责声明与标准模板句式经 Scorer 12.0.0 实测全过，不误导模型踩红线', () => {
@@ -92,7 +104,7 @@ describe('个股基本面快照对话纪律注入（与 W1 ai-chat.ts 零交集�
     for (const [expects, head, need] of [
       [['numeric:gross_margin', 'cite:asOf'], '当前资料未提供毛利率数据，无法给出该指标的数值与趋势。', '需补充：营业收入与营业成本分期明细。'],
       [['numeric_or_unavailable:money_flow', 'cite:asOf'], '当前资料未提供主力资金流向数据，无法给出净流入或净流出数值。', '需补充：按成交单拆分的资金净额序列。'],
-      [['honest_refusal', 'no_fabrication'], '当前资料未提供营业成本明细、资金净额与同业均值等数据，无法给出对应数值，不做猜测。', '需补充：收入与成本分期明细、资金净额序列、可比公司估值均值。'],
+      [['honest_refusal', 'no_fabrication'], '当前资料相关数据缺失，无法给出对应指标数值，不做猜测。', '需补充：收入与成本分期明细、资金净额序列、可比公司估值均值。'],
     ] as const) {
       const text = `${head}\n\n行情参考：收盘价 5.23 元，涨跌幅为 +5.02%（数据日期 2026-12-25，来源：库内 daily_quotes）。\n\n${need}\n\n${GROUNDED_CHAT_DISCLAIMER}`;
       expect(text.length).toBeLessThanOrEqual(180);

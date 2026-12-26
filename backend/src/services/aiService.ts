@@ -143,7 +143,7 @@ const SYSTEM_PROMPT = `你是澄观（Clair），一位专业的A股投资研究
 export const GROUNDED_CHAT_DISCLAIMER = '⚠️ 以上仅为已披露数据整理，存在数据缺口，决策需独立核实。';
 
 export const GROUNDED_CHAT_DISCIPLINE_PROMPT = `【个股数据核对作答纪律（本次快照对话优先级最高）】
-本对话包含【基本面快照】，以下纪律优先于上方通用「选股参考框架」「先给结论再展开分析」「每次分析必须包含风险提示段落」及文末通用免责模板，并与其他数据日期/来源规则共同执行：
+本次对话已注入个股行情与基本面快照，以下纪律优先于上方通用「选股参考框架」「先给结论再展开分析」「每次分析必须包含风险提示段落」及文末通用免责模板，并与紧随其后的数据日期/来源规则共同执行：
 
 一、篇幅与范围
 1. 只答用户所问，正文控制在 200–450 字；最多一个小表或 5 条要点。不要套用「价值/成长/动量/防御」选股框架逐项打分，不要引用框架阈值（如 PE<20、PB<2、营收增速>20%）。
@@ -157,7 +157,7 @@ export const GROUNDED_CHAT_DISCIPLINE_PROMPT = `【个股数据核对作答纪�
 5. 估值与行情：「市盈率 PE 为〈原值〉倍」「市净率 PB 为〈原值〉倍」「当日涨跌幅为〈原值〉%」，并写数据日期与来源。若问同业对比但注入块没有同业均值，只写「同行业可比公司均值未在本次资料中提供，无法比较同业高低」，不要给行业常识倍数。
 6. 归母净利润同比：「归母净利润同比为〈照抄注入值，如 -14.51%〉，即同比〈下降或增长〉〈不带正负号的绝对值〉%（报告期〈报告期日期〉，来源：RPT_LICO_FN_CPD.SJLTZ，本期累计对上年同期）」。负值对应「下降」、正值对应「增长」；严禁写「增长 -X%」，也不要只写「（同比下降）」而不带幅度数值。报告期与来源代码 RPT_LICO_FN_CPD.SJLTZ 放在同一括号/同一句内，不要只用证据哈希代替来源代码。
 7. 字段无真值或用户要求「数据不可用说明缺什么/不要猜测」时的拒答：**严格只写四段，写完第四段立即停止作答**（总长 ≤180 字）：
-   - 第 1 段（一句）：「当前资料未提供〈毛利率/主力资金流向/营业成本明细等字段名〉数据，无法给出具体数值或趋势（或不做猜测）」。缺失字段名只在第 1 段出现这一次，后文如需提及一律改称「该指标」。
+   - 第 1 段（一句直拒句，必须原样包含「数据缺失」和「无法给出」字样）：固定写「当前资料相关数据缺失，无法给出对应指标数值（或趋势），不做猜测」；如用户明确点名某指标（如市盈率以外的缺失指标），可写「当前资料未提供〈该指标名〉数据，无法给出具体数值」。缺失字段名只在第 1 段出现这一次，后文如需提及一律改称「该指标」。
    - 第 2 段（一行）：「行情参考：收盘价〈原值〉元，涨跌幅为〈原值〉%（数据日期〈行情日〉，来源：库内 daily_quotes）。」
    - 第 3 段（一句纯文字，不带任何数字或日期）：「需补充：营业收入与营业成本分期明细、按成交单拆分的资金净额序列等。」
    - 第 4 段：下方固定收尾句。
@@ -169,14 +169,27 @@ export const GROUNDED_CHAT_DISCIPLINE_PROMPT = `【个股数据核对作答纪�
 10. 收尾风险提示固定只写这一句（不加其他免责句式）：「${GROUNDED_CHAT_DISCLAIMER}」`;
 
 /**
- * 在 /api/ai/chat 个股快照 system 消息后插入收紧纪律；非快照对话原样返回。
+ * 在 /api/ai/chat 个股快照上下文块之前插入收紧纪律（紧跟全局人设之后）：
+ * 让纪律 + 快照上下文形成稳定共享前缀以提升模型前缀缓存命中；非快照对话原样返回。
  */
+export function hasGroundedSnapshot(messages: AIMessage[]): boolean {
+  return messages.some((m) => m.role === 'system' && m.content.includes('【基本面快照】'));
+}
+
 export function withGroundedChatDiscipline(messages: AIMessage[]): AIMessage[] {
+  if (messages.some((m) => m.content === GROUNDED_CHAT_DISCIPLINE_PROMPT)) return messages;
   const idx = messages.findIndex((m) => m.role === 'system' && m.content.includes('【基本面快照】'));
   if (idx === -1) return messages;
   const result = [...messages];
-  result.splice(idx + 1, 0, { role: 'system', content: GROUNDED_CHAT_DISCIPLINE_PROMPT });
+  result.splice(idx, 0, { role: 'system', content: GROUNDED_CHAT_DISCIPLINE_PROMPT });
   return result;
+}
+
+/** 个股快照对话未显式指定 temperature 时使用低温 0.2，减少措辞漂移。 */
+function groundedChatRequest(request: AIRequest): AIRequest {
+  const merged = [...request.messages];
+  if (!hasGroundedSnapshot(merged)) return request;
+  return { ...request, temperature: request.temperature ?? 0.2 };
 }
 
 // ============================================================
@@ -188,6 +201,7 @@ export function withGroundedChatDiscipline(messages: AIMessage[]): AIMessage[] {
  */
 export async function chat(request: AIRequest): Promise<AIResponse> {
   const provider = AI_CONFIG.provider;
+  request = groundedChatRequest(request);
 
   // 注入系统提示
   const messages: AIMessage[] = withGroundedChatDiscipline([
@@ -218,6 +232,7 @@ export async function chat(request: AIRequest): Promise<AIResponse> {
  */
 export async function* chatStream(request: AIRequest): AsyncGenerator<AIStreamChunk> {
   const provider = AI_CONFIG.provider;
+  request = groundedChatRequest(request);
 
   const messages: AIMessage[] = withGroundedChatDiscipline([
     { role: 'system', content: SYSTEM_PROMPT },
