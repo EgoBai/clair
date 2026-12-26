@@ -3,10 +3,10 @@
  * 支持多策略选择 + 参数配置 + 深色主题
  */
 
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { 
   Input, InputNumber, Button, Card, Tag, Typography, Table, 
-  Select, Tooltip, message, Row, Col, Statistic, DatePicker, Alert
+  Tooltip, message, Row, Col, Statistic, DatePicker, Alert
 } from 'antd';
 import dayjs, { type Dayjs } from 'dayjs';
 import { LoadingState, EmptyState } from '../components/Common/StateComponents';
@@ -15,11 +15,11 @@ import {
   LineChartOutlined, ThunderboltOutlined,
   FundOutlined, BarChartOutlined, CalendarOutlined
 } from '@ant-design/icons';
-import { apiFetch } from '../utils/api';
+import { toStockSymbol } from '../utils/symbolCode';
 import { statusFromFailure } from '../services/apiGateway';
-import { readDataSource, type ApiStatus } from '../utils/apiStatus';
+import { classifyApiResponse, readDataSource, type ApiStatus } from '../utils/apiStatus';
 import { ApiStatusNotice } from '../components/Common/ApiStatusNotice';
-import { statusToDataSource, useSyncPageDataSource } from '../utils/pageDataSource';
+import { useSyncPageDataSource } from '../utils/pageDataSource';
 import { useGamificationStore } from '../store/useGamificationStore';
 // RangePicker 弹层（portal 到 body）的暗色适配，避免在深色页面弹出白底日历
 import '../styles/antd-picker-dark.css';
@@ -29,7 +29,6 @@ import type { BacktestResult } from '../types/backtest';
 export type { BacktestResult } from '../types/backtest';
 
 const { Title, Text } = Typography;
-const { Option } = Select;
 const { RangePicker } = DatePicker;
 
 import { THEME, GOLD } from '../styles/theme-constants';
@@ -47,10 +46,10 @@ const _ACCENT = THEME.accent;
 // （ma_cross / rsi_reversal / macd_trend / breakout / custom），
 // 后端 backtest-routes.ts 的 STRATEGY_ALIAS 再映射到引擎的 StrategyType。
 const STRATEGIES = [
-  { id: 'ma_cross', name: '均线交叉', icon: <LineChartOutlined />, description: 'MA5/MA20金叉死叉', color: '#3b82f6' },
-  { id: 'rsi_reversal', name: 'RSI策略', icon: <FundOutlined />, description: '超买超卖反转', color: '#8b5cf6' },
-  { id: 'macd_trend', name: 'MACD策略', icon: <BarChartOutlined />, description: 'MACD金叉死叉', color: '#f59e0b' },
-  { id: 'breakout', name: '布林带策略', icon: <ThunderboltOutlined />, description: '布林带突破', color: 'var(--color-down)' },
+  { id: 'ma_cross', engine: 'ma_cross', name: '均线交叉', icon: <LineChartOutlined />, description: 'MA5/MA20金叉死叉', color: '#3b82f6' },
+  { id: 'rsi_reversal', engine: 'rsi', name: 'RSI策略', icon: <FundOutlined />, description: '超买超卖反转', color: '#8b5cf6' },
+  { id: 'macd_trend', engine: 'macd', name: 'MACD策略', icon: <BarChartOutlined />, description: 'MACD金叉死叉', color: '#f59e0b' },
+  { id: 'breakout', engine: 'boll', name: '布林带策略', icon: <ThunderboltOutlined />, description: '布林带突破', color: 'var(--color-down)' },
 ];
 
 // 回测区间约束 — 与后端 backtest-routes.ts 保持一致
@@ -68,18 +67,84 @@ const RANGE_PRESETS: { label: string; value: [Dayjs, Dayjs] }[] = [
 /** 默认区间：近 1 年 */
 const DEFAULT_RANGE: [Dayjs, Dayjs] = [dayjs().subtract(1, 'year'), dayjs()];
 
+interface RunRequest {
+  symbol: string;
+  strategy: string;
+  startDate: string;
+  endDate: string;
+  initialCapital: number;
+}
+
+interface RunReport {
+  request: RunRequest;
+  result: BacktestResult & { dataSource: 'real' | 'partial' };
+  dataSource: 'real' | 'partial';
+  coverageNote?: string;
+}
+
+type RunState = { kind: 'loading' } | { kind: 'error'; status: ApiStatus } | { kind: 'done'; report: RunReport };
+
+function checkReport(request: RunRequest, result: BacktestResult & { requestedInitialCapital?: number }, source?: string): RunState {
+  const strategy = STRATEGIES.find(s => s.id === request.strategy);
+  const requested = result.requestedRange;
+  const actual = result.actualRange;
+  const start = actual?.start ?? result.startDate;
+  const end = actual?.end ?? result.endDate;
+  if (typeof result.symbol !== 'string' || toStockSymbol(result.symbol) !== toStockSymbol(request.symbol)
+    || (result.strategy !== request.strategy && result.strategy !== strategy?.engine)
+    || result.initialCapital !== request.initialCapital
+    || (result.requestedInitialCapital != null && result.requestedInitialCapital !== request.initialCapital)
+    || (requested && (requested.start !== request.startDate || requested.end !== request.endDate))
+    || (actual && ((result.startDate && result.startDate !== start) || (result.endDate && result.endDate !== end)))
+    || start < request.startDate || end > request.endDate || start > end) {
+    return { kind: 'error', status: { kind: 'failed', reason: '返回的股票、策略、本金或区间与本次回测不符' } };
+  }
+  if (![result.totalReturn, result.finalValue, result.maxDrawdown, result.winRate, result.totalTrades,
+    result.winningTrades, result.losingTrades].every(Number.isFinite)) {
+    return { kind: 'error', status: { kind: 'unavailable', reason: '缺少回测收益或交易统计，无法核对结果' } };
+  }
+
+  let coverageNote: string | undefined;
+  if (!start || !end || !Number.isFinite(result.totalDays)) {
+    coverageNote = '回测区间或交易日数缺失，无法确认完整覆盖';
+  } else if (actual?.truncated || start !== request.startDate || end !== request.endDate) {
+    coverageNote = actual?.truncated ? '区间可能已截断，无法确认完整覆盖' : '区间未覆盖完整，仅展示实际回测结果';
+  } else if (source !== 'real') {
+    coverageNote = '回测数据仅部分可用，接口未确认数据完整';
+  }
+  // 后端在信封和结果中都写入 dataSource，缩短区间后导出的两层也必须一致。
+  const dataSource = coverageNote ? 'partial' : 'real';
+  return { kind: 'done', report: { request, result: { ...result, dataSource }, dataSource, coverageNote } };
+}
+
+function downloadReport(report: RunReport) {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `backtest-${report.result.symbol}-${report.request.strategy}-${report.request.endDate}.json`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 const BacktestPage: React.FC = () => {
-  const [symbol, setSymbol] = useState('');
-  const [strategy, setStrategy] = useState<string>('ma_cross');
-  const [dateRange, setDateRange] = useState<[Dayjs, Dayjs]>(DEFAULT_RANGE);
-  // A股1手=100股，高价股（如茅台1手≈15万）需要足够本金，默认 100 万
-  const [initialCapital, setInitialCapital] = useState<number>(1000000);
-  const [loading, setLoading] = useState(false);
-  const [result, setResult] = useState<BacktestResult | null>(null);
-  const [error, setError] = useState('');
-  /** `/api/backtest/run` 的失败形态：未部署 / 数据不足 / 真失败 */
-  const [runStatus, setRunStatus] = useState<ApiStatus | null>(null);
-  useSyncPageDataSource(loading ? null : statusToDataSource(runStatus));
+  const [form, setForm] = useState({
+    symbol: '', strategy: 'ma_cross', dateRange: DEFAULT_RANGE, initialCapital: 1000000 as number | null,
+  });
+  const { symbol, strategy, dateRange, initialCapital } = form;
+  const [run, setRun] = useState<RunState | null>(null);
+  const version = useRef(0);
+  useEffect(() => () => { version.current++; }, []);
+  const updateForm = (patch: Partial<typeof form>) => {
+    version.current++;
+    setRun(null);
+    setForm(previous => ({ ...previous, ...patch }));
+  };
+  const loading = run?.kind === 'loading';
+  const report = run?.kind === 'done' ? run.report : null;
+  const result = report?.result;
+  const actualStart = result?.actualRange?.start ?? result?.startDate ?? '—';
+  const actualEnd = result?.actualRange?.end ?? result?.endDate ?? '—';
+  useSyncPageDataSource(report?.dataSource ?? 'unavailable');
 
   /**
    * 区间前置校验 — 返回错误文案，null 表示通过。
@@ -113,79 +178,46 @@ const BacktestPage: React.FC = () => {
       message.warning('请输入股票代码');
       return;
     }
-    const invalid = validateRange(dateRange);
-    if (invalid) {
-      setError(invalid);
-      message.warning(invalid);
+    if (rangeError || initialCapital == null) {
+      message.warning(rangeError || '请输入初始本金');
       return;
     }
 
-    setLoading(true);
-    setError('');
-    setRunStatus(null);
-    const startDate = dateRange[0].format('YYYY-MM-DD');
-    const endDate = dateRange[1].format('YYYY-MM-DD');
-
+    // 参数相同的重试也必须区分先后，改选或离开页面立即撤销旧请求的更新资格。
+    const id = ++version.current;
+    const request = {
+      symbol: symbol.trim(), strategy, initialCapital,
+      startDate: dateRange[0].format('YYYY-MM-DD'), endDate: dateRange[1].format('YYYY-MM-DD'),
+    };
+    setRun({ kind: 'loading' });
+    const endpoint = '/api/backtest/run';
     try {
-      const resp = await apiFetch('/api/backtest/run', {
+      // 通过全局认证 fetch 保留非 2xx 的结构化原因，区分行情不足、未部署和请求失败。
+      const response = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ 
-          symbol: symbol.trim(),
-          strategy: strategy,
-          startDate,
-          endDate,
-          initialCapital,
-        })
+        body: JSON.stringify(request),
       });
-      // 只标注 data 的形状，其余字段（success/error/details）保持 any，
-      // 否则下面 data.details || data.error 会被收窄成 {} 而报 TS2345
-      const data = await resp.json() as { data?: BacktestResult } & Record<string, any>;
-      // 区间披露字段由后端附在 data 内（实测确认）；data ?? 顶层 兼容其它摆放方式
-      const payload = (data.data ?? data) as BacktestResult;
-
-      if (readDataSource(data) === 'unavailable') {
-        const reason = data.details || data.error || data.message || '回测数据源暂不可用';
-        setResult(null);
-        setError(reason);
-        setRunStatus({ kind: 'unavailable', reason });
+      const body = await response.json() as {
+        success?: boolean; data?: BacktestResult; details?: string; error?: string; message?: string;
+      };
+      if (id !== version.current) return;
+      const source = readDataSource(body);
+      const status = classifyApiResponse(response.status, body);
+      if (status.kind !== 'ok' || body?.success !== true) {
+        const reason = [body?.details, body?.error, body?.message, status.reason]
+          .find(item => typeof item === 'string' && item.trim());
+        const kind = response.status === 400 && source === 'unavailable' ? 'unavailable'
+          : status.kind === 'ok' ? 'failed' : status.kind;
+        setRun({ kind: 'error', status: { ...status, kind, endpoint, reason } });
         return;
       }
-
-      if (data.success && payload) {
-        setResult(payload);
-        setRunStatus({ kind: 'ok' });
-        return;
-      }
-
-      // 后端明确拒绝（区间无效 / 数据不足 / 参数非法）→ 如实展示原因，
-      // 不用演示数据掩盖，否则用户会误以为回测成功。
-      const reason = data.details || data.error || '回测失败';
-      setResult(null);
-      setError(reason);
-      message.error(reason);
-      if (data.error === 'Not found') {
-        // Worker 未挂载 /api/backtest/run 的形态就是这条 body，
-        // 但 apiFetch 已经把它拍平成字符串抛出，此处显式补回结构。
-        setRunStatus({ kind: 'not-deployed', httpStatus: 404, endpoint: '/api/backtest/run' });
-      }
-    } catch (e) {
-      // 网络层失败（后端未启动）→ 如实置空，绝不回填演示数据
-      setResult(null);
-      setRunStatus(statusFromFailure(e, '/api/backtest/run'));
-      setError('回测服务暂不可用（后端未就绪或网络异常），请稍后重试');
-      message.error('回测服务暂不可用');
-      console.error('回测请求失败:', e);
+      setRun(checkReport(request, body.data ?? (body as BacktestResult), source));
+    } catch (error) {
+      if (id === version.current) setRun({ kind: 'error', status: statusFromFailure(error, endpoint) });
     } finally {
-      setLoading(false);
-      // 游戏化埋点：运行回测事件（backtest_run）
-      useGamificationStore.getState().track('backtest_run');
+      if (id === version.current) useGamificationStore.getState().track('backtest_run');
     }
-  };
-
-  const _formatPct = (v: number) => {
-    const sign = v >= 0 ? '+' : '';
-    return { text: `${sign}${v.toFixed(2)}%`, color: v >= 0 ? COLOR_UP : COLOR_DOWN };
   };
 
   const formatMoney = (v: number) => {
@@ -194,15 +226,7 @@ const BacktestPage: React.FC = () => {
 
   // 获取当前策略信息
   const currentStrategy = STRATEGIES.find(s => s.id === strategy);
-  const requestedRange = result?.requestedRange;
-  const actualRange = result?.actualRange;
-  const hasRangeMismatch = Boolean(
-    requestedRange
-    && actualRange
-    && (requestedRange.start !== actualRange.start || requestedRange.end !== actualRange.end),
-  );
-  // truncated=false 也可能是「数据起点晚于请求起点」（实测存在），不能用它单独判否
-  const rangeTruncated = Boolean(actualRange?.truncated);
+  const executedStrategy = STRATEGIES.find(s => s.id === report?.request.strategy);
 
   return (
     <div className="backtest-page" style={{ background: BG, minHeight: '100vh', padding: '24px' }}>
@@ -229,7 +253,7 @@ const BacktestPage: React.FC = () => {
             {STRATEGIES.map(s => (
               <div
                 key={s.id}
-                onClick={() => setStrategy(s.id)}
+                onClick={() => { if (strategy !== s.id) updateForm({ strategy: s.id }); }}
                 style={{
                   background: strategy === s.id ? s.color + '20' : BG,
                   border: `1px solid ${strategy === s.id ? s.color : BORDER}`,
@@ -257,7 +281,7 @@ const BacktestPage: React.FC = () => {
             <Input
               placeholder="输入股票代码（如：600519）"
               value={symbol}
-              onChange={e => setSymbol(e.target.value)}
+              onChange={e => updateForm({ symbol: e.target.value })}
               onPressEnter={runBacktest}
               style={{ 
                 flex: '1 1 200px',
@@ -272,8 +296,7 @@ const BacktestPage: React.FC = () => {
               value={dateRange}
               onChange={(v) => {
                 if (v && v[0] && v[1]) {
-                  setDateRange([v[0], v[1]]);
-                  setError('');
+                  updateForm({ dateRange: [v[0], v[1]] });
                 }
               }}
               allowClear={false}
@@ -289,7 +312,7 @@ const BacktestPage: React.FC = () => {
             <Tooltip title="A股最小交易单位为 1 手（100 股），本金需至少够买 1 手，否则买入信号会被放弃">
               <InputNumber
                 value={initialCapital}
-                onChange={(v) => setInitialCapital(Number(v) || 1000000)}
+                onChange={v => updateForm({ initialCapital: v })}
                 min={10000}
                 max={100000000000}
                 step={100000}
@@ -302,7 +325,7 @@ const BacktestPage: React.FC = () => {
               type="primary" 
               onClick={runBacktest} 
               loading={loading} 
-              disabled={!!rangeError}
+              disabled={!!rangeError || initialCapital == null}
               icon={<SearchOutlined />}
               style={{ background: rangeError ? undefined : currentStrategy?.color }}
             >
@@ -332,70 +355,41 @@ const BacktestPage: React.FC = () => {
           </div>
         )}
 
-        {/* 形态级解释：先把「为什么没跑起来」说清楚（未部署 ≠ 失败 ≠ 无数据） */}
-        {runStatus && !loading && (
-          <ApiStatusNotice status={runStatus} moduleName="策略回测" style={{ marginBottom: 16 }} />
+        {run?.kind === 'error' && (
+          <ApiStatusNotice status={run.status} moduleName="策略回测" onRetry={runBacktest} style={{ marginBottom: 16 }} />
         )}
 
-        {/* 错误信息 — 如实展示后端拒绝原因（区间过短/无数据等），不静默兜底 */}
-        {error && !loading && (
-          <Alert
-            type="error"
-            showIcon
-            message="回测未能执行"
-            description={
-              <div style={{ color: TEXT_SEC }}>
-                <div style={{ marginBottom: 6 }}>{error}</div>
-                <div style={{ fontSize: 12 }}>可尝试：扩大回测区间、更换股票代码，或选择上方的快捷区间。</div>
-              </div>
-            }
-            style={{ background: CARD_BG, border: `1px solid ${BORDER}`, marginBottom: 16 }}
-          />
-        )}
-
-        {/* 回测结果 */}
-        {result && !loading && (
+        {report && result && (
           <>
-            {/* 后端 K 线条数上限可能截断请求区间；仅在实际覆盖范围不一致时警示 */}
-            {hasRangeMismatch && requestedRange && actualRange && (
+            {report.coverageNote && (
               <Alert
                 type="warning"
                 showIcon
-                message={rangeTruncated
-                  ? '区间已截断：回测未覆盖完整请求范围'
-                  : '区间未覆盖完整：实际回测区间与请求不一致'}
+                message={report.coverageNote}
                 description={
                   <div style={{ color: TEXT_SEC, fontSize: 13 }}>
-                    <div>
-                      你请求的是 {requestedRange.start} ~ {requestedRange.end}，
-                      实际仅回测到 {actualRange.start} ~ {actualRange.end}。
-                      该结果仅代表实际覆盖区间，结论不代表完整请求区间。
-                    </div>
-                    {result.rangeNote && (
-                      <div style={{ marginTop: 6 }}>后端说明：{result.rangeNote}</div>
-                    )}
+                    请求区间 {report.request.startDate} 至 {report.request.endDate}。
+                    实际区间 {actualStart} 至 {actualEnd}。
+                    {result.rangeNote && <div>后端说明：{result.rangeNote}</div>}
                   </div>
                 }
-                style={{
-                  background: 'rgba(245, 158, 11, 0.08)',
-                  border: '1px solid var(--color-warning, #F59E0B)',
-                  marginBottom: 16,
-                }}
+                style={{ marginBottom: 16 }}
               />
             )}
 
             {/* 策略信息 */}
-            <Card 
+            <Card
+              extra={<Button onClick={() => downloadReport(report)}>导出回测 JSON</Button>}
               title={
                 <span style={{ color: TEXT }}>
-                  {currentStrategy?.icon} {currentStrategy?.name} - {result.symbol}
+                  {executedStrategy?.icon} {executedStrategy?.name} - {result.symbol}
                 </span>
               }
               style={{ background: CARD_BG, border: `1px solid ${BORDER}`, marginBottom: 16 }}
               bodyStyle={{ padding: '16px' }}
             >
               <div style={{ color: TEXT_SEC, fontSize: 13 }}>
-                回测区间: {result.startDate} 至 {result.endDate} | 共 {result.totalDays} 个交易日
+                回测区间: {actualStart} 至 {actualEnd} | 共 {result.totalDays ?? '—'} 个交易日
               </div>
             </Card>
 
@@ -548,8 +542,8 @@ const BacktestPage: React.FC = () => {
                 <Card style={{ background: CARD_BG, border: `1px solid ${BORDER}`, textAlign: 'center' }}>
                   <Statistic
                     title={<span style={{ color: TEXT_SEC }}>回测交易日</span>}
-                    value={result.totalDays}
-                    suffix="天"
+                    value={result.totalDays ?? '—'}
+                    suffix={result.totalDays == null ? '' : '天'}
                     valueStyle={{ color: TEXT, fontSize: 20 }}
                   />
                 </Card>
