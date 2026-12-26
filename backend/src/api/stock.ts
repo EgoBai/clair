@@ -6,7 +6,7 @@
 import type { Knex } from 'knex';
 import { Router, Response } from 'express';
 import { db, getDbStatus } from '../db/dbFactory';
-import { LOCAL_PG_QUERY, requireLocalPostgres } from '../db/localPostgres';
+import { isRemotePostgresAllowed, LOCAL_PG_QUERY, requireConfiguredPostgres } from '../db/localPostgres';
 import { StockSearchParams } from '../models/Stock';
 import { validateQuery, validateBody, validateParams, schemas } from '../middleware/validation';
 import { asyncHandler, sendPaginated, sendNotFound, sendHonest } from '../utils/apiResponse';
@@ -664,7 +664,7 @@ async function readTechnicalFreshnessGate(days: number): Promise<TechnicalFreshn
   try {
     const evaluation = await withSnapshot(db.connection, async (conn) => {
       const { rows } = await conn.raw(LOCAL_PG_QUERY);
-      requireLocalPostgres(rows[0]);
+      requireConfiguredPostgres(rows[0]);
       const raw = await loadFreshnessRaw(conn, calendar);
       reason = '技术指标窗口存在缺口，已停用跨缺口多日计算';
       return evaluateDataFreshness({
@@ -901,12 +901,14 @@ router.get('/data/freshness', asyncHandler(async (_req, res) => {
     return;
   }
 
-  let reason = '无法确认当前连接是本机 PostgreSQL，未读取行情';
+  let reason = isRemotePostgresAllowed()
+    ? '无法确认当前 PostgreSQL 连接有效，未读取行情'
+    : '无法确认当前连接是本机 PostgreSQL，未读取行情';
   try {
     const result = await withSnapshot(db.connection, async (conn) => {
       // 核库和读行情使用同一事务。命中缓存前仍要核库，另一库不可沿用此结论。
       const { rows } = await conn.raw(LOCAL_PG_QUERY);
-      const name = requireLocalPostgres(rows[0]);
+      const name = requireConfiguredPostgres(rows[0]);
       reason = '数据新鲜度查询失败，无法核对日线覆盖与收盘回执';
       return queryCache.query(`${freshnessCacheKey(now, calendar)}:${name}`, async () => {
         const raw = await loadFreshnessRaw(conn, calendar);

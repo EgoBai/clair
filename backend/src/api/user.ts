@@ -7,9 +7,8 @@
  * - 用户主数据：PostgreSQL `users` 表（见 db/migrations/006_users.sql）为唯一真源；
  * - 内存库降级态（isMemoryMode() === true，含未初始化 DB 的测试环境）：
  *   退回进程内 `users` Map（与改造前行为一致），响应 storageNote 如实说明未落库；
- * - 旧格式登录令牌（随机串）仍在进程内，重启后失效；
- * - 刷新令牌与登出撤销记录随本机账号存储装配落库（N1-4），重启后可用 refreshToken
- *   续期、旧 accessToken 的登出撤销仍生效（JWT accessToken 本身无状态，可校验签名直接使用）。
+ * - 刷新令牌与登出撤销记录随 PG 账号存储装配落库（N1-4），重启后可用 refreshToken
+ *   续期、旧 accessToken 的登出撤销跨重启/多实例生效（M1-2）。
  */
 
 import { NextFunction, Request, Response, Router } from 'express';
@@ -19,6 +18,7 @@ import {
   generateRefreshToken,
   discardRefreshToken,
   verifyAccessToken,
+  verifyAccessTokenAsync,
   revokeToken,
 } from '../middleware/auth';
 import { assetStorage, readAsset, saveAssets } from '../db/accountAssets';
@@ -407,8 +407,22 @@ function authMiddleware(req: Request, res: Response, next: NextFunction) {
   if (!token || !userId) {
     return res.status(401).json({ success: false, message: '未登录' });
   }
-  (req as AuthenticatedRequest).userId = userId;
-  next();
+  if (!payload?.jti || !authTokenStoreConfigured()) {
+    (req as AuthenticatedRequest).userId = userId;
+    next();
+    return;
+  }
+  void verifyAccessTokenAsync(token)
+    .then((verified) => {
+      if (!verified?.sub) {
+        return res.status(401).json({ success: false, message: '未登录' });
+      }
+      (req as AuthenticatedRequest).userId = verified.sub;
+      next();
+    })
+    .catch(() => {
+      res.status(503).json({ success: false, code: 'SERVICE_UNAVAILABLE', message: '认证状态服务暂不可用，请稍后重试' });
+    });
 }
 
 /**

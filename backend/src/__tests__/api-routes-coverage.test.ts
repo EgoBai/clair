@@ -322,8 +322,13 @@ describe('Health & Misc Routes', () => {
     expect(res.body.success).toBe(true);
   });
 
-  it('GET /api/search/history should return search history', async () => {
-    const res = await request(app).get('/api/search/history?userId=1');
+  it('GET /api/search/history should require auth and return own history', async () => {
+    await request(app).get('/api/search/history?userId=1').expect(401);
+    const { signAccessToken } = await import('../middleware/auth');
+    const token = signAccessToken({ sub: 'coverage-user', email: 'cov@test.local', roles: ['user'] });
+    const res = await request(app)
+      .get('/api/search/history?userId=other-user')
+      .set('Authorization', `Bearer ${token}`);
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
   });

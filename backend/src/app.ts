@@ -72,7 +72,7 @@ import futureValueRouter from './routes/futureValue';
 import { wsService } from './websocket/server';
 import { collectionError } from './data-sync/collectionError';
 import { dataSyncService, type SyncResult } from './data-sync/DataSyncService';
-import { apiRateLimit, syncRateLimit, tokenRefreshRateLimit } from './middleware/rateLimit';
+import { aiRateLimit, apiRateLimit, syncRateLimit, tokenRefreshRateLimit } from './middleware/rateLimit';
 import { csrfTokenEndpoint } from './middleware/csrf';
 import { enhancedSecurityHeaders } from './middleware/securityHeaders';
 
@@ -162,7 +162,13 @@ import { sanitizeInput } from './middleware/validation';
 import { requestLogger } from './middleware/requestLogger';
 import { asyncHandler, sendSuccess, sendConflict } from './utils/apiResponse';
 import { AppError, ErrorCodes, globalErrorHandler, notFoundHandler } from './middleware/errorHandler';
-import { handleTokenRefresh, authMiddleware } from './middleware/auth';
+import {
+  handleTokenRefresh,
+  authMiddleware,
+  optionalAuthMiddleware,
+  requireRole,
+  type AuthenticatedRequest,
+} from './middleware/auth';
 import { apiCache } from './services/apiCache';
 
 const app = express();
@@ -237,6 +243,7 @@ app.use('/api', backtestRouter);
 app.use('/api', portfolioRouter);
 app.use('/api', newsRouter);
 app.use('/api', socialRouter);
+app.use('/api/ai', optionalAuthMiddleware, aiRateLimit);
 app.use('/api', aiAnalysisRouter);
 app.use('/api', factorRouter);
 app.use('/api', financialsRouter);
@@ -300,7 +307,7 @@ app.get('/api/security/cors', corsStatusEndpoint);
 import { searchAndSort, addSearchHistory, getSearchHistory } from './utils/search';
 import { queryCache } from './utils/queryCache';
 
-app.get('/api/search', asyncHandler(async (req, res) => {
+app.get('/api/search', optionalAuthMiddleware, asyncHandler(async (req, res) => {
   const q = (req.query.q as string || '').trim();
   const limit = parseInt(req.query.limit as string) || 20;
 
@@ -369,15 +376,17 @@ app.get('/api/search', asyncHandler(async (req, res) => {
     }
   }
 
-  const userId = parseInt(req.query.userId as string) || 1;
-  addSearchHistory(userId, { query: q });
+  const aReq = req as AuthenticatedRequest;
+  if (aReq.userId) {
+    addSearchHistory(aReq.userId, { query: q });
+  }
 
   sendSuccess(res, { results, query: q, total: results.length });
 }));
 
-// 搜索历史
-app.get('/api/search/history', asyncHandler(async (req, res) => {
-  const userId = parseInt(req.query.userId as string) || 1;
+// 搜索历史（强鉴权：仅返回 JWT 当前登录用户历史，忽略 query.userId 防止 IDOR）
+app.get('/api/search/history', authMiddleware, asyncHandler(async (req, res) => {
+  const userId = (req as AuthenticatedRequest).userId!;
   const history = getSearchHistory(userId);
   sendSuccess(res, { history });
 }));
@@ -491,14 +500,14 @@ async function sendSyncResult(res: import('express').Response, run: () => Promis
   }
 }
 
-app.post('/api/sync/realtime', syncRateLimit, asyncHandler(async (_req, res) => {
+app.post('/api/sync/realtime', authMiddleware, requireRole('admin'), syncRateLimit, asyncHandler(async (_req, res) => {
   if (dataSyncService.isSyncing()) {
     return sendConflict(res, '同步任务正在运行中');
   }
   await sendSyncResult(res, () => dataSyncService.syncRealtimeQuotes(), true);
 }));
 
-app.post('/api/sync/kline/:symbol', syncRateLimit, asyncHandler(async (req, res) => {
+app.post('/api/sync/kline/:symbol', authMiddleware, requireRole('admin'), syncRateLimit, asyncHandler(async (req, res) => {
   const { symbol } = req.params;
   const days = parseInt(req.query.days as string) || 120;
   await sendSyncResult(res, () => dataSyncService.syncKLineData(symbol, days));
@@ -515,7 +524,7 @@ app.get('/api/sync/degradation', asyncHandler(async (_req, res) => {
 }));
 
 // 手动清除降级标记
-app.post('/api/sync/degradation/clear', asyncHandler(async (_req, res) => {
+app.post('/api/sync/degradation/clear', authMiddleware, requireRole('admin'), asyncHandler(async (_req, res) => {
   dataSyncService.clearDegradation();
   sendSuccess(res, { message: '降级标记已清除，恢复腾讯API调用' });
 }));

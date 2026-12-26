@@ -12,6 +12,7 @@ import { createLogger } from '../utils/logger';
 import {
   authTokenStoreConfigured,
   configureAuthTokenStore,
+  isJtiRevokedInStore,
   loadActiveRevokedJtis,
   persistRefreshToken,
   persistRevokedJti,
@@ -212,6 +213,25 @@ export function verifyAccessToken(token: string): TokenPayload | null {
 }
 
 /**
+ * 异步验证访问令牌：在同步验签通过后，若已接入共享持久化存储，
+ * 再向 `clair_auth_revoked_tokens` 核验该 jti 是否已被其他实例撤销（M1-2）。
+ * 存储查询抛错时向上传播，由调用方 fail-closed（503），不得静默放行。
+ */
+export async function verifyAccessTokenAsync(token: string): Promise<TokenPayload | null> {
+  const payload = verifyAccessToken(token);
+  if (!payload) return null;
+  if (payload.jti && authTokenStoreConfigured()) {
+    const revoked = await isJtiRevokedInStore(payload.jti);
+    if (revoked) {
+      const expiresAt = payload.exp ? payload.exp * 1000 + 1000 : Date.now() + ACCESS_TOKEN_EXPIRY + 1000;
+      revokedTokens.set(payload.jti, expiresAt);
+      return null;
+    }
+  }
+  return payload;
+}
+
+/**
  * 签发刷新令牌
  */
 export async function generateRefreshToken(
@@ -369,8 +389,8 @@ export function authMiddleware(req: Request, res: Response, next: NextFunction):
   }
 
   const token = parts[1];
-  const payload = verifyAccessToken(token);
-  if (!payload) {
+  const syncPayload = verifyAccessToken(token);
+  if (!syncPayload) {
     res.status(401).json({
       success: false,
       error: '令牌无效或已过期',
@@ -380,12 +400,41 @@ export function authMiddleware(req: Request, res: Response, next: NextFunction):
     return;
   }
 
-  (req as AuthenticatedRequest).userId = payload.sub;
-  (req as AuthenticatedRequest).userEmail = payload.email;
-  (req as AuthenticatedRequest).userRoles = payload.roles;
-  (req as AuthenticatedRequest).tokenPayload = payload;
+  const attachAndNext = (payload: TokenPayload) => {
+    (req as AuthenticatedRequest).userId = payload.sub;
+    (req as AuthenticatedRequest).userEmail = payload.email;
+    (req as AuthenticatedRequest).userRoles = payload.roles;
+    (req as AuthenticatedRequest).tokenPayload = payload;
+    next();
+  };
 
-  next();
+  if (!syncPayload.jti || !authTokenStoreConfigured()) {
+    attachAndNext(syncPayload);
+    return;
+  }
+
+  void verifyAccessTokenAsync(token)
+    .then((verified) => {
+      if (!verified) {
+        res.status(401).json({
+          success: false,
+          error: '令牌无效或已过期',
+          code: 'TOKEN_EXPIRED',
+          timestamp: new Date().toISOString(),
+        });
+        return;
+      }
+      attachAndNext(verified);
+    })
+    .catch((error) => {
+      log.warn(`撤销令牌共享校验失败，按 fail-closed 返回 503: ${String(error)}`);
+      res.status(503).json({
+        success: false,
+        error: '认证状态服务暂不可用，请稍后重试',
+        code: 'SERVICE_UNAVAILABLE',
+        timestamp: new Date().toISOString(),
+      });
+    });
 }
 
 /**
@@ -394,19 +443,42 @@ export function authMiddleware(req: Request, res: Response, next: NextFunction):
  */
 export function optionalAuthMiddleware(req: Request, _res: Response, next: NextFunction): void {
   const authHeader = req.headers.authorization;
-  if (authHeader) {
-    const parts = authHeader.split(' ');
-    if (parts.length === 2 && parts[0] === 'Bearer') {
-      const payload = verifyAccessToken(parts[1]);
-      if (payload) {
-        (req as AuthenticatedRequest).userId = payload.sub;
-        (req as AuthenticatedRequest).userEmail = payload.email;
-        (req as AuthenticatedRequest).userRoles = payload.roles;
-        (req as AuthenticatedRequest).tokenPayload = payload;
-      }
-    }
+  if (!authHeader) {
+    next();
+    return;
   }
-  next();
+  const parts = authHeader.split(' ');
+  if (parts.length !== 2 || parts[0] !== 'Bearer') {
+    next();
+    return;
+  }
+  const token = parts[1];
+  const syncPayload = verifyAccessToken(token);
+  if (!syncPayload) {
+    next();
+    return;
+  }
+  const attach = (payload: TokenPayload) => {
+    (req as AuthenticatedRequest).userId = payload.sub;
+    (req as AuthenticatedRequest).userEmail = payload.email;
+    (req as AuthenticatedRequest).userRoles = payload.roles;
+    (req as AuthenticatedRequest).tokenPayload = payload;
+  };
+  if (!syncPayload.jti || !authTokenStoreConfigured()) {
+    attach(syncPayload);
+    next();
+    return;
+  }
+  void verifyAccessTokenAsync(token)
+    .then((verified) => {
+      if (verified) attach(verified);
+      next();
+    })
+    .catch((error) => {
+      // 可选认证查询故障时按 fail-closed 不附加身份，避免放行可能已登出的会话
+      log.warn(`可选认证撤销校验失败，已忽略该令牌: ${String(error)}`);
+      next();
+    });
 }
 
 /**

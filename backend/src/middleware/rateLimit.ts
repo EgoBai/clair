@@ -6,6 +6,11 @@
 
 import { Request, Response, NextFunction } from 'express';
 import { createLogger } from '../utils/logger';
+import {
+  consumeSharedRateLimit,
+  purgeExpiredRateLimits,
+  rateLimitStoreConfigured,
+} from '../db/rateLimitStore';
 
 const log = createLogger('RateLimit');
 
@@ -26,6 +31,11 @@ class RateLimiter {
         if (now > entry.resetTime) {
           this.store.delete(key);
         }
+      }
+      if (rateLimitStoreConfigured()) {
+        purgeExpiredRateLimits(now).catch((error) => {
+          log.warn(`清理过期共享限流记录失败: ${String(error)}`);
+        });
       }
     }, 60000);
   }
@@ -82,9 +92,36 @@ interface RateLimitOptions {
   max?: number;          // 最大请求数
   message?: string;      // 超限消息
   skipPaths?: string[];  // 跳过的路径
+  scope?: string;        // 共享存储命名空间（多实例须使用确定性名称）
+  keyGenerator?: (req: Request) => string; // 自定义分桶键（如按 userId 或 IP）
 }
 
 let limiterInstanceSeq = 0;
+
+function respondRateLimit(
+  res: Response,
+  next: NextFunction,
+  max: number,
+  result: { allowed: boolean; remaining: number; resetTime: number },
+  message: string,
+) {
+  res.set('X-RateLimit-Limit', String(max));
+  res.set('X-RateLimit-Remaining', String(result.remaining));
+  res.set('X-RateLimit-Reset', String(Math.ceil(result.resetTime / 1000)));
+
+  if (!result.allowed) {
+    const retryAfter = Math.max(1, Math.ceil((result.resetTime - Date.now()) / 1000));
+    res.set('Retry-After', String(retryAfter));
+    res.status(429).json({
+      success: false,
+      error: message,
+      retryAfter,
+    });
+    return;
+  }
+
+  next();
+}
 
 /**
  * 创建限流中间件
@@ -95,15 +132,13 @@ export function rateLimit(options: RateLimitOptions = {}) {
     max = 120,         // 默认120次/分钟
     message = '请求过于频繁，请稍后再试',
     skipPaths = ['/health'],
+    scope: explicitScope,
+    keyGenerator,
   } = options;
 
-  // 每个限流器实例独立命名空间：bucket key = `${scope}:${客户端IP}`。
-  // 此前所有实例共用同一个 limiter 存储、key 仅取 IP —— 而 app.ts:195 的全局
-  // apiRateLimit（120/分）在每个请求上都会给同一 IP 的计数 +1，于是同一分钟累计
-  // 请求超过 10 后，loginRateLimit（max 10）/ registerRateLimit（max 3）会把正常
-  // 登录、注册误判为超限直接 429（syncRateLimit max 5 同样被全局计数拖垮）。
-  // 命名空间让「每 IP 每限流器」各算各的桶；过期清理仍走共享的 limiter。
-  const scope = `rl#${++limiterInstanceSeq}`;
+  // 每个限流器实例独立命名空间：bucket key = `${scope}:${客户端标识}`。
+  // 内置限流器均传入确定性 scope，确保多实例共享存储下键名一致。
+  const scope = explicitScope || `rl#${++limiterInstanceSeq}`;
 
   return (req: Request, res: Response, next: NextFunction) => {
     // 跳过指定路径
@@ -111,25 +146,31 @@ export function rateLimit(options: RateLimitOptions = {}) {
       return next();
     }
 
-    const key = `${scope}:${limiter.getClientKey(req)}`;
-    const result = limiter.check(key, max, windowMs);
+    const clientId = keyGenerator ? keyGenerator(req) : limiter.getClientKey(req);
+    const key = `${scope}:${clientId}`;
 
-    // 设置响应头
-    res.set('X-RateLimit-Limit', String(max));
-    res.set('X-RateLimit-Remaining', String(result.remaining));
-    res.set('X-RateLimit-Reset', String(Math.ceil(result.resetTime / 1000)));
-
-    if (!result.allowed) {
-      const retryAfter = Math.ceil((result.resetTime - Date.now()) / 1000);
-      res.set('Retry-After', String(retryAfter));
-      return res.status(429).json({
-        success: false,
-        error: message,
-        retryAfter,
-      });
+    if (!rateLimitStoreConfigured()) {
+      const result = limiter.check(key, max, windowMs);
+      respondRateLimit(res, next, max, result, message);
+      return;
     }
 
-    next();
+    void consumeSharedRateLimit(key, windowMs)
+      .then((shared) => {
+        const remaining = Math.max(0, max - shared.count);
+        respondRateLimit(
+          res,
+          next,
+          max,
+          { allowed: shared.count <= max, remaining, resetTime: shared.resetTime },
+          message,
+        );
+      })
+      .catch((error) => {
+        log.warn(`共享限流存储异常，已临时退回本机内存计数: ${String(error)}`);
+        const result = limiter.check(key, max, windowMs);
+        respondRateLimit(res, next, max, result, message);
+      });
   };
 }
 
@@ -137,6 +178,7 @@ export function rateLimit(options: RateLimitOptions = {}) {
  * API 限流（较宽松）
  */
 export const apiRateLimit = rateLimit({
+  scope: 'api',
   windowMs: 60000,
   max: 120,
   message: 'API请求过于频繁，请稍后再试',
@@ -146,6 +188,7 @@ export const apiRateLimit = rateLimit({
  * 数据同步限流（较严格）
  */
 export const syncRateLimit = rateLimit({
+  scope: 'sync',
   windowMs: 60000,
   max: 5,
   message: '数据同步请求过于频繁，请稍后再试',
@@ -157,6 +200,7 @@ export const syncRateLimit = rateLimit({
  * IP级别：10次/分钟
  */
 export const loginRateLimit = rateLimit({
+  scope: 'login',
   windowMs: 60000,
   max: 10,
   message: '登录请求过于频繁，请稍后再试',
@@ -168,6 +212,7 @@ export const loginRateLimit = rateLimit({
  * IP级别：3次/分钟
  */
 export const registerRateLimit = rateLimit({
+  scope: 'register',
   windowMs: 60000,
   max: 3,
   message: '注册请求过于频繁，请稍后再试',
@@ -179,8 +224,24 @@ export const registerRateLimit = rateLimit({
  * IP级别：5次/分钟
  */
 export const tokenRefreshRateLimit = rateLimit({
+  scope: 'token-refresh',
   windowMs: 60000,
   max: 5,
   message: 'Token刷新请求过于频繁',
   skipPaths: [],
+});
+
+/**
+ * AI 接口限流（防止成本放大；已登录按用户 ID 分桶，匿名按客户端 IP 分桶）
+ */
+export const aiRateLimit = rateLimit({
+  scope: 'ai',
+  windowMs: 60000,
+  max: 30,
+  message: 'AI 请求过于频繁，请稍后再试',
+  skipPaths: [],
+  keyGenerator: (req) => {
+    const uid = (req as { userId?: string }).userId;
+    return uid ? `u:${uid}` : `ip:${limiter.getClientKey(req)}`;
+  },
 });

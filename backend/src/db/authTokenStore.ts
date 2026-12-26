@@ -150,6 +150,16 @@ export async function loadActiveRevokedJtis(now: number): Promise<Array<{ jti: s
   }));
 }
 
+/** 查询单条 jti 是否已在共享撤销表中生效（多实例登出即时生效，M1-2）。 */
+export async function isJtiRevokedInStore(jti: string, now = Date.now()): Promise<boolean> {
+  if (!connection) return false;
+  const row = await connection('clair_auth_revoked_tokens')
+    .where({ jti })
+    .where('expires_at', '>', new Date(now))
+    .first('jti');
+  return !!row;
+}
+
 /** 清理两类表中已过期的记录（刷新令牌过期、撤销记录的访问令牌本身已过期）。 */
 export async function purgeExpiredAuthRecords(now: number): Promise<void> {
   if (!connection) return;

@@ -122,23 +122,23 @@ export interface SearchHistoryItem {
 /**
  * 获取搜索历史（服务端存储版本 - 按用户）
  */
-export function getSearchHistory(userId: number = 1): SearchHistoryItem[] {
-  // 在实际项目中，应从数据库/Redis读取
-  // 这里用内存Map模拟
-  return searchHistoryStore.get(userId) || [];
+export function getSearchHistory(userId: string | number): SearchHistoryItem[] {
+  const key = String(userId);
+  return searchHistoryStore.get(key) || [];
 }
 
-export function addSearchHistory(userId: number, item: Omit<SearchHistoryItem, 'timestamp'>): void {
-  const history = getSearchHistory(userId);
+export function addSearchHistory(userId: string | number, item: Omit<SearchHistoryItem, 'timestamp'>): void {
+  const key = String(userId);
+  const history = getSearchHistory(key);
   // 去重
   const filtered = history.filter(h => h.query !== item.query);
   filtered.unshift({ ...item, timestamp: Date.now() });
-  searchHistoryStore.set(userId, filtered.slice(0, MAX_HISTORY));
+  searchHistoryStore.set(key, filtered.slice(0, MAX_HISTORY));
 }
 
-export function clearSearchHistory(userId: number): void {
-  searchHistoryStore.set(userId, []);
+export function clearSearchHistory(userId: string | number): void {
+  searchHistoryStore.set(String(userId), []);
 }
 
-// 内存存储（实际项目用Redis）
-const searchHistoryStore = new Map<number, SearchHistoryItem[]>();
+// 内存存储（按服务端 JWT 用户 ID 分区）
+const searchHistoryStore = new Map<string, SearchHistoryItem[]>();

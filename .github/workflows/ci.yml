@@ -227,3 +227,41 @@ jobs:
             frontend/playwright-report/
             frontend/test-results/
           retention-days: 7
+
+  # ---------------------------------------------------------------
+  # 真实 PostgreSQL 契约集成测试（M1）
+  # - 验证登录会话持久化、跨实例 jti 撤销、共享限流表与远端 PG 显式开关。
+  # ---------------------------------------------------------------
+  pg-integration:
+    name: PostgreSQL contract tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_postgres_password
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Backend - install & run PG contract tests
+        working-directory: backend
+        env:
+          CLAIR_AUTH_PG_TEST_URL: postgresql://postgres:ci_postgres_password@127.0.0.1:5432/postgres
+        run: |
+          npm ci
+          npx vitest run src/__tests__/authSessionPersistence.pg.test.ts src/__tests__/m1CloudPgAndSecurity.pg.test.ts

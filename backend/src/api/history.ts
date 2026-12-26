@@ -9,6 +9,7 @@ import { collectionError } from '../data-sync/collectionError';
 import { dataSyncService } from '../data-sync/DataSyncService';
 import { db, isMemoryMode, getDb } from '../db/dbFactory';
 import { InMemoryDatabase } from '../db/InMemoryDatabase';
+import { authMiddleware, requireRole } from '../middleware/auth';
 
 const router = Router();
 
@@ -16,7 +17,7 @@ const router = Router();
  * POST /api/history/backfill
  * 批量回补历史数据
  */
-router.post('/history/backfill', asyncHandler(async (req: Request, res: Response) => {
+router.post('/history/backfill', authMiddleware, requireRole('admin'), asyncHandler(async (req: Request, res: Response) => {
   const days = parseInt(req.query.days as string) || 120;
   const limit = parseInt(req.query.limit as string) || 100;
   const offset = parseInt(req.query.offset as string) || 0;

@@ -59,9 +59,13 @@ vi.mock('axios', () => ({
 }));
 
 import { DataSyncService, type RawKLineData } from '../data-sync/DataSyncService';
+import { signAccessToken } from '../middleware/auth';
 
 const app = express().use('/api', history);
-const backfill = () => request(app).post('/api/history/backfill?limit=1&days=10').expect(200);
+const adminHeader = () => ({
+  Authorization: `Bearer ${signAccessToken({ sub: 'admin-test', email: 'admin@test.local', roles: ['admin'] })}`,
+});
+const backfill = () => request(app).post('/api/history/backfill?limit=1&days=10').set(adminHeader()).expect(200);
 
 /** 真实上游响应的字段布局（腾讯 newfqkline，实测 601390不复权 40 日）：
  *  0=日期 1=开 2=收 3=高 4=低 5=成交量(手) 6=除权信息对象 7=换手率% 8=成交额(万元)

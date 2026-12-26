@@ -1,8 +1,9 @@
 import type { Knex } from 'knex';
 import type { Response } from 'express';
 import { randomUUID } from 'node:crypto';
-import { LOCAL_PG_QUERY, requireLocalPostgres } from './localPostgres';
+import { isRemotePostgresAllowed, LOCAL_PG_QUERY, requireConfiguredPostgres } from './localPostgres';
 import { configureAuthSessionStore } from '../middleware/auth';
+import { configureRateLimitStore } from './rateLimitStore';
 
 type Collection = 'alerts' | 'portfolio' | 'inbox' | 'activity' | 'filters' | 'advanced-filters';
 let database: Knex | undefined;
@@ -11,22 +12,35 @@ let unavailable = false;
 export async function configureAccountAssets(connection?: Knex) {
   database = undefined;
   unavailable = !!process.env.DATABASE_URL;
-  if (!connection) return;
+  if (!connection) {
+    await configureAuthSessionStore(undefined);
+    await configureRateLimitStore(undefined);
+    return;
+  }
   unavailable = true;
-  requireLocalPostgres((await connection.raw(LOCAL_PG_QUERY)).rows[0]);
+  requireConfiguredPostgres((await connection.raw(LOCAL_PG_QUERY)).rows[0]);
   // 不复用旧 alerts 表。该表的数字属主无法可靠映射到登录账号。
   await connection.raw(`CREATE TABLE IF NOT EXISTS clair_account_assets (
     owner_id text NOT NULL, collection text NOT NULL, version uuid NOT NULL,
     payload jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (owner_id, collection)
   )`);
-  // 同一次本机 PG 启动装配里一并接通登录会话持久化（刷新令牌 + 登出撤销记录，N1-4）。
+  // 同一次 PG 启动装配里一并接通登录会话持久化（N1-4）与多实例共享限流存储（M1-2）。
   // 建表或载入失败会抛出，由 index.ts 的启动 try/catch 记为「存储未就绪」。
   await configureAuthSessionStore(connection);
+  try {
+    await configureRateLimitStore(connection);
+  } catch (error) {
+    await configureAuthSessionStore(undefined);
+    throw error;
+  }
   database = connection;
   unavailable = false;
 }
-export function assetStorage(memoryNote: string, durableNote = '本机 PostgreSQL，按登录账号保存') {
+export function assetStorage(
+  memoryNote: string,
+  durableNote = isRemotePostgresAllowed() ? 'PostgreSQL，按登录账号保存' : '本机 PostgreSQL，按登录账号保存',
+) {
   return database ? durableNote : memoryNote;
 }
 export interface Asset {

@@ -23,6 +23,8 @@
 #                /health 会返回 dbType='memory' / degraded=true / dataSource='unavailable'。
 #   JWT_SECRET   —— 生产环境必填；缺失或长度 < 32 时进程**启动即失败**（fail-fast，
 #                刻意如此：宁可起不来，也不要用一个可猜的密钥签发用户令牌）。
+#   CLAIR_ALLOW_REMOTE_PG —— 托管/远端 PostgreSQL 显式放行开关（设为 `1` 或 `true`）；
+#                默认关闭以防本地脚本误连远端库；本地 CLI 采集脚本仍强制本机/回环。
 
 FROM node:22-alpine AS deps
 WORKDIR /app
