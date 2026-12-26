@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import LockupCalendarPage from '../pages/LockupCalendarPage';
 import { getPageDataSource } from '../utils/pageDataSource';
@@ -44,6 +44,18 @@ function selectDate(date: string) {
   fireEvent.click(screen.getByTitle(date));
 }
 
+async function refreshMonth(calls: string[], period: string) {
+  // 记录或空态已显示时，AntD 仍可能拦截 loading 按钮的点击，原生 disabled 此时仍为 false。
+  const refresh = await waitFor(() => {
+    const button = screen.getByRole('button', { name: /刷\s*新/ });
+    expect(getPageDataSource()).toBe('real');
+    expect(button.matches(':disabled, .ant-btn-loading')).toBe(false);
+    return button;
+  });
+  expect(calls).toEqual(['2026-12', period]);
+  expect(fireEvent.click(refresh)).toBe(true);
+}
+
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date('2026-12-26T13:10:00+08:00'));
@@ -64,7 +76,7 @@ describe('解禁日历面板与查询年月同步', () => {
     expect(panel()).toBe(period);
     expect(screen.getByText('0.00%')).toBeTruthy();
     expect(screen.queryByText('合成2026-12')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: /刷\s*新/ }));
+    await refreshMonth(calls, period);
     await screen.findByText('合成' + period);
     expect(calls).toEqual(['2026-12', period, period]);
     expect(panel()).toBe(period);
@@ -94,9 +106,8 @@ describe('解禁日历面板与查询年月同步', () => {
     await screen.findByText('本期确实没有解禁记录');
     expect(screen.getByText(/2026-11 内确实没有/)).toBeTruthy();
     expect(screen.queryByText('总解禁市值')).toBeNull();
-    expect(getPageDataSource()).toBe('real');
     expect(panel()).toBe('2026-11');
-    fireEvent.click(screen.getByRole('button', { name: /刷\s*新/ }));
+    await refreshMonth(calls, '2026-11');
     await screen.findByText('合成2026-11');
     expect(calls).toEqual(['2026-12', '2026-11', '2026-11']);
   });
