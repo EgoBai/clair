@@ -404,3 +404,87 @@ it.each([
   expect(getPageDataSource()).toBe('real');
   expect(await exported()).toMatchObject({ request: sent(1), result: valid });
 });
+
+it('权益曲线默认覆盖全区间，支持键盘查询首末与极值', async () => {
+  const finish = defer();
+  start('布林带策略');
+  const data = settlement('强平');
+  const middle = dayjs(data.endDate).subtract(1, 'day').format('YYYY-MM-DD');
+  data.equityCurve = [
+    { date: data.startDate, value: 1000000 },
+    { date: middle, value: 1020000 },
+    { date: data.endDate, value: 996409.2777 },
+  ];
+  await act(async () => finish(success(data)));
+  const curve = screen.getByTestId('equity-curve');
+  const slider = screen.getByRole('slider', { name: /权益曲线/ });
+  expect(curve.textContent).toContain(`${data.startDate} · ¥1,000,000.00`);
+  expect(curve.textContent).toContain(`${data.endDate} · ¥996,409.28`);
+  expect(curve.textContent).toContain(`区间最高 ${middle} · ¥1,020,000.00`);
+  expect(curve.textContent).toContain(`区间最低 ${data.endDate} · ¥996,409.28`);
+  expect(slider.getAttribute('aria-valuetext')).toContain(data.endDate);
+  expect(slider.getAttribute('aria-valuetext')).toContain('¥996,409.28');
+  fireEvent.keyDown(slider, { key: 'Home' });
+  expect(slider.getAttribute('aria-valuetext')).toContain(data.startDate);
+  expect(slider.getAttribute('aria-valuetext')).toContain('¥1,000,000.00');
+  fireEvent.keyDown(slider, { key: 'ArrowRight' });
+  expect(slider.getAttribute('aria-valuetext')).toContain(middle);
+  expect(slider.getAttribute('aria-valuetext')).toContain('¥1,020,000.00');
+  fireEvent.keyDown(slider, { key: 'End' });
+  expect(slider.getAttribute('aria-valuetext')).toContain(data.endDate);
+});
+
+it('长区间权益曲线不按点生成节点，末点与极值仍可查询', async () => {
+  const finish = defer();
+  start('布林带策略');
+  const data = settlement('无成交');
+  const end = dayjs(data.endDate);
+  data.equityCurve = Array.from({ length: 243 }, (_, i) => ({
+    date: end.subtract(242 - i, 'day').format('YYYY-MM-DD'),
+    value: i === 60 ? 1200000 : i === 180 ? 800000 : 1000000,
+  }));
+  await act(async () => finish(success(data)));
+  const curve = screen.getByTestId('equity-curve');
+  expect(curve.querySelectorAll('*').length).toBeLessThan(30);
+  expect(curve.querySelectorAll('svg path').length).toBeGreaterThanOrEqual(2);
+  expect(curve.textContent).toContain('区间最高');
+  expect(curve.textContent).toContain('¥1,200,000.00');
+  expect(curve.textContent).toContain('¥800,000.00');
+  expect(curve.textContent).toContain(`${data.endDate} · ¥1,000,000.00`);
+  const slider = screen.getByRole('slider', { name: /权益曲线/ });
+  fireEvent.keyDown(slider, { key: 'Home' });
+  expect(slider.getAttribute('aria-valuetext')).toContain(data.equityCurve[0].date);
+  fireEvent.keyDown(slider, { key: 'End' });
+  expect(slider.getAttribute('aria-valuetext')).toContain(data.endDate);
+});
+
+it('成交价格保留必要精度且金额到分、原因可见', async () => {
+  const finish = defer();
+  start('布林带策略');
+  const data = settlement('卖出');
+  const withReasons = {
+    ...data,
+    trades: data.trades.map((trade, i) => ({
+      ...trade,
+      reason: i === 0 ? '收盘价突破布林带上轨' : '收盘价跌破布林带中轨',
+    })),
+  };
+  await act(async () => finish(success(withReasons)));
+  expect(screen.getByText('11.011')).toBeTruthy();
+  expect(screen.getByText('9.97002')).toBeTruthy();
+  expect(screen.getAllByText('90700', { selector: 'span' })).toHaveLength(2);
+  expect(screen.getByText('¥998,697.70')).toBeTruthy();
+  expect(screen.getByText('¥904,280.81')).toBeTruthy();
+  expect(document.body.textContent).toContain('收盘价突破布林带上轨');
+  expect(document.body.textContent).toContain('收盘价跌破布林带中轨');
+  expect(document.querySelectorAll('.ant-table-tbody td')).toHaveLength(12);
+});
+
+it('统计卡片使用可换行网格，不再固定四列', async () => {
+  const finish = defer();
+  start('布林带策略');
+  await act(async () => finish(success(settlement('强平'))));
+  expect(document.querySelectorAll('.backtest-stats-grid').length).toBeGreaterThanOrEqual(2);
+  expect(document.querySelectorAll('.backtest-stat-card')).toHaveLength(12);
+  expect(document.querySelectorAll('.ant-col-6, .ant-col-xs-12, .ant-col-sm-12')).toHaveLength(0);
+});

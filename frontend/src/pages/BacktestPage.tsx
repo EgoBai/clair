@@ -6,7 +6,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { 
   Input, InputNumber, Button, Card, Tag, Typography, Table, 
-  Tooltip, message, Row, Col, Statistic, DatePicker, Alert
+  Tooltip, message, Statistic, DatePicker, Alert
 } from 'antd';
 import dayjs, { type Dayjs } from 'dayjs';
 import { LoadingState, EmptyState } from '../components/Common/StateComponents';
@@ -23,6 +23,8 @@ import { useSyncPageDataSource } from '../utils/pageDataSource';
 import { useGamificationStore } from '../store/useGamificationStore';
 // RangePicker 弹层（portal 到 body）的暗色适配，避免在深色页面弹出白底日历
 import '../styles/antd-picker-dark.css';
+import './BacktestPage.css';
+import BacktestEquityCurve from './BacktestEquityCurve';
 // BacktestResult 已下沉到 leaf 类型层（消除 utils -> pages 越层依赖），此处仅为兼容既有消费方 re-export
 import type { BacktestResult } from '../types/backtest';
 
@@ -179,6 +181,19 @@ function downloadReport(report: RunReport) {
 }
 
 const money = new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY' });
+
+// 保留成交价必要精度：至少两位小数，继续展开直到不再改变原值，避免单价×数量与金额不符。
+function formatPrice(price: number) {
+  if (!Number.isFinite(price)) return '—';
+  for (let digits = 2; digits <= 8; digits++) {
+    const factor = 10 ** digits;
+    const rounded = Math.round(price * factor) / factor;
+    if (Math.abs(rounded - price) <= Math.max(1e-9, Math.abs(price) * 1e-12)) {
+      return price.toFixed(digits);
+    }
+  }
+  return String(price);
+}
 
 function settlementNote(result: ExecutionResult) {
   const { params, dailyPortfolio, strategy, trades } = result;
@@ -500,161 +515,137 @@ const BacktestPage: React.FC = () => {
             </Card>
 
             {/* 收益对比：策略 vs 基准 —— 回测的核心价值是能否跑赢买入持有 */}
-            <Row gutter={16} style={{ marginBottom: 16 }}>
-              <Col span={6}>
-                <Card style={{ background: CARD_BG, border: `1px solid ${BORDER}`, textAlign: 'center' }}>
-                  <Statistic
-                    title={<span style={{ color: TEXT_SEC }}>策略收益</span>}
-                    value={result.totalReturn}
-                    precision={2}
-                    suffix="%"
-                    valueStyle={{ color: result.totalReturn >= 0 ? COLOR_UP : COLOR_DOWN, fontSize: 28 }}
-                  />
-                </Card>
-              </Col>
-              <Col span={6}>
-                <Card style={{ background: CARD_BG, border: `1px solid ${BORDER}`, textAlign: 'center' }}>
-                  <Statistic
-                    title={<span style={{ color: TEXT_SEC }}>基准收益（买入持有）</span>}
-                    value={result.benchmarkReturn ?? '—'}
-                    precision={2}
-                    suffix={result.benchmarkReturn == null ? '' : '%'}
-                    valueStyle={{
-                      color: result.benchmarkReturn == null ? TEXT : (result.benchmarkReturn >= 0 ? COLOR_UP : COLOR_DOWN),
-                      fontSize: 28,
-                    }}
-                  />
-                </Card>
-              </Col>
-              <Col span={6}>
-                <Card style={{ background: CARD_BG, border: `1px solid ${BORDER}`, textAlign: 'center' }}>
-                  <Statistic
-                    title={<span style={{ color: TEXT_SEC }}>超额收益</span>}
-                    value={result.benchmarkReturn == null ? '—' : result.totalReturn - result.benchmarkReturn}
-                    precision={2}
-                    suffix={result.benchmarkReturn == null ? '' : '%'}
-                    valueStyle={{
-                      color: result.benchmarkReturn == null ? TEXT : (result.totalReturn - result.benchmarkReturn >= 0 ? COLOR_UP : COLOR_DOWN),
-                      fontSize: 28,
-                    }}
-                  />
-                </Card>
-              </Col>
-              <Col span={6}>
-                <Card style={{ background: CARD_BG, border: `1px solid ${BORDER}`, textAlign: 'center' }}>
-                  <Statistic
-                    title={<span style={{ color: TEXT_SEC }}>最大回撤</span>}
-                    value={-result.maxDrawdown}
-                    precision={2}
-                    suffix="%"
-                    valueStyle={{ color: COLOR_DOWN, fontSize: 28 }}
-                  />
-                </Card>
-              </Col>
-            </Row>
+            <div className="backtest-stats-grid">
+              <Card className="backtest-stat-card" style={{ background: CARD_BG, border: `1px solid ${BORDER}`, textAlign: 'center' }}>
+                <Statistic
+                  title={<span style={{ color: TEXT_SEC }}>策略收益</span>}
+                  value={result.totalReturn}
+                  precision={2}
+                  suffix="%"
+                  valueStyle={{ color: result.totalReturn >= 0 ? COLOR_UP : COLOR_DOWN, fontSize: 'clamp(18px, 5vw, 28px)' }}
+                />
+              </Card>
+              <Card className="backtest-stat-card" style={{ background: CARD_BG, border: `1px solid ${BORDER}`, textAlign: 'center' }}>
+                <Statistic
+                  title={<span style={{ color: TEXT_SEC }}>基准收益（买入持有）</span>}
+                  value={result.benchmarkReturn ?? '—'}
+                  precision={2}
+                  suffix={result.benchmarkReturn == null ? '' : '%'}
+                  valueStyle={{
+                    color: result.benchmarkReturn == null ? TEXT : (result.benchmarkReturn >= 0 ? COLOR_UP : COLOR_DOWN),
+                    fontSize: 'clamp(18px, 5vw, 28px)',
+                  }}
+                />
+              </Card>
+              <Card className="backtest-stat-card" style={{ background: CARD_BG, border: `1px solid ${BORDER}`, textAlign: 'center' }}>
+                <Statistic
+                  title={<span style={{ color: TEXT_SEC }}>超额收益</span>}
+                  value={result.benchmarkReturn == null ? '—' : result.totalReturn - result.benchmarkReturn}
+                  precision={2}
+                  suffix={result.benchmarkReturn == null ? '' : '%'}
+                  valueStyle={{
+                    color: result.benchmarkReturn == null ? TEXT : (result.totalReturn - result.benchmarkReturn >= 0 ? COLOR_UP : COLOR_DOWN),
+                    fontSize: 'clamp(18px, 5vw, 28px)',
+                  }}
+                />
+              </Card>
+              <Card className="backtest-stat-card" style={{ background: CARD_BG, border: `1px solid ${BORDER}`, textAlign: 'center' }}>
+                <Statistic
+                  title={<span style={{ color: TEXT_SEC }}>最大回撤</span>}
+                  value={-result.maxDrawdown}
+                  precision={2}
+                  suffix="%"
+                  valueStyle={{ color: COLOR_DOWN, fontSize: 'clamp(18px, 5vw, 28px)' }}
+                />
+              </Card>
+            </div>
 
             {/* 风险调整与交易质量 */}
-            <Row gutter={16} style={{ marginBottom: 16 }}>
-              <Col span={6}>
-                <Card style={{ background: CARD_BG, border: `1px solid ${BORDER}`, textAlign: 'center' }}>
-                  <Statistic
-                    title={<span style={{ color: TEXT_SEC }}>年化收益</span>}
-                    value={result.annualizedReturn ?? '—'}
-                    precision={2}
-                    suffix={result.annualizedReturn == null ? '' : '%'}
-                    valueStyle={{
-                      color: result.annualizedReturn == null ? TEXT : (result.annualizedReturn >= 0 ? COLOR_UP : COLOR_DOWN),
-                      fontSize: 24,
-                    }}
-                  />
-                </Card>
-              </Col>
-              <Col span={6}>
-                <Card style={{ background: CARD_BG, border: `1px solid ${BORDER}`, textAlign: 'center' }}>
-                  <Statistic
-                    title={<Tooltip title="按权益日收益年化计算，无风险利率取 0">夏普比率</Tooltip>}
-                    value={result.sharpeRatio ?? '—'}
-                    precision={2}
-                    valueStyle={{
-                      color: result.sharpeRatio == null ? TEXT : (result.sharpeRatio >= 1 ? COLOR_UP : COLOR_DOWN),
-                      fontSize: 24,
-                    }}
-                  />
-                </Card>
-              </Col>
-              <Col span={6}>
-                <Card style={{ background: CARD_BG, border: `1px solid ${BORDER}`, textAlign: 'center' }}>
-                  <Statistic
-                    title={<span style={{ color: TEXT_SEC }}>胜率</span>}
-                    value={result.winRate}
-                    precision={1}
-                    suffix="%"
-                    valueStyle={{ color: result.winRate >= 50 ? COLOR_UP : COLOR_DOWN, fontSize: 24 }}
-                  />
-                  <div style={{ color: TEXT_SEC, fontSize: 11 }}>
-                    已平仓 {result.totalTrades} 笔
-                  </div>
-                </Card>
-              </Col>
-              <Col span={6}>
-                <Card style={{ background: CARD_BG, border: `1px solid ${BORDER}`, textAlign: 'center' }}>
-                  <Statistic
-                    title={<Tooltip title="总盈利 / 总亏损；无亏损交易时数学上无定义，显示 —">盈亏比</Tooltip>}
-                    value={result.profitFactor ?? '—'}
-                    precision={2}
-                    valueStyle={{
-                      color: result.profitFactor == null ? TEXT : (result.profitFactor >= 1.5 ? COLOR_UP : COLOR_DOWN),
-                      fontSize: 24,
-                    }}
-                  />
-                </Card>
-              </Col>
-            </Row>
+            <div className="backtest-stats-grid">
+              <Card className="backtest-stat-card" style={{ background: CARD_BG, border: `1px solid ${BORDER}`, textAlign: 'center' }}>
+                <Statistic
+                  title={<span style={{ color: TEXT_SEC }}>年化收益</span>}
+                  value={result.annualizedReturn ?? '—'}
+                  precision={2}
+                  suffix={result.annualizedReturn == null ? '' : '%'}
+                  valueStyle={{
+                    color: result.annualizedReturn == null ? TEXT : (result.annualizedReturn >= 0 ? COLOR_UP : COLOR_DOWN),
+                    fontSize: 'clamp(17px, 4.2vw, 24px)',
+                  }}
+                />
+              </Card>
+              <Card className="backtest-stat-card" style={{ background: CARD_BG, border: `1px solid ${BORDER}`, textAlign: 'center' }}>
+                <Statistic
+                  title={<Tooltip title="按权益日收益年化计算，无风险利率取 0">夏普比率</Tooltip>}
+                  value={result.sharpeRatio ?? '—'}
+                  precision={2}
+                  valueStyle={{
+                    color: result.sharpeRatio == null ? TEXT : (result.sharpeRatio >= 1 ? COLOR_UP : COLOR_DOWN),
+                    fontSize: 'clamp(17px, 4.2vw, 24px)',
+                  }}
+                />
+              </Card>
+              <Card className="backtest-stat-card" style={{ background: CARD_BG, border: `1px solid ${BORDER}`, textAlign: 'center' }}>
+                <Statistic
+                  title={<span style={{ color: TEXT_SEC }}>胜率</span>}
+                  value={result.winRate}
+                  precision={1}
+                  suffix="%"
+                  valueStyle={{ color: result.winRate >= 50 ? COLOR_UP : COLOR_DOWN, fontSize: 'clamp(17px, 4.2vw, 24px)' }}
+                />
+                <div style={{ color: TEXT_SEC, fontSize: 11 }}>
+                  已平仓 {result.totalTrades} 笔
+                </div>
+              </Card>
+              <Card className="backtest-stat-card" style={{ background: CARD_BG, border: `1px solid ${BORDER}`, textAlign: 'center' }}>
+                <Statistic
+                  title={<Tooltip title="总盈利 / 总亏损；无亏损交易时数学上无定义，显示 —">盈亏比</Tooltip>}
+                  value={result.profitFactor ?? '—'}
+                  precision={2}
+                  valueStyle={{
+                    color: result.profitFactor == null ? TEXT : (result.profitFactor >= 1.5 ? COLOR_UP : COLOR_DOWN),
+                    fontSize: 'clamp(17px, 4.2vw, 24px)',
+                  }}
+                />
+              </Card>
+            </div>
 
             {/* 资金与样本 */}
-            <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
-              <Col xs={24} sm={12} xl={6}>
-                <Card style={{ background: CARD_BG, border: `1px solid ${BORDER}`, textAlign: 'center' }}>
-                  <Statistic
-                    title={<span style={{ color: TEXT_SEC }}>初始资金</span>}
-                    value={result.initialCapital}
-                    precision={2}
-                    prefix="¥"
-                    valueStyle={{ color: TEXT, fontSize: 20 }}
-                  />
-                </Card>
-              </Col>
-              <Col xs={24} sm={12} xl={6}>
-                <Card style={{ background: CARD_BG, border: `1px solid ${BORDER}`, textAlign: 'center' }}>
-                  <Statistic
-                    title={<span style={{ color: TEXT_SEC }}>最终资产</span>}
-                    value={result.finalValue}
-                    precision={2}
-                    prefix="¥"
-                    valueStyle={{ color: result.finalValue >= result.initialCapital ? COLOR_UP : COLOR_DOWN, fontSize: 20 }}
-                  />
-                </Card>
-              </Col>
-              <Col xs={12} xl={6}>
-                <Card style={{ background: CARD_BG, border: `1px solid ${BORDER}`, textAlign: 'center' }}>
-                  <Statistic
-                    title={<span style={{ color: TEXT_SEC }}>盈亏笔数</span>}
-                    value={`${result.winningTrades} / ${result.losingTrades}`}
-                    valueStyle={{ color: TEXT, fontSize: 20 }}
-                  />
-                </Card>
-              </Col>
-              <Col xs={12} xl={6}>
-                <Card style={{ background: CARD_BG, border: `1px solid ${BORDER}`, textAlign: 'center' }}>
-                  <Statistic
-                    title={<span style={{ color: TEXT_SEC }}>回测交易日</span>}
-                    value={result.totalDays ?? '—'}
-                    suffix={result.totalDays == null ? '' : '天'}
-                    valueStyle={{ color: TEXT, fontSize: 20 }}
-                  />
-                </Card>
-              </Col>
-            </Row>
+            <div className="backtest-stats-grid backtest-funds-grid">
+              <Card className="backtest-stat-card" style={{ background: CARD_BG, border: `1px solid ${BORDER}`, textAlign: 'center' }}>
+                <Statistic
+                  title={<span style={{ color: TEXT_SEC }}>初始资金</span>}
+                  value={result.initialCapital}
+                  precision={2}
+                  prefix="¥"
+                  valueStyle={{ color: TEXT, fontSize: 'clamp(16px, 4vw, 20px)' }}
+                />
+              </Card>
+              <Card className="backtest-stat-card" style={{ background: CARD_BG, border: `1px solid ${BORDER}`, textAlign: 'center' }}>
+                <Statistic
+                  title={<span style={{ color: TEXT_SEC }}>最终资产</span>}
+                  value={result.finalValue}
+                  precision={2}
+                  prefix="¥"
+                  valueStyle={{ color: result.finalValue >= result.initialCapital ? COLOR_UP : COLOR_DOWN, fontSize: 'clamp(16px, 4vw, 20px)' }}
+                />
+              </Card>
+              <Card className="backtest-stat-card" style={{ background: CARD_BG, border: `1px solid ${BORDER}`, textAlign: 'center' }}>
+                <Statistic
+                  title={<span style={{ color: TEXT_SEC }}>盈亏笔数</span>}
+                  value={`${result.winningTrades} / ${result.losingTrades}`}
+                  valueStyle={{ color: TEXT, fontSize: 'clamp(16px, 4vw, 20px)' }}
+                />
+              </Card>
+              <Card className="backtest-stat-card" style={{ background: CARD_BG, border: `1px solid ${BORDER}`, textAlign: 'center' }}>
+                <Statistic
+                  title={<span style={{ color: TEXT_SEC }}>回测交易日</span>}
+                  value={result.totalDays ?? '—'}
+                  suffix={result.totalDays == null ? '' : '天'}
+                  valueStyle={{ color: TEXT, fontSize: 'clamp(16px, 4vw, 20px)' }}
+                />
+              </Card>
+            </div>
 
             {/* 数据源 / 口径说明 / 告警 —— 诚实披露，不让用户误读 */}
             <Alert
@@ -679,44 +670,7 @@ const BacktestPage: React.FC = () => {
               bodyStyle={{ padding: '16px' }}
             >
               {result.equityCurve && result.equityCurve.length > 0 ? (
-                <div>
-                  <div style={{ 
-                    display: 'flex', 
-                    alignItems: 'flex-end', 
-                    gap: 1, 
-                    height: 150, 
-                    padding: '0 4px',
-                    background: BG,
-                    borderRadius: 8,
-                    overflow: 'hidden'
-                  }}>
-                    {result.equityCurve.map((p, i) => {
-                      const maxVal = Math.max(...result.equityCurve.map(e => e.value));
-                      const minVal = Math.min(...result.equityCurve.map(e => e.value));
-                      const range = maxVal - minVal || 1;
-                      const height = ((p.value - minVal) / range) * 100;
-                      const isProfit = p.value >= result.initialCapital;
-                      return (
-                        <Tooltip key={i} title={`${p.date}: ${money.format(p.value)}`}>
-                          <div
-                            style={{
-                              flex: 1,
-                              height: `${Math.max(height, 2)}%`,
-                              background: isProfit ? COLOR_UP : COLOR_DOWN,
-                              opacity: 0.8,
-                              borderRadius: '1px 1px 0 0',
-                              minWidth: 2,
-                            }}
-                          />
-                        </Tooltip>
-                      );
-                    })}
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: TEXT_SEC, marginTop: 8 }}>
-                    <span>{result.equityCurve[0]?.date}</span>
-                    <span>{result.equityCurve[result.equityCurve.length - 1]?.date}</span>
-                  </div>
-                </div>
+                <BacktestEquityCurve points={result.equityCurve} initialCapital={result.initialCapital} />
               ) : (
                 <EmptyState title="暂无权益数据" />
               )}
@@ -729,24 +683,27 @@ const BacktestPage: React.FC = () => {
               bodyStyle={{ padding: '16px' }}
             >
               <Table
+                className="backtest-trade-table"
                 dataSource={result.trades?.slice(-20) || []}
                 rowKey={(r, i) => `${r.date}-${i}`}
                 size="small"
                 pagination={false}
+                tableLayout="fixed"
+                scroll={{ x: 596 }}
                 style={{ background: 'transparent' }}
                 columns={[
                   { 
                     title: '日期', 
                     dataIndex: 'date', 
-                    width: 120,
+                    width: 96,
                     render: (d: string) => <span style={{ color: TEXT_SEC }}>{d?.slice(0, 10)}</span>
                   },
                   { 
                     title: '类型', 
                     dataIndex: 'type', 
-                    width: 80,
+                    width: 64,
                     render: (t: string) => (
-                      <Tag color={t === 'buy' ? 'red' : 'green'}>
+                      <Tag color={t === 'buy' ? 'red' : 'green'} style={{ marginInlineEnd: 0 }}>
                         {t === 'buy' ? '买入' : '卖出'}
                       </Tag>
                     )
@@ -754,26 +711,30 @@ const BacktestPage: React.FC = () => {
                   { 
                     title: '价格', 
                     dataIndex: 'price', 
-                    width: 100,
-                    render: (p: number) => <span style={{ color: TEXT, fontFamily: 'monospace' }}>{p?.toFixed(2)}</span>
+                    width: 96,
+                    render: (p: number) => (
+                      <span title={String(p)} style={{ color: TEXT, fontFamily: 'monospace' }}>
+                        {formatPrice(p)}
+                      </span>
+                    )
                   },
                   { 
                     title: '数量', 
                     dataIndex: 'quantity', 
-                    width: 100,
+                    width: 76,
                     render: (q: number) => <span style={{ color: TEXT }}>{q}</span>
                   },
                   { 
                     title: '金额', 
                     dataIndex: 'amount', 
-                    width: 120,
+                    width: 104,
                     render: (a: number) => <span style={{ color: TEXT }}>{money.format(a)}</span>
                   },
                   { 
                     title: '原因', 
                     dataIndex: 'reason', 
-                    ellipsis: true,
-                    render: (r: string) => <span style={{ color: TEXT_SEC }}>{r}</span>
+                    width: 156,
+                    render: (r: string) => <span className="backtest-trade-reason" style={{ color: TEXT_SEC }}>{r}</span>
                   },
                 ]}
               />
