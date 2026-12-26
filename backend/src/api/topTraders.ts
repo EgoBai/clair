@@ -9,11 +9,11 @@
  *   - 个股龙虎榜明细：RPT_DAILYBILLBOARD_DETAILSNEW（按 TRADE_DATE 过滤）
  *   - 买入席位列：RPT_BILLBOARD_DAILYDETAILSBUY（按 TRADE_DATE / SECURITY_CODE 过滤）
  *   - 卖出席位列：RPT_BILLBOARD_DAILYDETAILSSELL（同上）
- *     注：SELL 报表已于 2026-09-22 实测 HTTP 200 存在（`success:true`，390 行），故卖出侧
- *     与买入侧一并聚合；若未来不可达，则降级为仅用 BUY 侧并在 notes 显性说明。
+ *     席位排行要求买卖两份报表均完整。单侧不可得时不计算净额或名次，
+ *     在 notes 标明缺失侧。报表成功返回的空列表仍然有效。
  *
  * 诚实契约（红线）：
- *   - 严格照抄 `backend/src/api/margin.ts` 的 `emGet()`：AbortController + 超时 + try/catch，
+ *   - 东方财富请求用 AbortController 限时，读取响应体也受超时约束，
  *     任何失败一律返回 null，**绝不抛错、绝不编造数值**。
  *   - 成功：`dataSource: 'eastmoney'`；失败：空值 + `dataSource: 'unavailable'` + notes 显性说明。
  *   - 本文件内 **严禁出现 Math.random**（backend/src/api/ 属诚实门禁 RED 域）。
@@ -50,38 +50,47 @@ const EM_DATA = 'https://datacenter-web.eastmoney.com/api/data/v1/get';
 const DETAIL_REPORT = 'RPT_DAILYBILLBOARD_DETAILSNEW';
 const BUY_REPORT = 'RPT_BILLBOARD_DAILYDETAILSBUY';
 const SELL_REPORT = 'RPT_BILLBOARD_DAILYDETAILSSELL';
+const RANK_PAGE_SIZE = 500;
 
 const UNAVAILABLE_NOTE =
   '龙虎榜：东方财富数据中心不可达，或最近 10 个自然日内无龙虎榜数据（休市/当日未出榜）；tradeDate 为空表示未取到任何真实数据日期，后端未接入任何兜底/编造数据';
 
-const PARTIAL_SELL_NOTE =
-  '龙虎榜：卖出席位报表（RPT_BILLBOARD_DAILYDETAILSSELL）本次不可达，卖出金额仅缺失、不做任何估算填充';
+interface ReportPage {
+  data?: any[] | null;
+  pages?: number | string | null;
+  count?: number | string | null;
+}
 
 /** 带超时与异常兜底的东方财富数据中心请求；任何失败返回 null（诚实降级，禁止抛错/编造） */
-async function emGet(
+async function emGetPage(
   reportName: string,
   params: Record<string, string>,
   timeoutMs = 8000,
-): Promise<any[] | null> {
+): Promise<ReportPage | null> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     const qs = new URLSearchParams({ reportName, columns: 'ALL', ...params }).toString();
     const resp = await fetch(`${EM_DATA}?${qs}`, {
       signal: ctrl.signal,
       headers: { 'User-Agent': 'Mozilla/5.0', Referer: 'https://data.eastmoney.com/lhb/' },
     });
-    clearTimeout(timer);
     if (!resp.ok) return null;
     const json = await resp.json();
     if (!json?.success || !json?.result) return null;
-    return json.result.data ?? null;
+    return json.result;
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
-/** 数值安全转换：任何非有限值一律归 0（缺失即为缺失，不倒填） */
+async function emGet(reportName: string, params: Record<string, string>): Promise<any[] | null> {
+  return (await emGetPage(reportName, params))?.data ?? null;
+}
+
+/** 旧接口的数值转换可能把缺项变成 0，席位排行须在聚合前检查原始金额。 */
 function num(v: unknown): number {
   const n = Number(v);
   return Number.isFinite(n) ? n : 0;
@@ -173,20 +182,63 @@ async function resolveRecentTrade(
   return null;
 }
 
-/** 拉取席位列（可限定单只股票 + 单日） */
-async function fetchSeatRows(
-  reportName: string,
-  date: string,
-  code?: string,
-): Promise<any[] | null> {
+/** 个股查询限定股票和交易日。全市场排行保留报表分页信息。 */
+function seatQuery(date: string, code?: string) {
   const filter = code
     ? `(SECURITY_CODE="${code}")(TRADE_DATE='${date}')`
     : `(TRADE_DATE='${date}')`;
-  return emGet(reportName, {
-    pageSize: code ? '200' : '500',
+  return {
+    pageSize: code ? '200' : String(RANK_PAGE_SIZE),
     pageNumber: '1',
     filter,
-  });
+  };
+}
+
+function fetchSeatRows(reportName: string, date: string, code: string) {
+  return emGet(reportName, seatQuery(date, code));
+}
+
+function isReportedNumber(value: unknown): boolean {
+  if (typeof value === 'number') return Number.isFinite(value);
+  return typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value));
+}
+
+/** 只请求第一页。空列表允许 0 页或 1 页，满页需要页数或总行数佐证。 */
+function rankPageIssue({ pages, count }: ReportPage, size: number): string | null {
+  for (const value of [pages, count]) {
+    if (value == null) continue;
+    if (!isReportedNumber(value) || !Number.isSafeInteger(Number(value)) || Number(value) < 0) {
+      return '分页信息无效';
+    }
+  }
+  if (pages == null && count == null && size >= RANK_PAGE_SIZE) return '已满一页，无法确认数据完整性';
+  if ((pages != null && Number(pages) > 1) || (count != null && Number(count) > size)) return '未取全';
+  if ((pages != null && Number(pages) === 0 && size > 0) || (count != null && Number(count) !== size)) {
+    return '分页信息与实际行数不符';
+  }
+  return null;
+}
+
+/** 排名按全市场聚合。任一侧未取全，前 N 名也无法确定。 */
+async function fetchRankSide(report: typeof BUY_REPORT | typeof SELL_REPORT, date: string) {
+  const page = await emGetPage(report, seatQuery(date));
+  const label = report === BUY_REPORT ? '买入席位报表' : '卖出席位报表';
+  if (!Array.isArray(page?.data)) return { rows: null, issue: label + '不可得' };
+
+  const data = page.data;
+  const issue = rankPageIssue(page, data.length);
+  if (issue) return { rows: null, issue: label + issue };
+
+  const field = report === BUY_REPORT ? 'BUY' : 'SELL';
+  for (const row of data) {
+    if (row?.TRADE_DATE != null && String(row.TRADE_DATE).slice(0, 10) !== date) {
+      return { rows: null, issue: label + '交易日不符' };
+    }
+    if (typeof row?.OPERATEDEPT_NAME !== 'string' || !row.OPERATEDEPT_NAME.trim() || !isReportedNumber(row[field])) {
+      return { rows: null, issue: label + '数据不完整' };
+    }
+  }
+  return { rows: data };
 }
 
 interface SeatAgg {
@@ -346,17 +398,18 @@ router.get(
       return;
     }
 
-    const [buyRows, sellRows] = await Promise.all([
-      fetchSeatRows(BUY_REPORT, resolved.date),
-      fetchSeatRows(SELL_REPORT, resolved.date),
+    const [buy, sell] = await Promise.all([
+      fetchRankSide(BUY_REPORT, resolved.date),
+      fetchRankSide(SELL_REPORT, resolved.date),
     ]);
 
-    if (!buyRows && !sellRows) {
-      sendSuccess(res, { rank: [], dataSource: 'unavailable', notes: UNAVAILABLE_NOTE });
+    if (buy.rows === null || sell.rows === null) {
+      const issues = [buy.issue, sell.issue].filter(Boolean).join('、');
+      sendSuccess(res, { rank: [], dataSource: 'unavailable', notes: `${issues}，无法计算席位排名` });
       return;
     }
 
-    const seats = aggregateSeats(buyRows ?? [], sellRows ?? [])
+    const seats = aggregateSeats(buy.rows, sell.rows)
       .sort((a, b) => b.netAmount - a.netAmount)
       .slice(0, count)
       .map((s, i): SeatRankEntry => ({
@@ -369,12 +422,10 @@ router.get(
         isOrganizational: s.isOrganizational,
       }));
 
-    const partial = !buyRows || !sellRows;
     sendSuccess(res, {
       tradeDate: resolved.date,
       rank: seats,
       dataSource: 'eastmoney',
-      notes: partial ? PARTIAL_SELL_NOTE : undefined,
     });
   }),
 );
