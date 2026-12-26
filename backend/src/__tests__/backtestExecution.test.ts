@@ -1,6 +1,7 @@
 import type { Request, Response } from 'express';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { KLineData } from '@shared/types';
+import * as engine from '../utils/backtestEngine';
 import { runBacktest, runParallelBacktest } from '../utils/backtestEngine';
 import router from '../api/backtest-routes';
 
@@ -124,4 +125,26 @@ it('首价为零无法计算基准；内部日期间隔本身不构成缺失证�
   });
   rows = breakout.filter((_, i) => i !== 15);
   expect((await post('run', { strategy: 'breakout' })).body.dataSource).toBe('real');
+});
+
+it.each(['run', 'compare'] as const)('%s 查询异常只返回安全的失败概要', async path => {
+  const logs = vi.spyOn(console, 'error').mockImplementation(() => {});
+  connection.mockImplementationOnce(() => { throw new Error('SYNTHETIC_DETAIL_ONLY'); });
+  const response = await post(path, path === 'run'
+    ? { strategy: 'ma_cross' }
+    : { strategies: [{ strategy: 'ma_cross' }, { strategy: 'breakout' }] });
+  expect(response).toMatchObject({ status: 500, body: { success: false, dataSource: 'unavailable' } });
+  expect(response.body.message).toContain('异常');
+  expect(JSON.stringify(response.body)).not.toContain('SYNTHETIC_DETAIL_ONLY');
+  expect(response.body).not.toHaveProperty('details');
+  expect(logs).toHaveBeenCalled();
+});
+
+it('对比中单个策略异常时，其余结果可用，错误行不能包含原始异常', async () => {
+  vi.spyOn(engine, 'runBacktest').mockImplementationOnce(() => { throw new Error('SYNTHETIC_DETAIL_ONLY'); });
+  const response = await post('compare', { strategies: [{ strategy: 'ma_cross' }, { strategy: 'breakout' }] });
+  expect(response.body).toMatchObject({ dataSource: 'partial', data: { results: [
+    { strategy: 'ma_cross', dataSource: 'unavailable' }, { strategy: 'boll', totalTrades: 1 },
+  ] } });
+  expect(JSON.stringify(response.body)).not.toContain('SYNTHETIC_DETAIL_ONLY');
 });

@@ -252,7 +252,6 @@ router.post('/backtest/run', validateBody(schemas.backtestRun), async (req, res)
       success: false,
       dataSource: 'unavailable',
       error: '回测执行失败',
-      details: error instanceof Error ? error.message : '未知错误',
       message: '回测流程异常（K 线查询或引擎执行失败），未产出任何回测结果',
     });
   }
@@ -377,7 +376,7 @@ router.post('/backtest/compare', validateBody(schemas.backtestCompare), async (r
         return {
           strategy: strat.strategy,
           dataSource: 'unavailable',
-          error: err instanceof Error ? err.message : '回测失败',
+          error: err instanceof BacktestInputError ? err.message : '该策略回测失败，请稍后重试',
         };
       }
     });

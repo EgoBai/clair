@@ -198,6 +198,13 @@ const BacktestPage: React.FC = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(request),
       });
+      if (id !== version.current) return;
+      // 旧版服务可能将内部错误写在任意字段；5xx 一律不解析其内容。
+      if (response.status >= 500) {
+        const status = classifyApiResponse(response.status, null);
+        setRun({ kind: 'error', status: { ...status, endpoint, reason: '回测服务暂不可用' } });
+        return;
+      }
       const body = await response.json() as {
         success?: boolean; data?: BacktestResult; details?: string; error?: string; message?: string;
       };
@@ -214,7 +221,10 @@ const BacktestPage: React.FC = () => {
       }
       setRun(checkReport(request, body.data ?? (body as BacktestResult), source));
     } catch (error) {
-      if (id === version.current) setRun({ kind: 'error', status: statusFromFailure(error, endpoint) });
+      if (id === version.current) {
+        const status = statusFromFailure(error, endpoint);
+        setRun({ kind: 'error', status: { ...status, reason: '未能获取有效的回测响应' } });
+      }
     } finally {
       if (id === version.current) useGamificationStore.getState().track('backtest_run');
     }

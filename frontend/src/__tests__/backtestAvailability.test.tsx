@@ -177,3 +177,24 @@ it.each([
   noResult();
   expect(screen.getByRole('button', { name: /重\s*试/ })).toBeTruthy();
 });
+
+it.each([500, 503])('旧服务 HTTP %i 的异常详情、消息和错误均不回显', async status => {
+  request.mockResolvedValueOnce(new Response(JSON.stringify({
+    success: false, dataSource: 'unavailable', details: 'SYNTHETIC_DETAIL_ONLY',
+    message: 'SYNTHETIC_MESSAGE_ONLY', error: 'SYNTHETIC_ERROR_ONLY',
+  }), { status }));
+  start();
+  expect((await screen.findByTestId('api-status-notice')).dataset.status).toBe('failed');
+  expect(document.body.textContent).not.toContain('SYNTHETIC_');
+  expect(document.body.textContent).toContain('回测服务暂不可用');
+  noResult();
+});
+
+it('400 校验失败保留用户可操作的字段说明', async () => {
+  request.mockResolvedValueOnce(new Response(JSON.stringify({
+    success: false, error: '请求参数验证失败', details: '本金不足 10000 元',
+  }), { status: 400 }));
+  start();
+  expect((await screen.findByTestId('api-status-notice')).textContent).toContain('本金不足 10000 元');
+  noResult();
+});
