@@ -297,3 +297,63 @@ it('首次卖出扣完滑点、佣金和印花税，剩余现金精确支付第�
   expect(short.dailyPortfolio[20].position).toBe(1000);
   expect(short.dailyPortfolio[42]).toMatchObject({ position: 800, cash: 1052.40563 });
 });
+
+it.each([
+  { name: '末日买入留仓', tail: [10, 11], signals: ['boll:buy'], endValue: 998702.69069 },
+  { name: '隔日强平', tail: [11, 11], signals: ['boll:buy', 'boll:force_sell'], endValue: 996409.2777 },
+  { name: '末日策略正常退出', tail: [11, 9.98], signals: ['boll:buy', 'boll:sell'], endValue: 904107.9396318 },
+  { name: '平价无交易', tail: [10, 10], signals: [], endValue: 1000000 },
+])('期末结算 $name，单次、对比与批量共用同一资产和回撤口径', async ({ tail, signals, endValue }) => {
+  rows = bars([...flat(241), ...tail]);
+  const single = await post('run', { strategy: 'breakout' });
+  const compare = await post('compare', { strategies: [{ strategy: 'ma_cross' }, { strategy: 'breakout' }] });
+  const [ma, boll] = runParallelBacktest(rows, [{ type: 'ma_cross' }, { type: 'boll' }]);
+  expect(single.body.dataSource).toBe('real');
+  expect(compare.body.dataSource).toBe('real');
+  expect(compare.body.data.results[0].trades).toEqual(ma.trades);
+  const reports: engine.BacktestResult[] = [single.body.data, compare.body.data.results[1], boll];
+  const endDate = rows[242].tradeDate;
+  const held = signals.length === 1;
+  const priorValue = tail[0] === 11 ? 998702.69069 : 1000000;
+  const cumulative = (endValue - 1000000) / 1000000;
+  for (const report of reports) {
+    expect(report.trades.map(trade => trade.signal)).toEqual(signals);
+    expect(report.totalTrades).toBe(signals.length === 2 ? 1 : 0);
+    expect(report.dailyPortfolio).toHaveLength(243);
+    const end = report.dailyPortfolio[242];
+    expect(end).toMatchObject({
+      date: endDate, totalValue: endValue, cash: held ? 1002.69069 : endValue,
+      position: held ? 90700 : 0, positionValue: held ? 997700 : 0,
+    });
+    expect(end.dailyReturns).toBeCloseTo((endValue - priorValue) / priorValue, 12);
+    expect(end.returns).toBeCloseTo(cumulative, 12);
+    expect(report.equityCurve.at(-1)).toEqual({ date: endDate, value: endValue });
+    expect(report.drawdownCurve.at(-1)?.drawdown).toBeCloseTo(-cumulative * 100, 10);
+    expect(report.finalValue).toBe(Math.round(endValue * 100) / 100);
+    expect(report.totalReturn).toBe(Math.round(cumulative * 10000) / 100);
+    expect(report.maxDrawdown).toBe(Math.round(Math.abs(cumulative) * 10000) / 100);
+    if (signals.length) expect(report.maxDrawdownDate).toBe(endDate);
+    if (held) {
+      expect(report.trades[0]).toMatchObject({ date: endDate, quantity: 90700, amount: 998697.7, commission: 299.60931 });
+      expect(report.warnings.join('')).toMatch(/T\+1.*持仓.*收盘价/);
+    } else {
+      expect(report.warnings).toEqual([]);
+    }
+    if (signals[1] === 'boll:force_sell') {
+      expect(report.trades[0].date).toBe(rows[241].tradeDate);
+      expect(report.trades[1]).toMatchObject({
+        date: endDate, price: 10.989, quantity: 90700, amount: 996702.3, commission: 1295.71299,
+      });
+    }
+  }
+});
+
+it('末两根同日时即使触发卖点也不能绕过 T+1，持仓按最后收盘价计值', () => {
+  const data = bars([...flat(20), 11, 9.98]);
+  data[21].tradeDate = data[20].tradeDate;
+  const result = runBacktest(data, { type: 'boll' });
+  expect(result.trades.map(t => t.signal)).toEqual(['boll:buy']);
+  expect(result.dailyPortfolio[21]).toMatchObject({ cash: 1002.69069, position: 90700, positionValue: 905186 });
+  expect(result.finalValue).toBe(906188.69);
+  expect(result.warnings.join('')).toContain('T+1');
+});

@@ -468,14 +468,16 @@ export function runBacktest(
       } else {
         capitalInsufficient = true; // 资金不足以买入1手（100股）
       }
-    } else if (signal.type === 'sell' && position > 0 && bar.tradeDate !== lastBuyDate) {
-      // T+1: 不允许当天买入后当天卖出
+    } else if (position > 0 && bar.tradeDate !== lastBuyDate
+      && (signal.type === 'sell' || i === klineData.length - 1)) {
+      // 末日优先执行策略卖点。强平同样受 T+1 限制，且须在记录当日资产前结算。
+      const forced = signal.type !== 'sell';
       trades.push({
         date: bar.tradeDate,
         type: 'sell',
         ...account.settle(price, { type: 'sell', quantity: position }),
-        reason: signal.reason,
-        signal: `${strategy}:${signal.type}`,
+        reason: forced ? '回测结束强制平仓' : signal.reason,
+        signal: `${strategy}:${forced ? 'force_sell' : 'sell'}`,
       });
       position = 0;
     }
@@ -500,29 +502,21 @@ export function runBacktest(
     prevTotalValue = totalValue;
   }
 
-  // 如果最后还持仓，平仓
-  const lastPrice = closes[closes.length - 1];
-  if (position > 0) {
-    trades.push({
-      date: endDate,
-      type: 'sell',
-      ...account.settle(lastPrice, { type: 'sell', quantity: position }),
-      reason: '回测结束强制平仓',
-      signal: `${strategy}:force_sell`,
-    });
-  }
-
-  const finalValue = account.cash;
-  const totalReturn = (finalValue - initialCapital) / initialCapital * 100;
+  const end = dailyPortfolio[dailyPortfolio.length - 1];
+  const finalValue = end.totalValue;
+  const totalReturn = end.returns * 100;
   const annualizedReturn = calculateAnnualizedReturn(initialCapital, finalValue, startDate, endDate);
 
-  // 资金不足告警
   const warnings: string[] = [];
+  if (end.position > 0) {
+    warnings.push(`受 T+1 限制，末日买入的 ${end.position} 股未平仓。期末持仓按当日收盘价计值，未扣卖出费用，未计入已平仓交易统计。`);
+  }
   if (capitalInsufficient) {
     warnings.push('策略产生了买入信号，但当时的可用现金不足以支付 1 手（100 股）的成交金额和佣金。');
   }
 
   // 基准收益（买入持有）
+  const lastPrice = closes[closes.length - 1];
   const benchmarkReturn = (lastPrice - closes[0]) / closes[0] * 100;
 
   // 计算风险指标
