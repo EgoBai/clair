@@ -28,7 +28,7 @@
   /* 底部 Tab Bar 高度 */
   --tab-bar-height: 64px;
   --tab-bar-icon-size: 24px;
-  --tab-bar-label-size: 10px;
+  --tab-bar-label-size: 12px;
 
   /* 安全区 */
   --safe-area-top: env(safe-area-inset-top, 0px);
@@ -68,21 +68,13 @@
     left: 0;
     right: 0;
     height: calc(var(--tab-bar-height) + var(--safe-area-bottom));
-    padding-bottom: var(--safe-area-bottom);
-    background: var(--color-surface, #fff);
-    border-top: 1px solid var(--color-border, #e5e7eb);
+    box-sizing: border-box;
+    padding: 0 var(--safe-area-right) var(--safe-area-bottom) var(--safe-area-left);
+    background: var(--bg-primary);
+    border-top: 1px solid var(--border-default);
     z-index: 1000;
-    justify-content: space-around;
-    align-items: center;
-    backdrop-filter: blur(20px);
-    -webkit-backdrop-filter: blur(20px);
-    box-shadow: 0 -2px 12px rgba(0, 0, 0, 0.06);
-  }
-
-  [data-theme="dark"] .tab-bar {
-    background: rgba(22, 33, 62, 0.95);
-    border-top-color: #2a2a4a;
-    box-shadow: 0 -2px 12px rgba(0, 0, 0, 0.3);
+    align-items: stretch;
+    box-shadow: var(--shadow-sm);
   }
 
   .tab-bar-item {
@@ -91,19 +83,24 @@
     align-items: center;
     justify-content: center;
     gap: 2px;
+    flex: 1 1 0;
     padding: 6px 0;
-    min-width: 64px;
+    min-width: 48px;
     min-height: 48px;
-    text-decoration: none;
-    color: var(--text-secondary, #8b949e);
+    appearance: none;
+    background: transparent;
+    border: 0;
+    font: inherit;
+    color: var(--text-secondary);
     transition: color 0.2s ease;
     -webkit-tap-highlight-color: transparent;
     cursor: pointer;
     position: relative;
   }
 
-  .tab-bar-item.active {
-    color: var(--color-primary, #3b82f6);
+  .tab-bar .tab-bar-item.active {
+    color: var(--accent-solid);
+    border-bottom: 0;
   }
 
   .tab-bar-item.active::before {
@@ -114,7 +111,7 @@
     transform: translateX(-50%);
     width: 24px;
     height: 2px;
-    background: var(--color-primary, #3b82f6);
+    background: currentColor;
     border-radius: 0 0 2px 2px;
   }
 
@@ -136,6 +133,10 @@
   }
 
   /* ==================== 更多 Sheet（移动端底部抽屉）==================== */
+  .more-sheet.ant-drawer-content {
+    background: var(--bg-primary);
+  }
+
   .more-sheet .ant-drawer-body {
     padding: 0;
   }
@@ -170,44 +171,24 @@
     border: none;
     background: none;
     text-align: left;
-    color: var(--color-text, #111827);
+    color: var(--text-primary);
     font-size: 15px;
     cursor: pointer;
     -webkit-tap-highlight-color: transparent;
   }
 
   .more-sheet-item:active {
-    background: var(--color-border, #e5e7eb);
-  }
-
-  .more-sheet-item.active {
-    color: var(--color-primary, #3b82f6);
+    background: var(--bg-tertiary);
   }
 
   .more-sheet-item-icon {
     font-size: 18px;
-    color: var(--text-secondary, #8b949e);
+    color: var(--text-secondary);
   }
 
+  .more-sheet-item.active,
   .more-sheet-item.active .more-sheet-item-icon {
-    color: var(--color-primary, #3b82f6);
-  }
-
-  [data-theme="dark"] .more-sheet-item {
-    color: #e0e0e0;
-  }
-
-  [data-theme="dark"] .more-sheet-item:active {
-    background: #1f2a4a;
-  }
-
-  [data-theme="dark"] .more-sheet-item-icon {
-    color: #a0a0b0;
-  }
-
-  [data-theme="dark"] .more-sheet-item.active,
-  [data-theme="dark"] .more-sheet-item.active .more-sheet-item-icon {
-    color: var(--color-primary, #3b82f6);
+    color: var(--accent-solid);
   }
 
   /* 主内容区底部留白 */
@@ -591,7 +572,7 @@
 @media (max-width: 768px) {
   .floating-chat-trigger {
     bottom: calc(var(--tab-bar-height) + var(--safe-area-bottom) + 16px) !important;
-    right: 16px !important;
+    right: calc(var(--safe-area-right) + 16px) !important;
     width: 52px !important;
     height: 52px !important;
     border-radius: 26px !important;
@@ -599,19 +580,69 @@
 
   .floating-chat-panel {
     bottom: calc(var(--tab-bar-height) + var(--safe-area-bottom) + 16px) !important;
-    right: 8px !important;
-    left: 8px !important;
+    right: calc(var(--safe-area-right) + 8px) !important;
+    left: calc(var(--safe-area-left) + 8px) !important;
     width: auto !important;
-    max-height: calc(100vh - var(--tab-bar-height) - var(--safe-area-bottom) - 80px) !important;
+    /* 单行顶栏 61px、面板上下留白 23px。额外的搜索行高度由顶栏断点给出。 */
+    --panel-clearance: calc(var(--tab-bar-height) + var(--safe-area-bottom) + var(--safe-area-top) + 84px + var(--search-row-height, 0px));
+    max-height: calc(100vh - var(--panel-clearance)) !important;
+    max-height: calc(100dvh - var(--panel-clearance)) !important;
     border-radius: 16px !important;
   }
 }
 
-/* ==================== 关于按钮（移动端适配）==================== */
-@media (max-width: 768px) {
-  .app-layout > .ant-tooltip-trigger > div {
-    bottom: calc(var(--tab-bar-height) + var(--safe-area-bottom) + 80px) !important;
+.floating-chat-panel .chat-input input::placeholder {
+  color: inherit;
+  opacity: 0.7;
+}
+
+/* 短屏横置时，消息与快捷操作共用滚动区，不能把输入框挤出面板。 */
+@media (max-height: 480px) {
+  .floating-chat-panel .chat-panel {
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
+
+  .floating-chat-panel .chat-messages {
+    flex: none;
+    overflow: visible;
+  }
+
+  .floating-chat-panel .chat-input {
+    position: sticky;
+    bottom: 0;
+    padding-block: 4px;
+  }
+}
+
+.about-modal .ant-typography-secondary {
+  color: var(--text-secondary);
+}
+
+[data-theme="dark"] .about-modal a.ant-typography {
+  color: var(--color-highlight);
+}
+
+.more-sheet .ant-drawer-close,
+.about-modal .ant-modal-close {
+  width: 44px;
+  height: 44px;
+  color: var(--text-primary);
+}
+
+.header-tools button:focus-visible,
+.floating-chat-trigger:focus-visible,
+.floating-chat-panel button:focus-visible,
+.about-modal .ant-modal-close:focus-visible,
+.more-sheet .ant-drawer-close:focus-visible {
+  outline: 2px solid var(--accent-solid);
+  outline-offset: 2px;
+}
+
+.tab-bar .tab-bar-item:focus-visible,
+.more-sheet .more-sheet-item:focus-visible {
+  outline: 2px solid var(--accent-solid);
+  outline-offset: -4px;
 }
 
 /* ==================== 横屏适配 ==================== */

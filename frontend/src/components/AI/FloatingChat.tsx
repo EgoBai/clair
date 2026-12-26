@@ -145,6 +145,13 @@ function buildMultidimSummary(industry: string, data: MultidimData): string {
 
 const FloatingChat: React.FC = () => {
   const [open, setOpen] = useState(false);
+  const triggerRef = React.useRef<HTMLButtonElement>(null);
+  const wasOpen = React.useRef(false);
+  useEffect(() => {
+    // 打开时触发按钮会卸载。只在关闭后恢复焦点，首屏不抢焦点。
+    if (!open && wasOpen.current) triggerRef.current?.focus({ preventScroll: true });
+    wasOpen.current = open;
+  }, [open]);
   const [marketData, setMarketData] = useState<MarketData | null>(null);
   const [prefilledQuestion, setPrefilledQuestion] = useState<string>('');
   // C-02 可溯源：仅登记「实际成功拉取」的上下文数据来源，拉取失败即置空，不编造
@@ -348,6 +355,8 @@ const FloatingChat: React.FC = () => {
       {/* 浮动按钮 */}
       {!open && (
         <button type="button" className="floating-chat-trigger" aria-label="打开 AI 助手"
+          ref={triggerRef}
+          aria-haspopup="dialog"
           onClick={() => setOpen(true)}
           title="AI助手 — 随时提问"
           style={{
@@ -356,7 +365,7 @@ const FloatingChat: React.FC = () => {
             background: 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)',
             display: 'flex', alignItems: 'center', justifyContent: 'center',
             cursor: 'pointer', boxShadow: '0 4px 20px rgba(102,126,234,0.5)',
-            transition: 'all 0.3s',
+            transition: 'transform 0.2s',
           }}
           onMouseEnter={e => { e.currentTarget.style.transform = 'scale(1.08)'; }}
           onMouseLeave={e => { e.currentTarget.style.transform = 'scale(1)'; }}
@@ -367,18 +376,25 @@ const FloatingChat: React.FC = () => {
 
       {/* 对话面板 */}
       {open && (
-        <div className="floating-chat-panel" style={{
-          position: 'fixed', bottom: 20, right: 20, zIndex: 991,
-          width: 420, height: 600, maxHeight: 'calc(100vh - 100px)',
-          borderRadius: 16, overflow: 'hidden',
-          background: 'var(--bg-elevated, #1a2332)',
-          boxShadow: '0 12px 48px rgba(0,0,0,0.4)',
-          border: '1px solid var(--border, #334155)',
-          display: 'flex', flexDirection: 'column',
-        }}>
+        <div className="floating-chat-panel" role="dialog" aria-label="澄观 AI"
+          onKeyDown={e => {
+            if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
+              e.stopPropagation();
+              setOpen(false);
+            }
+          }}
+          style={{
+            position: 'fixed', bottom: 20, right: 20, zIndex: 991,
+            width: 420, height: 600, maxHeight: 'calc(100vh - 100px)',
+            borderRadius: 16, overflow: 'hidden',
+            background: 'var(--bg-elevated, #1a2332)',
+            boxShadow: '0 12px 48px rgba(0,0,0,0.4)',
+            border: '1px solid var(--border, #334155)',
+            display: 'flex', flexDirection: 'column',
+          }}>
           {/* Header */}
           <div style={{
-            padding: '12px 16px',
+            padding: '6px 12px',
             borderBottom: '1px solid var(--border, #334155)',
             background: 'var(--bg-surface, #0f172a)',
             display: 'flex', alignItems: 'center', justifyContent: 'space-between',
@@ -393,22 +409,23 @@ const FloatingChat: React.FC = () => {
               </div>
               <div>
                 <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--text-primary)' }}>澄观 AI</div>
-                <div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
+                <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
                   {enrichedContext.pageName} · 随时提问
                 </div>
               </div>
             </div>
             <button
               type="button"
+              autoFocus
               aria-label="关闭 AI 助手"
               onClick={() => setOpen(false)}
               style={{
-                border: 0, width: 28, height: 28, borderRadius: 14, cursor: 'pointer',
-                background: 'rgba(255,255,255,0.06)', display: 'flex',
+                border: 0, width: 44, height: 44, borderRadius: 12, cursor: 'pointer',
+                background: 'var(--bg-tertiary)', color: 'var(--text-primary)', display: 'flex',
                 alignItems: 'center', justifyContent: 'center',
               }}
             >
-              <CloseOutlined style={{ color: '#94a3b8', fontSize: 12 }} />
+              <CloseOutlined style={{ fontSize: 16 }} />
             </button>
           </div>
 

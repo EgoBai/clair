@@ -32,6 +32,8 @@ export const TabBar: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const [moreOpen, setMoreOpen] = useState(false);
+  const moreButton = React.useRef<HTMLButtonElement>(null);
+  const sheet = React.useRef<HTMLDivElement>(null);
 
   // 4 个主 Tab：路径来自 NAV_GROUPS，图标沿用既有 emoji
   const mainTabs = useMemo(
@@ -87,6 +89,7 @@ export const TabBar: React.FC = () => {
           return (
             <button
               key={item.id}
+              type="button"
               className={`tab-bar-item ${active ? 'active' : ''}`}
               onClick={() => handleNavigate(item.path)}
               role="tab"
@@ -100,6 +103,8 @@ export const TabBar: React.FC = () => {
         })}
         <button
           key="more"
+          ref={moreButton}
+          type="button"
           className={`tab-bar-item ${moreActive ? 'active' : ''}`}
           onClick={() => setMoreOpen(true)}
           role="tab"
@@ -118,11 +123,22 @@ export const TabBar: React.FC = () => {
       <Drawer
         placement="bottom"
         open={moreOpen}
-        onClose={() => setMoreOpen(false)}
+        panelRef={sheet}
+        afterOpenChange={visible => {
+          // Drawer 默认聚焦无可见轮廓的外层容器。已进入列表时保留用户焦点。
+          if (visible && !sheet.current?.contains(document.activeElement)) {
+            sheet.current?.querySelector<HTMLButtonElement>('.ant-drawer-close')?.focus({ preventScroll: true });
+          }
+        }}
+        onClose={() => {
+          setMoreOpen(false);
+          // 入场动画中按 Esc 时，Drawer 可能不会触发关闭后的焦点还原。
+          moreButton.current?.focus({ preventScroll: true });
+        }}
         height="80vh"
         className="more-sheet"
         title="全部功能"
-        closeIcon
+        closable={{ 'aria-label': '关闭更多导航' }}
         aria-label="更多导航"
         styles={{ body: { padding: 0 } }}
       >
@@ -137,6 +153,7 @@ export const TabBar: React.FC = () => {
                   return (
                     <button
                       key={item.id}
+                      type="button"
                       className={`more-sheet-item ${active ? 'active' : ''}`}
                       onClick={() => handleNavigate(item.path)}
                       aria-current={active ? 'page' : undefined}

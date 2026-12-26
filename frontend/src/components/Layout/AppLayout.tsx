@@ -9,7 +9,7 @@ import ThemeToggle from '../Common/ThemeToggle';
 import { SimpleErrorBoundary } from '../Common/UnifiedErrorBoundary';
 import GlobalSearch, { SearchResult } from '../Common/GlobalSearch';
 import { SettingOutlined, GithubOutlined } from '@ant-design/icons';
-import { Tooltip, Modal, Typography } from 'antd';
+import { Modal, Typography } from 'antd';
 import FloatingChat from '../AI/FloatingChat';
 import { apiService, type StockSearchParams } from '../../services/api';
 import { getRoutePath, ROUTE_PATHS } from '../../routes/paths';
@@ -178,7 +178,29 @@ export const AppLayout: React.FC<{ children?: React.ReactNode }> = ({ children }
               <div className="global-search-slot">
                 <GlobalSearch onSearch={handleGlobalSearch} onSelect={handleGlobalSelect} />
               </div>
-              <AuthEntry />
+              <div className="header-tools">
+                {/* 版本常驻可读，齿轮和版本文字打开同一个关于弹窗。 */}
+                <button
+                  type="button"
+                  className="about-button"
+                  data-testid="global-version-indicator"
+                  aria-label="关于澄观"
+                  aria-describedby="app-build-label"
+                  aria-haspopup="dialog"
+                  aria-expanded={settingsOpen}
+                  title={buildInfo?.fullCommit ? `关于澄观 · commit ${buildInfo.fullCommit}` : '关于澄观 · commit 未知'}
+                  onClick={() => setSettingsOpen(true)}
+                  onKeyDown={e => {
+                    // 弹窗入场时焦点可能仍在触发按钮上。
+                    if (e.key === 'Escape') setSettingsOpen(false);
+                  }}
+                >
+                  <SettingOutlined />
+                  <span id="app-build-label">{formatBuildInfoLabel(buildInfo)}</span>
+                </button>
+                <ThemeToggle />
+                <AuthEntry />
+              </div>
             </div>
           </header>
           <div className="content-wrapper">
@@ -200,58 +222,24 @@ export const AppLayout: React.FC<{ children?: React.ReactNode }> = ({ children }
           </div>
         </main>
 
-        {/* P0-VER：全局版本指示器（页脚常驻，无需点击）。
-            选这里而不是只放在「关于」弹窗里：本单要解决的是「用户无法判断线上是不是最新」，
-            而弹窗需要用户主动点开齿轮才能看到 —— 那等于没有。页脚是全局唯一无需交互、
-            所有路由都在的位置。点击可打开「关于澄观」查看完整构建信息。 */}
-        <div
-          data-testid="global-version-indicator"
-          onClick={() => setSettingsOpen(true)}
-          title={buildInfo?.fullCommit ? `commit ${buildInfo.fullCommit}` : 'commit 未知（构建期未注入构建信息）'}
-          style={{
-            position: 'fixed', bottom: 8, left: 12, zIndex: 900,
-            fontSize: 11, lineHeight: '16px', padding: '2px 8px',
-            borderRadius: 4, cursor: 'pointer',
-            color: 'var(--text-tertiary, #94a3b8)',
-            background: 'var(--bg-primary, #fff)',
-            border: '1px solid var(--border-subtle, #e2e8f0)',
-            opacity: 0.7, transition: 'opacity .2s', userSelect: 'none',
-          }}
-          onMouseEnter={e => e.currentTarget.style.opacity = '1'}
-          onMouseLeave={e => e.currentTarget.style.opacity = '0.7'}
-        >
-          {formatBuildInfoLabel(buildInfo)}
-        </div>
-
         {/* AI 浮动对话入口 */}
         <FloatingChat />
 
         {/* 移动端底部导航栏 */}
         <TabBar />
 
-        {/* 主题切换按钮 */}
-        <ThemeToggle />
-
-        {/* 设置按钮 — 右下角小图标，点击弹出信息面板 */}
-        <Tooltip title="关于澄观">
-          <div onClick={() => setSettingsOpen(true)} style={{
-            position: 'fixed', bottom: 24, right: 24, zIndex: 1000,
-            width: 36, height: 36, borderRadius: 18,
-            background: '#1e293b', border: '1px solid #334155',
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-            cursor: 'pointer', opacity: 0.5, transition: 'opacity .2s',
-          }}
-            onMouseEnter={e => e.currentTarget.style.opacity = '1'}
-            onMouseLeave={e => e.currentTarget.style.opacity = '0.5'}
-          >
-            <SettingOutlined style={{ color: '#94a3b8', fontSize: 16 }} />
-          </div>
-        </Tooltip>
-
         {/* 设置弹窗 */}
         <Modal
+          className="about-modal"
+          centered
+          closable={{ 'aria-label': '关闭关于澄观' }}
           title="关于澄观"
           open={settingsOpen}
+          afterOpenChange={visible => {
+            if (visible && !document.activeElement?.closest('.about-modal .ant-modal-content')) {
+              document.querySelector<HTMLButtonElement>('.about-modal .ant-modal-close')?.focus({ preventScroll: true });
+            }
+          }}
           onCancel={() => setSettingsOpen(false)}
           footer={null}
           width={400}
@@ -341,7 +329,7 @@ export const AppLayout: React.FC<{ children?: React.ReactNode }> = ({ children }
 
         .global-search-header-inner {
           width: 100%;
-          max-width: 680px;
+          max-width: 920px;
           display: flex;
           align-items: center;
           gap: 12px;
@@ -354,15 +342,58 @@ export const AppLayout: React.FC<{ children?: React.ReactNode }> = ({ children }
           justify-content: center;
         }
 
-        .auth-entry {
+        .global-search-slot .ant-input-affix-wrapper {
+          min-height: 44px;
+        }
+
+        .header-tools, .auth-entry {
           display: flex;
           align-items: center;
+          min-width: 0;
           gap: 8px;
+        }
+
+        .header-tools button {
+          min-height: 44px;
+          min-width: 44px;
           flex-shrink: 0;
+          white-space: nowrap;
+        }
+
+        .about-button, .theme-toggle-button {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          gap: 8px;
+          background: transparent;
+          color: var(--text-primary);
+          border: 0;
+          border-radius: 8px;
+          padding: 6px;
+          font-size: 19px;
+          cursor: pointer;
+        }
+
+        .about-button {
+          max-width: 150px;
+        }
+
+        .about-button:hover, .theme-toggle-button:hover {
+          background: var(--bg-tertiary);
+        }
+
+        #app-build-label {
+          font-size: 12px;
+          line-height: 16px;
+          color: var(--text-secondary);
+          text-align: left;
+          white-space: normal;
+          overflow-wrap: anywhere;
         }
 
         .auth-entry-user {
-          max-width: 140px;
+          min-width: 0;
+          max-width: min(18vw, 140px);
           overflow: hidden;
           text-overflow: ellipsis;
           white-space: nowrap;
@@ -384,7 +415,7 @@ export const AppLayout: React.FC<{ children?: React.ReactNode }> = ({ children }
 
         .auth-entry-btn:hover:not(:disabled) {
           border-color: var(--accent-solid, #3b82f6);
-          color: var(--accent-solid, #3b82f6);
+          color: var(--text-primary);
         }
 
         .auth-entry-btn:disabled {
@@ -405,7 +436,43 @@ export const AppLayout: React.FC<{ children?: React.ReactNode }> = ({ children }
 
         @media (max-width: 768px) {
           .global-search-header {
-            padding: var(--space-2) var(--space-4);
+            padding: calc(var(--space-2) + var(--safe-area-top))
+              max(var(--space-3), var(--safe-area-right)) var(--space-2)
+              max(var(--space-3), var(--safe-area-left));
+          }
+        }
+
+        /* 小屏把搜索框单独排一行，长昵称只在自己的区域省略。 */
+        @media (max-width: 540px) {
+          .app-layout {
+            --search-row-height: 48px;
+          }
+
+          .global-search-header-inner {
+            flex-direction: column;
+            gap: 4px;
+          }
+
+          .global-search-slot, .header-tools {
+            flex: none;
+            width: 100%;
+          }
+
+          .header-tools {
+            gap: 6px;
+          }
+
+          .about-button {
+            margin-right: auto;
+            max-width: 44%;
+          }
+
+          .auth-entry {
+            gap: 4px;
+          }
+
+          .auth-entry-btn {
+            padding-inline: 10px;
           }
         }
 

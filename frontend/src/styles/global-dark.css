@@ -276,16 +276,6 @@ html, body {
   .hide-mobile {
     display: none !important;
   }
-
-  .theme-toggle-button {
-    left: auto !important;
-    right: var(--space-4) !important;
-    bottom: auto !important;
-    top: var(--space-3) !important;
-    width: 32px !important;
-    height: 32px !important;
-    font-size: 14px !important;
-  }
 }
 
 @media (max-width: 480px) {
