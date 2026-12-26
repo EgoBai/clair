@@ -18,7 +18,7 @@
  */
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { Card, Row, Col, Statistic, Table, Tag, Typography, Progress } from 'antd';
+import { Alert, Card, Row, Col, Statistic, Table, Tag, Typography, Progress } from 'antd';
 import { ArrowUpOutlined, ArrowDownOutlined } from '@ant-design/icons';
 import {
   ComposedChart, Bar, Line, XAxis, YAxis, CartesianGrid,
@@ -28,7 +28,7 @@ import { THEME, GOLD } from '../styles/theme-constants';
 import logger from '../utils/logger';
 import { readResponseStatus, statusFromFailure } from '../services/apiGateway';
 import { readDataSource, type ApiStatus } from '../utils/apiStatus';
-import { statusToDataSource, useSyncPageDataSource } from '../utils/pageDataSource';
+import { useSyncPageDataSource } from '../utils/pageDataSource';
 import { ApiStatusNotice } from '../components/Common/ApiStatusNotice';
 import {
   summarizeNorthboundFlow, generateNorthboundSignals,
@@ -145,9 +145,12 @@ const NorthBoundPage: React.FC = () => {
   const [latestTradeDate, setLatestTradeDate] = useState<string | null>(null);
   const [disclosureNote, setDisclosureNote] = useState<string>('');
   const [loading, setLoading] = useState(true);
-  /** `/api/north-bound/overview` 的取数形态：未部署 / 数据不可得 / 请求失败 */
-  const [overviewStatus, setOverviewStatus] = useState<ApiStatus | null>(null);
-  useSyncPageDataSource(loading ? null : statusToDataSource(overviewStatus));
+  const [overviewStatus, setOverviewStatus] = useState<ApiStatus | { kind: 'partial'; reason: string } | null>(null);
+  // 仅返回季度持仓时仍有数据，但不能把持仓行的 real 当成整页状态。
+  const hasDeals = dealFlows.length > 0 || byDate.length > 0;
+  const hasAnyData = hasDeals || northboundFlows.length > 0 || topHoldings.length > 0 || sectorNetFlows.length > 0;
+  const dataSource = !hasAnyData ? 'unavailable' : overviewStatus?.kind === 'partial' ? 'partial' : 'real';
+  useSyncPageDataSource(loading ? null : dataSource);
   const NB_ENDPOINT = '/api/north-bound/overview';
 
   useEffect(() => {
@@ -167,12 +170,14 @@ const NorthBoundPage: React.FC = () => {
         return r.json();
       })
       .then((json) => {
-        if (!json) return;
-        if (readDataSource(json) === 'unavailable') {
-          setOverviewStatus({ kind: 'unavailable', reason: json?.message });
+        if (!json || ac.signal.aborted) return;
+        const source = readDataSource(json);
+        const reason = typeof json.message === 'string' ? json.message.trim() : '';
+        if (source === 'unavailable' || json.success === false) {
+          setOverviewStatus({ kind: source === 'unavailable' ? 'unavailable' : 'failed', reason });
           return;
         }
-        setOverviewStatus({ kind: 'ok' });
+        setOverviewStatus(source === 'partial' ? { kind: 'partial', reason } : { kind: 'ok' });
         const d = json?.data || {};
         setNorthboundFlows(Array.isArray(d.flows) ? d.flows : []);
         // 主数据源：真实成交额（语义无歧义，不受净买额停披露影响）
@@ -189,8 +194,7 @@ const NorthBoundPage: React.FC = () => {
         // 口径说明直接引用后端 message / netInflowDisclosure.note，不自行编造
         const note: string =
           (typeof json?.netInflowDisclosure?.note === 'string' && json.netInflowDisclosure.note) ||
-          (typeof json?.message === 'string' && json.message) ||
-          '';
+          (source === 'partial' ? '' : reason);
         setDisclosureNote(note);
       })
       .catch((err) => {
@@ -379,15 +383,6 @@ const NorthBoundPage: React.FC = () => {
     );
   }
 
-  // 空态只在**四个数据字段全空**时才显示（原实现只看 flows/holdings/sectors，
-  // 漏掉真实数据所在的 dealFlows，导致后端返回 360 行真实成交额却显示「数据源不可用」）
-  const hasAnyData =
-    northboundFlows.length > 0 ||
-    dealFlows.length > 0 ||
-    byDate.length > 0 ||
-    topHoldings.length > 0 ||
-    sectorNetFlows.length > 0;
-
   if (!hasAnyData) {
     // 诚实红线：这段原本无条件说「上游报表本次未返回成交记录」。
     // 但当接口压根没挂载（演示环境 404）时，请求**从未到达**任何上游报表，
@@ -398,7 +393,10 @@ const NorthBoundPage: React.FC = () => {
         <Title level={3} style={{ color: THEME.text, marginBottom: 4 }}>
           北向资金深度追踪
         </Title>
-        <ApiStatusNotice status={overviewStatus} moduleName="北向资金" style={{ marginTop: 12 }} />
+        <ApiStatusNotice
+          status={overviewStatus?.kind === 'partial' ? { kind: 'unavailable', reason: overviewStatus.reason } : overviewStatus}
+          moduleName="北向资金" style={{ marginTop: 12 }}
+        />
         <Text style={{ color: THEME.textSec }}>
           沪股通 / 深股通 成交额 · {notDeployed ? '接口在当前环境未挂载' : '本次未取到数据'}
         </Text>
@@ -408,7 +406,7 @@ const NorthBoundPage: React.FC = () => {
             description={
               notDeployed
                 ? '该接口在当前演示环境未挂载，请求并未到达上游报表，因此不存在「本次返回」一说。要查看真实数据请连接完整后端服务。'
-                : '上游报表（东方财富数据中心 RPT_MUTUAL_DEAL_HISTORY）本次未返回沪/深股通成交记录。净买额口径已停止披露，成交额亦无数据时请稍后重试。'
+                : '暂无可展示的成交或持仓数据。净买额口径已停止披露。'
             }
           />
         </div>
@@ -421,10 +419,19 @@ const NorthBoundPage: React.FC = () => {
       <Title level={3} style={{ color: THEME.text, marginBottom: 4 }}>
         北向资金深度追踪
       </Title>
-      <ApiStatusNotice status={overviewStatus} moduleName="北向资金" style={{ marginTop: 12 }} />
+      {overviewStatus?.kind === 'partial' && (
+        <Alert
+          type="warning" showIcon message="北向资金数据部分可用"
+          description={overviewStatus.reason || (hasDeals ? '接口未说明具体缺项。' : '本次未取得沪深股通成交数据。')}
+          style={{ margin: '12px 0' }}
+        />
+      )}
       <Text style={{ color: THEME.textSec }}>
-        沪股通 / 深股通 成交额（真实数据）
-        {latestTradeDate ? ` · 最新交易日 ${latestTradeDate}` : ''}
+        {hasDeals ? '沪股通 / 深股通 成交额（真实数据）' : '沪股通 / 深股通 成交额暂无数据'}
+        {hasDeals && latestTradeDate ? ` · 最新交易日 ${latestTradeDate}` : ''}
+        {!hasDeals && topHoldings.length > 0 && (
+          <> · 可查看季度持仓{holdingsMeta.lastDisclosedDate ? `（${holdingsMeta.lastDisclosedDate}）` : ''}</>
+        )}
       </Text>
 
       {/* 口径说明：文案直接引用后端 netInflowDisclosure.note / message */}
@@ -439,7 +446,7 @@ const NorthBoundPage: React.FC = () => {
         >
           <Text style={{ color: THEME.textSec, fontSize: 12 }}>
             <strong style={{ color: GOLD }}>口径说明：</strong>
-            净买额口径已停止披露，故本页展示成交额。{disclosureNote}
+            {hasDeals ? '净买额口径已停止披露，故本页展示成交额。' : '净买额口径已停止披露。'}{disclosureNote}
           </Text>
         </Card>
       )}
@@ -519,7 +526,7 @@ const NorthBoundPage: React.FC = () => {
       </Row>
       <Text style={{ color: THEME.textSec, fontSize: 12, display: 'block', marginTop: 8 }}>
         交易所自 2024-08-19 起停止披露北向净买额 / 资金流入 / 买入额 / 卖出额口径，上述三项无真实数据来源，
-        故显示「{NET_DISCLOSED_TEXT}」而非数值 0。可得口径为下方成交额。
+        故显示「{NET_DISCLOSED_TEXT}」而非数值 0。{hasDeals && '可得口径为下方成交额。'}
       </Text>
 
       {/* ③ 最新交易日领涨股（真实值） */}

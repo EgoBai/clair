@@ -2,23 +2,19 @@
  * 宏观仪表盘页面（S2-2）
  * 核心指标卡片 / 宏观趋势图(CPI vs PPI) / 利率与流动性 / 宏观日历
  *
- * 后端 /api/macro/* 暂未就绪：接口不可用时如实保持空态，不注入演示数据。
- *
- * 引擎复用：
- *  - macroEconomicEngine.analyzeMacroTrend —— 计算核心卡片环比方向与变化
- *  - macroCalendarEngine.EconomicEvent    —— 宏观日历事件数据模型
+ * /api/macro/overview 按块标记可用性。保留可用指标和所属交易日，缺失部分不补值。
  */
 
 import React, { useState, useEffect } from 'react';
 import logger from '../utils/logger';
 import {
-  Card, Row, Col, Table, Tag, Typography,
+  Alert, Card, Row, Col, Table, Tag, Typography,
 } from 'antd';
 import { LoadingStateDetail } from '../components/Common/StateComponents';
 import { ApiStatusNotice } from '../components/Common/ApiStatusNotice';
 import { statusFromFailure } from '../services/apiGateway';
 import { readDataSource, type ApiStatus } from '../utils/apiStatus';
-import { statusToDataSource, useSyncPageDataSource } from '../utils/pageDataSource';
+import { useSyncPageDataSource } from '../utils/pageDataSource';
 import {
   ArrowUpOutlined, ArrowDownOutlined, LineChartOutlined,
   CalendarOutlined, FundOutlined, BankOutlined,
@@ -38,14 +34,10 @@ const UP = '#cf1322';
 const DOWN = '#3f8600';
 const BLUE = '#2962FF';
 
-const fmtDate = (d: Date): string => {
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-};
-
 // ===================== 类型定义 =====================
 
 interface CoreCard {
+  available?: boolean;
   label: string;
   unit: string;
   valueText: string;
@@ -56,9 +48,40 @@ interface CoreCard {
 
 interface RateRow {
   name: string;
-  current: number;
-  change: number;
+  current: number | null;
+  change: number | null;
   unit: string;
+}
+
+interface MacroOverview {
+  dataSource?: string;
+  message?: string;
+  notes?: Record<string, string>;
+  data: {
+    dataSource?: string;
+    core?: CoreCard[];
+    trend24?: Array<{ month: string; cpi: number; ppi: number }>;
+    rates?: RateRow[];
+    calendar?: EconomicEvent[];
+    blockDataSource?: Record<string, string>;
+    asOf?: string;
+    asOfIsFallback?: boolean;
+    asOfNote?: string;
+  };
+}
+
+const isValue = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+
+// notes.core 也可能只是来源说明，只有标为不可用的块才属于缺口。
+function gapReason(overview: MacroOverview): string {
+  const labels: Record<string, string> = {
+    core: '核心指标', coreBreadth: '涨跌家数与成交额', coreSectors: '板块指标',
+    trend24: 'CPI/PPI', rates: '利率与流动性', calendar: '宏观日历',
+  };
+  const missing = Object.keys(labels)
+    .filter(key => overview.data?.blockDataSource?.[key] === 'unavailable')
+    .map(key => overview.notes?.[key] || `${labels[key]}暂无数据`);
+  return [overview.message, ...missing].filter(Boolean).join('。');
 }
 
 // ===================== 小组件 =====================
@@ -66,7 +89,7 @@ interface RateRow {
 const Sparkline: React.FC<{ data: number[]; color: string; width?: number; height?: number }> = ({
   data, color, width = 130, height = 34,
 }) => {
-  if (data.length < 2) return null;
+  if (!Array.isArray(data) || data.length < 2) return null;
   const min = Math.min(...data);
   const max = Math.max(...data);
   const range = max - min || 1;
@@ -75,7 +98,7 @@ const Sparkline: React.FC<{ data: number[]; color: string; width?: number; heigh
     .map((v, i) => `${(i * step).toFixed(1)},${(height - ((v - min) / range) * (height - 6) - 3).toFixed(1)}`)
     .join(' ');
   return (
-    <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`}>
+    <svg width={width} height={height} style={{ maxWidth: '100%' }} viewBox={`0 0 ${width} ${height}`}>
       <polyline points={points} fill="none" stroke={color} strokeWidth={1.5} strokeLinejoin="round" />
     </svg>
   );
@@ -95,17 +118,26 @@ const Stars: React.FC<{ level: EconomicEvent['importance'] }> = ({ level }) => {
 // ===================== 页面 =====================
 
 const MacroPage: React.FC = () => {
-  const [core, setCore] = useState<CoreCard[]>([]);
-  const [trend24, setTrend24] = useState<Array<{ month: string; cpi: number; ppi: number }>>([]);
-  const [rates, setRates] = useState<RateRow[]>([]);
-  const [calendar, setCalendar] = useState<EconomicEvent[]>([]);
+  const [overview, setOverview] = useState<MacroOverview | null>(null);
   const [loading, setLoading] = useState(true);
-  /**
-   * 取数失败的可解释状态。「真实无数据」保持 null —— 两者必须可分辨：
-   * 前者显示失败原因，后者只显示空态，绝不互相冒充，也不注入演示数据。
-   */
+  // 只把阻断展示的错误或不可用状态交给 ApiStatusNotice。
   const [apiStatus, setApiStatus] = useState<ApiStatus | null>(null);
-  useSyncPageDataSource(statusToDataSource(apiStatus));
+  const core = overview?.data.core ?? [];
+  const trend24 = overview?.data.trend24 ?? [];
+  const rates = overview?.data.rates ?? [];
+  const calendar = overview?.data.calendar ?? [];
+  const hasCore = core.some(card => card.available !== false);
+  const hasData = hasCore || trend24.length > 0 || rates.length > 0 || calendar.length > 0;
+  const dataSource = hasData ? readDataSource(overview) ?? 'real' : 'unavailable';
+  useSyncPageDataSource(loading ? null : dataSource);
+
+  const { asOf, asOfNote, asOfIsFallback } = overview?.data ?? {};
+  const coreNote = overview?.notes?.core;
+  const sourceLine = [
+    coreNote,
+    asOf && !coreNote?.includes(asOf) && `核心指标所属交易日 ${asOf}`,
+    asOfNote || (asOfIsFallback && '回退交易日'),
+  ].filter(Boolean).join(' · ');
 
   useEffect(() => {
     let cancelled = false;
@@ -118,17 +150,14 @@ const MacroPage: React.FC = () => {
       .then((json) => {
         if (cancelled) return;
         if (readDataSource(json) === 'unavailable') {
-          setApiStatus({ kind: 'unavailable', reason: json?.message });
+          setApiStatus({ kind: 'unavailable', reason: gapReason(json) });
           return;
         }
-        setApiStatus(json?.success && json?.data ? { kind: 'ok' } : null);
-        if (json?.success && json?.data) {
-          setCore(json.data.core ?? []);
-          setTrend24(json.data.trend24 ?? []);
-          setRates(json.data.rates ?? []);
-          setCalendar(json.data.calendar ?? []);
+        if (json?.success === false) {
+          setApiStatus({ kind: 'failed', reason: json.message });
+          return;
         }
-        // 无数据则保持空态，不注入演示数据
+        if (json?.success && json.data) setOverview(json);
       })
       .catch((err) => {
         if (cancelled) return;
@@ -150,15 +179,17 @@ const MacroPage: React.FC = () => {
     {
       title: '当前值',
       key: 'current',
-      render: (_: unknown, r: RateRow) => (
-        <Text strong style={{ color: BLUE }}>{r.current.toFixed(2)}{r.unit}</Text>
-      ),
+      render: (_: unknown, r: RateRow) => isValue(r.current)
+        ? <Text strong style={{ color: BLUE }}>{r.current.toFixed(2)}{r.unit}</Text>
+        : '—',
     },
     {
       title: '近期变化',
       key: 'change',
       render: (_: unknown, r: RateRow) => {
-        const up = r.change >= 0;
+        if (!isValue(r.change)) return '—';
+        if (r.change === 0) return `${r.change.toFixed(2)}${r.unit}`;
+        const up = r.change > 0;
         return (
           <span style={{ color: up ? UP : DOWN }}>
             {up ? <ArrowUpOutlined /> : <ArrowDownOutlined />}
@@ -189,14 +220,14 @@ const MacroPage: React.FC = () => {
       key: 'previous',
       width: 90,
       render: (_: unknown, e: EconomicEvent) =>
-        `${e.previous}${e.unit ? ' ' + e.unit : ''}`,
+        isValue(e.previous) ? `${e.previous}${e.unit ? ' ' + e.unit : ''}` : '—',
     },
     {
       title: '预期',
       key: 'forecast',
       width: 90,
       render: (_: unknown, e: EconomicEvent) =>
-        `${e.forecast}${e.unit ? ' ' + e.unit : ''}`,
+        isValue(e.forecast) ? `${e.forecast}${e.unit ? ' ' + e.unit : ''}` : '—',
     },
   ];
 
@@ -206,7 +237,7 @@ const MacroPage: React.FC = () => {
         <Col>
           <Title level={3} style={{ margin: 0 }}>
             <FundOutlined /> 宏观仪表盘
-            {core.length === 0 && (
+            {!loading && !hasData && (!apiStatus || apiStatus.kind === 'failed') && (
               <Tag color={apiStatus?.kind === 'failed' ? 'error' : 'default'} style={{ marginLeft: 12 }}>
                 {apiStatus?.kind === 'failed' ? '获取数据失败' : '数据未接入'}
               </Tag>
@@ -228,25 +259,42 @@ const MacroPage: React.FC = () => {
           }
           style={{ marginTop: 16 }}
         />
-      ) : (
+      ) : overview && hasData && (
         <>
+          {dataSource === 'partial' && (
+            <Alert
+              type="warning" showIcon message="宏观数据部分可用"
+              description={gapReason(overview) || '接口未说明具体缺项。'}
+              style={{ marginBottom: 16 }}
+            />
+          )}
+          {hasCore && sourceLine && (
+            <Text type="secondary" style={{ display: 'block', marginBottom: 12 }}>
+              {sourceLine}
+            </Text>
+          )}
           {/* 1. 核心指标卡片区 */}
           <Row gutter={[16, 16]} style={{ marginBottom: 24 }}>
           {core.map((c) => {
             const color = c.direction === 'up' ? UP : c.direction === 'down' ? DOWN : BLUE;
             return (
               <Col xs={12} sm={8} lg={4} key={c.label}>
-                <Card size="small" styles={{ body: { padding: 14 } }}>
+                <Card size="small" style={{ height: '100%' }} styles={{ body: { padding: 14 } }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <Text type="secondary" style={{ fontSize: 13 }}>{c.label}</Text>
                     <Tag style={{ marginRight: 0, fontSize: 11 }}>{c.unit || '—'}</Tag>
                   </div>
-                  <div style={{ fontSize: 22, fontWeight: 600, margin: '6px 0 2px' }}>{c.valueText}</div>
-                  <div style={{ fontSize: 12, color, marginBottom: 6 }}>
-                    <DirArrow dir={c.direction} /> {c.deltaText}
-                    <Text type="secondary" style={{ marginLeft: 4 }}>环比</Text>
+                  <div style={{ fontSize: 22, fontWeight: 600, margin: '6px 0 2px' }}>
+                    {c.available === false ? '不可用' : c.valueText}
                   </div>
-                  <Sparkline data={c.series} color={color} />
+                  {c.available !== false && (
+                    <>
+                      <div style={{ fontSize: 12, color, marginBottom: 6 }}>
+                        <DirArrow dir={c.direction} /> {c.deltaText}
+                      </div>
+                      <Sparkline data={c.series} color={color} />
+                    </>
+                  )}
                 </Card>
               </Col>
             );
@@ -258,19 +306,21 @@ const MacroPage: React.FC = () => {
           title={<span><LineChartOutlined /> CPI vs PPI 同比走势（近24个月）</span>}
           style={{ marginBottom: 24 }}
         >
-          <div style={{ width: '100%', height: 320 }}>
-            <ResponsiveContainer>
-              <LineChart data={trend24} margin={{ top: 8, right: 24, left: 8, bottom: 8 }}>
-                <CartesianGrid strokeDasharray="3 3" />
-                <XAxis dataKey="month" tick={{ fontSize: 12 }} />
-                <YAxis tick={{ fontSize: 12 }} tickFormatter={(v: number) => `${v}%`} />
-                <Tooltip formatter={(value: unknown) => `${value}%`} />
-                <Legend />
-                <Line type="monotone" dataKey="cpi" name="CPI 同比" stroke={UP} dot={false} />
-                <Line type="monotone" dataKey="ppi" name="PPI 同比" stroke={BLUE} dot={false} />
-              </LineChart>
-            </ResponsiveContainer>
-          </div>
+          {trend24.length === 0 ? <Text type="secondary">暂无 CPI/PPI 趋势数据</Text> : (
+            <div style={{ width: '100%', height: 320 }}>
+              <ResponsiveContainer>
+                <LineChart data={trend24} margin={{ top: 8, right: 24, left: 8, bottom: 8 }}>
+                  <CartesianGrid strokeDasharray="3 3" />
+                  <XAxis dataKey="month" tick={{ fontSize: 12 }} />
+                  <YAxis tick={{ fontSize: 12 }} tickFormatter={(v: number) => `${v}%`} />
+                  <Tooltip formatter={(value: unknown) => `${value}%`} />
+                  <Legend />
+                  <Line type="monotone" dataKey="cpi" name="CPI 同比" stroke={UP} dot={false} />
+                  <Line type="monotone" dataKey="ppi" name="PPI 同比" stroke={BLUE} dot={false} />
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+          )}
         </Card>
 
         {/* 3. 利率与流动性 + 4. 宏观日历 */}
