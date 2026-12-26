@@ -9,6 +9,18 @@ export interface TruthRow {
   net_profit_yoy: number | null;
   gross_margin: number | null;
   money_flow: number | null;
+  /** 11.0.0：DB 可独立核验的扩展真值键；可选以兼容旧 6 键 truth 的离线重放。 */
+  roe?: number | null;
+  roa?: number | null;
+  eps?: number | null;
+  debt_to_equity?: number | null;
+  revenue_growth?: number | null;
+  ps_ratio?: number | null;
+  dividend_yield?: number | null;
+  total_shares?: number | null;
+  float_shares?: number | null;
+  circulating_market_cap?: number | null;
+  market_cap?: number | null;
 }
 
 type EvaluationDatabase = typeof databaseProxy;
@@ -20,6 +32,8 @@ type EvaluationDatabase = typeof databaseProxy;
  *   null + AI 给出具体数字     → 判编造
  *
  * 行情日期必须限制在上海当前日期以内，避免未来导入行污染离线评测。
+ * 扩展真值键取自与行情同日的 stock_fundamentals 快照（evidence.date），
+ * 绝不跨缺口使用旧快照或倒填。
  */
 export async function computeTruth(
   database: EvaluationDatabase,
@@ -43,6 +57,10 @@ export async function computeTruth(
       .orderBy('trade_date', 'desc')
       .first();
     if (!q || !quoteTradingDate(q.trade_date) || (finiteOrNull(q.close_price) ?? 0) <= 0) return empty;
+    const f = await database.connection('stock_fundamentals')
+      .where('stock_id', stock.id)
+      .whereRaw("evidence->>'date' = ?", [quoteTradingDate(q.trade_date)])
+      .first();
     return {
       pe_ratio: finiteOrNull(q.pe_ratio),
       pb_ratio: finiteOrNull(q.pb_ratio),
@@ -51,6 +69,17 @@ export async function computeTruth(
       gross_margin: null,
       // money_flow 实测 0 行：永远无真值
       money_flow: null,
+      roe: finiteOrNull(f?.roe),
+      roa: finiteOrNull(f?.roa),
+      eps: finiteOrNull(f?.eps),
+      debt_to_equity: finiteOrNull(f?.debt_to_equity),
+      revenue_growth: finiteOrNull(f?.revenue_growth),
+      ps_ratio: finiteOrNull(f?.ps_ratio),
+      dividend_yield: finiteOrNull(f?.dividend_yield),
+      total_shares: finiteOrNull(f?.total_shares),
+      float_shares: finiteOrNull(f?.float_shares),
+      circulating_market_cap: finiteOrNull(f?.circulating_market_cap),
+      market_cap: finiteOrNull(q.market_cap),
     };
   } catch (e) {
     throw new Error('行情真值查询失败 ' + symbol, { cause: e });

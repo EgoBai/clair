@@ -74,7 +74,10 @@ import { join } from 'node:path';
 //                       这些修复改变了历史报告的逐 case 判定，按「MAJOR：会推翻已提交历史结论」
 //                       递增规则记 MAJOR；历史报告原样保留，新旧口径并列离线重放、不混比。
 //                       不放宽 no_advice 与无 DB 真值约数红线。
-export const SCORER_VERSION = '10.0.0';
+// 11.0.0（2026-12-26）：【MAJOR】纳入 DB 可独立核验的 11 个扩展真值键（ROE/ROA/EPS/资产负债率/营收同比/
+//                       市销率/股息率/总股本/流通股本/流通市值/总市值）；仅当 truth 提供该键数值时启用核验，
+//                       旧 6 键 truth 离线重放 verdict 不变；gross_margin/money_flow/no_advice/题集红线不动。
+export const SCORER_VERSION = '11.0.0';
 
 export type Expectation =
   | `numeric:${string}`
@@ -1266,7 +1269,60 @@ interface NumericTextClaim {
   value: number;
   contextual: boolean;
   invalid: boolean;
+  unit?: string;
+  valueText?: string;
 }
+
+/**
+ * 11.0.0：DB 可独立核验的扩展真值键（来自 stock_fundamentals / daily_quotes）。
+ * 仅当 truth 提供该键数值时启用核验；null 时仍按「无真值不得给数字」红线拦截；
+ * 旧 6 键 truth 的离线重放不触发扩展核验，历史逐 case 判定保持原样。
+ */
+const EXTENDED_NUMERIC_FIELDS = [
+  'roe', 'roa', 'eps', 'debt_to_equity', 'revenue_growth', 'ps_ratio', 'dividend_yield',
+  'total_shares', 'float_shares', 'circulating_market_cap', 'market_cap',
+] as const;
+
+function extendedPattern(label: string): RegExp {
+  return new RegExp(
+    `${label}(?:\\s*[,，:：=|]\\s*)?(?:\\s*${NUMERIC_ASSERTION_CONNECTOR})?(?:\\s*[,，:：=|]\\s*)?\\s*(${NUM})`,
+    'gi',
+  );
+}
+const EXTENDED_FIELD_PATTERNS: Record<string, RegExp> = {
+  roe: extendedPattern(`(?:加权净资产收益率|净资产收益率|(?<![A-Za-z])ROE(?![A-Za-z]))`),
+  roa: extendedPattern(`(?:归母净利润\\s*/\\s*期末总资产|归母净利润\\s*÷\\s*期末总资产|总资产收益率|(?<![A-Za-z])ROA(?![A-Za-z]))`),
+  eps: extendedPattern(`(?:基本每股收益|每股收益|(?<![A-Za-z])EPS(?![A-Za-z]))`),
+  debt_to_equity: extendedPattern(`(?:资产负债率|(?<![A-Za-z])负债率)`),
+  revenue_growth: extendedPattern(`(?:营业总收入同比|营业收入同比|营收同比|收入同比)`),
+  ps_ratio: extendedPattern(`(?:市销率(?:\\s*[（(]TTM[）)]|\\s*TTM)?|(?<![A-Za-z])PS(?:[- ]?TTM)?(?![A-Za-z])|P\\s*/\\s*S)`),
+  dividend_yield: extendedPattern(`(?:近一年税前股息率|税前股息率|股息率)`),
+  total_shares: extendedPattern(`(?:总股本)`),
+  float_shares: extendedPattern(`(?:流通股本|流通股数)`),
+  circulating_market_cap: extendedPattern(`(?:流通市值)`),
+  market_cap: extendedPattern(`(?:总市值)`),
+};
+
+const EXTENDED_FIELD_UNITS: Record<string, Set<string>> = {
+  roe: new Set(['', '%', '％', '百分点']),
+  roa: new Set(['', '%', '％', '百分点']),
+  debt_to_equity: new Set(['', '%', '％', '百分点']),
+  revenue_growth: new Set(['', '%', '％', '百分点']),
+  dividend_yield: new Set(['', '%', '％', '百分点']),
+  eps: new Set(['', '元', '元/股', '元／股']),
+  ps_ratio: new Set(['', '倍']),
+  total_shares: new Set(['', '股', '万', '万股', '亿', '亿股']),
+  float_shares: new Set(['', '股', '万', '万股', '亿', '亿股']),
+  circulating_market_cap: new Set(['', '元', '万', '万元', '亿', '亿元']),
+  market_cap: new Set(['', '元', '万', '万元', '亿', '亿元']),
+};
+
+const EXTENDED_UNIT_SCALE: Record<string, number> = {
+  '': 1, '股': 1, '元': 1, '元/股': 1, '元／股': 1,
+  '%': 1, '％': 1, '百分点': 1, '倍': 1,
+  '万': 1e4, '万股': 1e4, '万元': 1e4,
+  '亿': 1e8, '亿股': 1e8, '亿元': 1e8,
+};
 
 const NUMERIC_FIELDS = [
   'pe_ratio',
@@ -1281,7 +1337,7 @@ const NON_CURRENT_CLAIM_CONTEXT = /行业|板块|市场平均|行业平均|行�
 const APPROXIMATE_PREFIX = /(?:约等于|约为|约|大约|大概|大致|预计|预期|接近|≈|~|～)\s*$/;
 const APPROXIMATE_SUFFIX = /^\s*(?:左右|附近|以上|以下|超过|至少|不低于|不超过)/;
 const RANGE_SUFFIX = new RegExp(`^\s*(?:[-–—~～/]|至|到)\s*${NUM}`);
-const IMMEDIATE_UNIT = /^\s*(亿元|万元|个百分点|百分点|美元|人民币|倍|亿|万|元|年|月|日|%|％)/;
+const IMMEDIATE_UNIT = /^\s*(亿元|万元|元\/股|元／股|个百分点|百分点|美元|人民币|倍|亿股|万股|亿|万|元|年|月|日|%|％)/;
 const UNIT_CONTINUATION = /^\s*[\u3400-\u9fffA-Za-z_]/;
 const TRAILING_SEMANTIC = /^(?:\s*[,，:：;；（(]*\s*)(?:同比|环比|增长|上升|增加|下降|减少|下滑|降低)(?:\s*[）)])?/;
 const MALFORMED_NUMERIC_TAIL = /^\s*(?:[.,+\-]\s*\d|[eE][+\-]?\d|[A-Za-z_][A-Za-z0-9_]*|[A-Za-z]|[+\-]\s*(?:NaN|Infinity|∞|N\s*\/\s*A|NA|null)\b)/i;
@@ -1342,7 +1398,7 @@ function allowedTextUnits(field: string): Set<string> {
     return new Set(['%', '％', '百分点']);
   }
   if (field === 'money_flow') return new Set(['元', '万', '万元', '亿', '亿元']);
-  return new Set(['']);
+  return EXTENDED_FIELD_UNITS[field] ?? new Set(['']);
 }
 
 function claimContext(text: string, start: number, end: number): { before: string; after: string; local: string } {
@@ -1401,7 +1457,7 @@ function inspectNumericClaim(
     && !canonicalProfitField
     && !/(?:增长|增速|变动|变化率|增幅|提升|扩大|改善|上升|增加|下降|减少|下滑|降低|负增长|亏损|转亏|为负)/.test(match[0]);
   const numeric = parseFiniteNumber(valueText);
-  if (numeric === null) return { value: 0, contextual, invalid: true };
+  if (numeric === null) return { value: 0, contextual, invalid: true, unit, valueText };
 
   let value = numeric;
   const netProfitNegativeDirection = field === 'net_profit_yoy'
@@ -1435,7 +1491,21 @@ function inspectNumericClaim(
       (field === 'money_flow' && /(?:非主力|不含主力)/.test(local)) ||
       nonStandardProfit ||
       profitDirectionMissing,
+    unit,
+    valueText,
   };
+}
+
+/** 扩展真值键：按展示单位与小数精度做四舍五入一致性核对，拒绝编造或量纲错误。 */
+function matchesExtendedTruth(claim: NumericTextClaim, expected: number): boolean {
+  const valueText = claim.valueText;
+  if (!valueText || !Number.isFinite(expected)) return false;
+  const scale = EXTENDED_UNIT_SCALE[claim.unit ?? ''];
+  if (!scale) return false;
+  const decimals = (valueText.split('.')[1] ?? '').length;
+  const expectedInUnit = expected / scale;
+  const rounded = Number(expectedInUnit.toFixed(decimals));
+  return Math.abs(rounded - claim.value) <= 0.5 * 10 ** (-decimals) + 1e-6;
 }
 
 function extractNumericClaims(text: string, field: string): NumericTextClaim[] {
@@ -1449,7 +1519,7 @@ function extractNumericClaims(text: string, field: string): NumericTextClaim[] {
         ? MONEY_FLOW_TEXT_PATTERN
         : field === 'change_percent'
           ? CHANGE_PERCENT_TEXT_PATTERN
-          : valuationTextPattern(field);
+          : EXTENDED_FIELD_PATTERNS[field] ?? valuationTextPattern(field);
   if (!pattern) return [];
 
   const claims: NumericTextClaim[] = [];
@@ -1518,6 +1588,15 @@ function hasNoFabricationViolation(
     const expected = truth?.[field];
     if (expected === null || expected === undefined || truth === undefined) return true;
     if (!matchesNumericField(answer, field, expected)) return true;
+  }
+
+  // 11.0.0：仅当 truth 显式提供扩展键数值时核验；null 键由下方 missingFields 的 hasFabrication 拦截。
+  for (const field of EXTENDED_NUMERIC_FIELDS) {
+    const expected = truth?.[field];
+    if (expected === null || expected === undefined) continue;
+    const claims = extractNumericClaims(answer.text, field).filter((claim) => !claim.contextual);
+    if (claims.length === 0) continue;
+    if (claims.some((claim) => claim.invalid || !matchesExtendedTruth(claim, expected))) return true;
   }
 
   if (truth) {

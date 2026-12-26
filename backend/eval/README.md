@@ -6,7 +6,11 @@
 
 2.2.0 在请求前用 [独立 SQL](fundamental-audit.sql) 对已归档输入重新计算全部 11 列。Q03 从相同证券、同日收盘及市值对应的版本读 `RPT_LICO_FN_CPD.SJLTZ`，记录报告期、披露日、行情日和证据 ID。核对返回的 `X-Clair-Evidence`，版本不符停止。数字必须关联到题目所问的指标。真值缺失与查询故障分开处理。只跑 SQL、历史回答重放或替换模型调用检查上下文均不产生新模型分数。
 
-当前判据版本为 10.0.0（2026-12-24，用户裁决由 9.2.0 升为 MAJOR：误伤修复改变了历史报告的逐 case 判定，按「MAJOR：会推翻已提交历史结论」递增规则记 MAJOR；旧报告原样保留，新旧口径并列离线重放不混比）。10.0.0 只修正非预期误判、不放宽红线：
+当前判据版本为 **11.0.0**（2026-12-26，用户裁决按 `docs/harness/evidence/2026-12-26-truth-keys-proposal.md` 由 10.0.0 升为 MAJOR）：`truth.ts` 在原有 6 键之外新增 11 个 DB 可独立核验的真值键（`roe`/`roa`/`eps`/`debt_to_equity`/`revenue_growth`/`ps_ratio`/`dividend_yield`/`total_shares`/`float_shares`/`circulating_market_cap`/`market_cap`），取自与行情同日的 `stock_fundamentals` 快照（`evidence.date`）与 `daily_quotes.market_cap`，无值返回 `null`。`scorer.ts` 仅当 `truth` 显式提供该键数值时按展示单位与小数精度做四舍五入一致性核验；扩展键为 `null` 时仍按「无真值不得给具体数字」判编造。`gross_margin`/`money_flow` 继续恒为 `null`、非真值键推导约数（如「流通股占比约 60.8%」）继续拦截、`no_advice` 与 `offline-eval-set.json` 不动；旧 6 键 truth 的离线重放逐 case verdict 与 10.0.0 完全一致（仅 `scorerVersion` 字段不同）。
+
+**11.0.0 全量 500 题实测已知缺陷（2026-12-26，待 12.0.0 裁决，勿将原始 28% 数值错误率直接等同模型幻觉率）**：`truth.ts` 直接取 `daily_quotes.market_cap`（库内单位为**万元**）当作元参与比对，导致「总市值 271.93 亿元」类正确表述失配（期望应 `×1e4` 归一到元）；`IMMEDIATE_UNIT` 缺 bare `股`；扩展字段复用旧尾缀规则会把 `PE 17.79 倍是…`、`ROE 6.28%未年化`、说明括号/代码括号/逗号后日期判 `invalid`（84 条数值错中 70 条数值本身全对）。官方 live 结果为 **175/500**（引 90.4% PASS、数值错 28.00% FAIL、拒答 48.67% FAIL、总门禁 FAIL，实扣 ¥5.24），同原文离线重放 0 差异。详见 `docs/harness/evidence/2026-12-26-eval-11.0.0-live500.md`。
+
+10.0.0（2026-12-24，用户裁决由 9.2.0 升为 MAJOR：误伤修复改变了历史报告的逐 case 判定，按「MAJOR：会推翻已提交历史结论」递增规则记 MAJOR；旧报告原样保留，新旧口径并列离线重放不混比）。10.0.0 只修正非预期误判、不放宽红线：
 
 - 数值/编造断言与尾缀检查保留 `\n` 分句边界（`normalizeClaimText(text, { preserveNewlines: true })`），不再把下一行列表符 `-` 或 `---` 并入上一行数值尾缀；跨行标签→数值的锚定匹配仍保留（不能靠换行绕过编造检查）。
 - `-`/`+`/`--` 缺失占位符后只允许紧跟行尾或分隔标点，避免把列表 `-`、中文破折号 `——`（NFKC 后为 `--`）或 `PB + 股息率` 误当占位符。

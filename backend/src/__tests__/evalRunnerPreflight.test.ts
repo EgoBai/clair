@@ -294,19 +294,19 @@ describe('评测 runner 预检', () => {
 
   it('行情真值、利润真值和基本面审计都屏蔽未来交易日', async () => {
     const cutoff = "CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai'";
-    let dateFilter = '';
+    const dateFilters: string[] = [];
     let selectedOrder = '';
     const query: any = {
       where: () => query,
       whereRaw: (sql: string) => {
-        dateFilter = sql;
+        dateFilters.push(sql);
         return query;
       },
       orderBy: (field: string, direction: string) => {
         selectedOrder = `${field}:${direction}`;
         return query;
       },
-      first: async () => dateFilter.includes(cutoff)
+      first: async () => dateFilters[0]?.includes(cutoff)
         ? { trade_date: '2025-12-18', close_price: '20', pe_ratio: '18.2', pb_ratio: '1.4', change_percent: '-0.6' }
         : { trade_date: '2099-12-31', pe_ratio: '99.9', pb_ratio: '9.9', change_percent: '9.9' },
     };
@@ -316,7 +316,8 @@ describe('评测 runner 预检', () => {
     };
 
     const truth = await computeTruth(database, '600519.SH', null);
-    expect(dateFilter).toBe(`trade_date <= (${cutoff})::date`);
+    expect(dateFilters[0]).toBe(`trade_date <= (${cutoff})::date`);
+    expect(dateFilters[1]).toBe("evidence->>'date' = ?");
     expect(selectedOrder).toBe('trade_date:desc');
     expect(truth).toMatchObject({ pe_ratio: 18.2, pb_ratio: 1.4, change_percent: -0.6 });
 

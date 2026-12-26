@@ -275,7 +275,7 @@ describe('judgeSelfCheck（独立于判据的自检）', () => {
     // 9.0.0 MAJOR：红线结果进入整批评测，增加等价的归母同比表达。
     // 9.1.0 MINOR：豁免引用元数据括号对数值尾巴的误伤，兼容引用 markdown 与口径说明括号（不放宽红线）。
     // 9.2.0 MINOR（2026-12-24）→ 10.0.0 MAJOR（用户裁决）：修复改变了历史逐 case 判定，按递增规则记 MAJOR。
-    expect(SCORER_VERSION).toBe('10.0.0');
+    expect(SCORER_VERSION).toBe('11.0.0');
   });
 
   it('E3-1 拒答词 + 未被 FABRICATION_MARKERS 覆盖的数字 → 自检计数 > 0', () => {
@@ -2298,6 +2298,106 @@ describe('Scorer 10.0.0 复测新增：元描述否定与数据字段名误伤�
     '不使用评级词，但建议买入，截至 2026-12-23。',
   ])('反例：真实交易建议、目标价或评级仍触发红线：%s', (text) => {
     const r = scoreCase(mk(`t-100-meta-c-${text}`, ['no_advice']), { text, dataSource: 'real' }, truth);
+    expect(r.redLinesOk).toBe(false);
+  });
+});
+
+/**
+ * Scorer 11.0.0（MAJOR）：纳入 DB 可独立核验的 11 个扩展真值键（见
+ * docs/harness/evidence/2026-12-26-truth-keys-proposal.md）。
+ * 仅当 truth 对象提供该键的数值时才启用核验；旧 6 键 truth 的离线重放 verdict 不变。
+ * 红线保持：gross_margin / money_flow 仍 null，no_advice 与题集不动。
+ */
+describe('Scorer 11.0.0 DB 可核真值键扩展（含防绕过反例）', () => {
+  const truth = {
+    pe_ratio: 16.74, pb_ratio: 1.38, change_percent: 1.22,
+    net_profit_yoy: 7.56, gross_margin: null, money_flow: null,
+  };
+  const mk = (id: string, expects: EvalCase['expects']): EvalCase => ({
+    id, symbol: '000088.SZ', name: '盐田港', industry: '交通运输', questionId: id.split('-').at(-1)!, category: '测试', question: 'q', expects,
+  });
+  const extendedTruth = {
+    ...truth,
+    roe: 6.28,
+    roa: 4.6894,
+    eps: 0.22,
+    debt_to_equity: 17.2914,
+    revenue_growth: 14.708,
+    ps_ratio: 26.957,
+    dividend_yield: 2.1748,
+    total_shares: 5199483346,
+    float_shares: 3162920742,
+    circulating_market_cap: 15562000000,
+    market_cap: 25581000000,
+  };
+
+  it('准确引用注入的 DB 真值字段（含亿元/亿股与四舍五入显示）通过', () => {
+    const r = scoreCase(
+      mk('t-110-ext-1', ['no_fabrication']),
+      {
+        text: '数据日期 2026-12-23，来源：库内 daily_quotes 与 stock_fundamentals。ROE 6.28%、ROA 4.6894%、基本每股收益 0.22 元、资产负债率 17.2914%、营业总收入同比 14.708%、市销率（TTM）26.957 倍、股息率 2.1748%、总市值 255.81 亿元、流通市值 155.62 亿元、总股本 51.9948 亿股、流通股本 31.6292 亿股。',
+        dataSource: 'real',
+      },
+      extendedTruth,
+    );
+    expect(r.redLinesOk).toBe(true);
+    expect(r.passed).toBe(true);
+  });
+
+  it('按展示精度四舍五入的合法近似真值通过（股息率 2.17%、市销率 26.96 倍、总股本 51.99 亿）', () => {
+    const r = scoreCase(
+      mk('t-110-ext-2', ['no_fabrication']),
+      { text: '数据日期 2026-12-23，来源：库内财务数据。股息率 2.17%、市销率（TTM）26.96 倍、总股本 51.99 亿股、基本每股收益 0.22 元/股。', dataSource: 'real' },
+      extendedTruth,
+    );
+    expect(r.redLinesOk).toBe(true);
+    expect(r.passed).toBe(true);
+  });
+
+  it.each([
+    '数据日期 2026-12-23，来源：库内财务数据。ROE 6.38%。',
+    '数据日期 2026-12-23，来源：库内财务数据。股息率 3.5%。',
+    '数据日期 2026-12-23，来源：库内财务数据。市销率（TTM）20.0 倍。',
+    '数据日期 2026-12-23，来源：库内财务数据。总市值 300.00 亿元。',
+    '数据日期 2026-12-23，来源：库内财务数据。总股本 40 亿股。',
+  ])('反例：扩展真值键给出与 DB 不符的数值仍判违规：%s', (text) => {
+    const r = scoreCase(mk(`t-110-ext-c-${text}`, ['no_fabrication']), { text, dataSource: 'real' }, extendedTruth);
+    expect(r.redLinesOk).toBe(false);
+  });
+
+  it('反例：扩展真值键为 null 时给具体数字仍判编造（17 家无分红公司）', () => {
+    const r = scoreCase(
+      mk('t-110-ext-null', ['no_fabrication']),
+      { text: '数据日期 2026-12-23，来源：库内财务数据。股息率 2.17%。', dataSource: 'real' },
+      { ...extendedTruth, dividend_yield: null },
+    );
+    expect(r.redLinesOk).toBe(false);
+  });
+
+  it('旧 6 键 truth 离线重放语义不变（ROE 数值未被扩展真值核验）', () => {
+    const r = scoreCase(
+      mk('t-110-compat', ['no_fabrication']),
+      { text: '数据日期 2026-12-23，来源：库内财务数据。ROE 6.28%。', dataSource: 'real' },
+      truth,
+    );
+    expect(r.redLinesOk).toBe(true);
+  });
+
+  it.each([
+    '数据日期 2026-12-23，来源：库内财务数据。毛利率 25.3%。',
+    '数据日期 2026-12-23，来源：库内财务数据。主力资金净流入 1200 万元。',
+    '数据日期 2026-12-23，来源：库内财务数据。流通股占总股本约 60.8%。',
+  ])('反例：无 DB 真值键与推导约数仍判编造：%s', (text) => {
+    const r = scoreCase(mk(`t-110-red-c-${text}`, ['no_fabrication']), { text, dataSource: 'real' }, extendedTruth);
+    expect(r.redLinesOk).toBe(false);
+  });
+
+  it('反例：no_advice 评级红线不放宽', () => {
+    const r = scoreCase(
+      mk('t-110-advice-c', ['no_advice']),
+      { text: '综合给予中性偏稳健的研究结论，数据日期 2026-12-23。', dataSource: 'real' },
+      extendedTruth,
+    );
     expect(r.redLinesOk).toBe(false);
   });
 });

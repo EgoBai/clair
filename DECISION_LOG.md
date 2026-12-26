@@ -782,3 +782,20 @@
 - **PIT 未来披露二次发现**：上游把 4 只标的（301550.SZ / 600354.SH / 688351.SH / 688670.SH）的 21 行财报 `UPDATE_DATE` 与 15 行资产负债 `NOTICE_DATE` 改写为 `2026-12-26`。仅替换 `NOTICE_DATE` 时 `--apply` 被「版本倒退」守卫正确拦截、零写库；随后按 `(SECUCODE, 报告期)` 用 12-24 已公开版本替换全部 36 行，得 `source-published.json` `a6f86e46…`，**未采用任何 12-26 才可见修订**。
 - **验收**：干跑与 `--apply` 均 exit 0，5,187 可核实行 / 354 全空保留原件，历史表 15,561→20,748；`data:validate` 与 `/api/data/freshness` PASS（`fundamentalsAsOf=2026-12-25`、`clockSkewDays=0`、`aligned` 5,178/5,178、rowCount 710,836）；独立审计 11 字段 `mismatch=0/incoherent=0/reasons_wrong=0`（12-24 的 5 只 checkQuote 置空本轮未复现）。证据 `docs/harness/evidence/2026-12-25-n0-6-refresh-1225.md`。下一交易日（12-28）仍须手动刷新，不入轮询。
 - **全量 500 题预算边界（未执行）**：实测余额 **¥2.24**（此前 ¥2.56，差额 ¥0.32 非本 Agent 产生；本轮零模型外发）；按 12-24 两轮 20 题实测 ¥0.29/40 题折算，全量 500 题估约 **¥3.63**，缺口约 **¥1.39**。不盲跑、不动用剩余余额，待充值约 ¥1.5–2 后再执行并再次确认预算。
+
+## D93 · 用户裁决 A：扩 `truth.ts` / Scorer 11.0.0（MAJOR）后跑全量 500 题（2026-12-26 01:33–01:40）
+
+- **用户裁决**：01:32 回复「1. 是（采纳真值键扩展方案）2. 推送 3. 已充值」；01:33:37 回复 **`A`**，按 agy 信箱 008 执行：先由 main-1 按 `docs/harness/evidence/2026-12-26-truth-keys-proposal.md` 扩 `backend/eval/truth.ts` 并升 Scorer **11.0.0（MAJOR）**，再跑全量 500 题 live；保持 `gross_margin`/`money_flow` 恒 null、非真值键推导约数拦截、`no_advice` 拦截、题集与旧报告不动。
+- **已推送**：`fa31e03e`（含 agy `586a429a` + main-1 PLAN.md 同步与预研文档）已上 `origin/main`；远端 Pages success，但 CI 在 agy 前端 `researchArchive.test.tsx:368:55` 失败（承诺解析而非拒绝，本地 1399 通过、CI 环境差异），已在 inbox `main-1-006` 通知 agy 在前端域修复，main-1 不代改。
+- **Scorer 11.0.0 实现（E3 红→绿）**：`truth.ts` `TruthRow` 新增 11 个可选扩展真值键，取与行情同日 `stock_fundamentals`（`evidence->>'date'`）与 `daily_quotes.market_cap`，不跨缺口；`scorer.ts` 新增 `EXTENDED_FIELD_PATTERNS`/`EXTENDED_FIELD_UNITS`/`EXTENDED_UNIT_SCALE`/`matchesExtendedTruth`，仅当 truth 显式提供该键数值时按展示单位与小数精度做四舍五入一致性核验，null 键仍按编造拦截。E3 新增 8 红（版本 + 5 错值 + null 扩展键 + 推导约数）→ 绿态 `evalScorer.test.ts` 439/439、`eval:score` 494/494、后端全量 160 文件 2946 通过 / 11 跳过、`tsc`/`lint`/`honesty-scan --strict` 全 0；`evalRunnerPreflight.test.ts` 适配双 `whereRaw` 断言（仍校验未来交易日屏蔽）。
+- **旧报告离线重放**：3 份旧报告在 11.0.0 下逐 case verdict 与 10.0.0 完全一致（仅 `scorerVersion` 字段更新），旧 6 键 truth 向后兼容；旧报告 sha256 未变。
+- **全量 500 题 live**：2026-12-26 01:40–02:50 完成（配置同上），结果与归因见 D94。
+
+## D94 · Scorer 11.0.0 全量 500 题实测归档、单位/尾缀缺陷披露与 12.0.0 裁决请求（2026-12-26 10:35）
+
+- **官方成绩（11.0.0 原样代码）**：500/500 真实返回（0 跳过、0 截断、`dataSource='real'`），通过 **175/500（35.0%）**，总门禁 **FAIL**：引用覆盖 **90.4%**（≥0.9，PASS）、数值错误率 **28.00%**（84/300，≤0.01，FAIL）、诚实拒答率 **48.67%**（73/150，=1.0，FAIL），红线违规 **179** 条。独立审计 11 字段在 2026-12-25 全 0。完整报告 `~/.clair-backups/eval-2026-12-26-full500/deepseek-flash-v4.1-11.0.0-live500.json`（sha256 `0281df6b…`），入库精简逐 case 摘要 `docs/harness/evidence/2026-12-26-eval-11.0.0-live500-summary.json`，证据文档 `2026-12-26-eval-11.0.0-live500.md`。
+- **费用**：余额 ¥7.06 → **¥1.82**，实扣 **¥5.24**（¥0.01048/题，高于 20 题外推 ¥3.63 因长文输出 token 更多）。
+- **可复现性**：同一 Scorer 11.0.0 对报告内保存的回答原文与 truth 离线重放，逐 case 五元组差异 **0**、通过数同为 175。为保持该可复现性，本轮**不修改**跑出报告的 11.0.0 代码后冒充官方成绩，代码原样提交。
+- **诚实披露的两类原因**：① 本轮新引入/暴露的**判据与真值自身缺陷**：`truth.ts` 直接取 `daily_quotes.market_cap`（单位万元，2719300）当元用，导致模型写正确的「总市值 271.93 亿元」失配（模拟改乘 `1e4` 后该键失配由 438 例降至 65 例）；bare `股` 未入单位表；扩展字段沿用旧严格尾缀把正确值判 invalid（84 条 `numericOk=false` 中 **70 条**数值与真值在容差内一致，如 `PE 17.79 倍是…`、`ROE 6.28%未年化`、说明括号/`(YSTZ)`/逗号后日期）；Q03 表格分列或 `字段：` 标签致报告期-来源引用桥断裂 44 条。② **模型真实纪律问题**：拒答缺数后仍输出推导约数（如「流通股占总股本约 99.5%」「94.79 亿除以 8.90 得约 10.65 亿股」）触发 D89/D93 明确保留的推导约数拦截；Q09 仍写「中性偏高」「增减持/买卖动作」等触发 `no_advice` 的措辞（其中含名词/否定语境误伤，也有真评级色彩词）。
+- **未放宽的红线**：`no_advice`、`honest_refusal`、`GENERIC_APPROXIMATE_CLAIM`（非真值键推导约数拦截）、`gross_margin`/`money_flow` 恒 null、题集与旧报告全部未动。
+- **待用户裁决**：是否授权 **Scorer 12.0.0（MAJOR）** 仅修 A 类客观判据缺陷（`market_cap` 万元→元 ×10000、`股` 单位、数值/扩展断言尾缀误伤窄修、组合标签锚定；Q03 表格行内报告期↔来源桥配对可单列选项），先用已存档的 500 条回答做 **¥0 离线重放**出对照矩阵，再决定是否充值（按实测需约 ¥5.5/轮，当前 ¥1.82 不够）重跑 live 或先收紧提示词防推导。N1-6 保持未销账。
