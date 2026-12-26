@@ -27,7 +27,8 @@ import {
 import { THEME, GOLD } from '../styles/theme-constants';
 import logger from '../utils/logger';
 import { readResponseStatus, statusFromFailure } from '../services/apiGateway';
-import { type ApiStatus } from '../utils/apiStatus';
+import { readDataSource, type ApiStatus } from '../utils/apiStatus';
+import { statusToDataSource, useSyncPageDataSource } from '../utils/pageDataSource';
 import { ApiStatusNotice } from '../components/Common/ApiStatusNotice';
 import {
   summarizeNorthboundFlow, generateNorthboundSignals,
@@ -146,6 +147,7 @@ const NorthBoundPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   /** `/api/north-bound/overview` 的取数形态：未部署 / 数据不可得 / 请求失败 */
   const [overviewStatus, setOverviewStatus] = useState<ApiStatus | null>(null);
+  useSyncPageDataSource(loading ? null : statusToDataSource(overviewStatus));
   const NB_ENDPOINT = '/api/north-bound/overview';
 
   useEffect(() => {
@@ -166,6 +168,11 @@ const NorthBoundPage: React.FC = () => {
       })
       .then((json) => {
         if (!json) return;
+        if (readDataSource(json) === 'unavailable') {
+          setOverviewStatus({ kind: 'unavailable', reason: json?.message });
+          return;
+        }
+        setOverviewStatus({ kind: 'ok' });
         const d = json?.data || {};
         setNorthboundFlows(Array.isArray(d.flows) ? d.flows : []);
         // 主数据源：真实成交额（语义无歧义，不受净买额停披露影响）

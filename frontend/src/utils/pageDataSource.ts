@@ -1,3 +1,6 @@
+import { useEffect } from 'react';
+import type { ApiStatus } from './apiStatus';
+
 /**
  * 页面数据可用性广播 —— 单一真源
  *
@@ -26,4 +29,21 @@ export function subscribePageDataSource(listener: Listener): () => void {
   return () => {
     listeners.delete(listener);
   };
+}
+
+/** 将 ApiStatus 归一为 AI 浮窗可消费的 dataSource 字符串。 */
+export function statusToDataSource(
+  status: Pick<ApiStatus, 'kind'> | null | undefined,
+): string | null {
+  if (!status) return null;
+  return status.kind === 'ok' ? 'real' : 'unavailable';
+}
+
+/** 在页面组件生命周期内自动同步并卸载清理 dataSource 广播；传 undefined 时不干预（供父容器让位于子面板）。 */
+export function useSyncPageDataSource(source: string | null | undefined): void {
+  useEffect(() => {
+    if (source === undefined) return;
+    setPageDataSource(source);
+    return () => setPageDataSource(null);
+  }, [source]);
 }

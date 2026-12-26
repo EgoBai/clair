@@ -22,6 +22,10 @@ import {
 import { apiService } from '../services/api';
 import { formatNumber, formatChangePercent, formatTurnover } from '../utils/formatters';
 import { LoadingStateDetail, EmptyState, ErrorState } from '../components/Common/StateComponents';
+import { ApiStatusNotice } from '../components/Common/ApiStatusNotice';
+import { type ApiStatus, readDataSource } from '../utils/apiStatus';
+import { statusFromFailure } from '../services/apiGateway';
+import { statusToDataSource, useSyncPageDataSource } from '../utils/pageDataSource';
 
 const { Title, Text } = Typography;
 
@@ -74,7 +78,7 @@ interface Portfolio {
 
 // ==================== 颜色 ====================
 
-const PIE_COLORS = ['#3B82F6', '#EF4444', '#22C55E', '#F59E0B', '#8B5CF6', '#EC4899', '#06B6D4', '#84CC16', '#F97316', '#6B7280'];
+const PIE_COLORS = ['#3B82F6', '#F97316', '#14B8A6', '#F59E0B', '#8B5CF6', '#EC4899', '#06B6D4', '#84CC16', '#6366F1', '#6B7280'];
 
 // ==================== 组件 ====================
 
@@ -88,6 +92,9 @@ function PortfolioPage() {
   const [risk, setRisk] = useState<PortfolioRisk | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [loadStatus, setLoadStatus] = useState<ApiStatus | null>(null);
+  const [dataSourceState, setDataSourceState] = useState<string | null>(null);
+  useSyncPageDataSource(loading ? null : (dataSourceState ?? statusToDataSource(loadStatus)));
   const [creating, setCreating] = useState(false);
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [editModalOpen, setEditModalOpen] = useState(false);
@@ -100,13 +107,24 @@ function PortfolioPage() {
     const current = ++loadingId.current;
     setLoading(true);
     setError(null);
+    setLoadStatus(null);
     try {
       // 先获取列表
       const listRes = await apiService.getPortfolios();
       if (current !== loadingId.current || owner !== accountId()) return;
+      const listDs = readDataSource(listRes);
       if (!listRes.success) {
         setPortfolio(null);
+        setLoadStatus({ kind: listDs === 'unavailable' ? 'unavailable' : 'failed', reason: '后端返回 success=false' });
+        setDataSourceState(listDs ?? 'unavailable');
         setError('投资组合加载失败：后端返回 success=false');
+        return;
+      }
+      if (listDs === 'unavailable') {
+        setPortfolio(null);
+        setRisk(null);
+        setLoadStatus({ kind: 'unavailable', reason: '投资组合数据源暂不可用' });
+        setDataSourceState('unavailable');
         return;
       }
       const listData = listRes.data as { portfolios?: Portfolio[] };
@@ -116,12 +134,16 @@ function PortfolioPage() {
         // 真实接口返回空组合 → 如实置空；这是「没有组合」，不是接口失败
         setPortfolio(null);
         setRisk(null);
+        setLoadStatus({ kind: 'ok' });
+        setDataSourceState(listDs ?? 'real');
         return;
       }
       const detailRes = await apiService.getPortfolio(list[0].id);
       if (current !== loadingId.current || owner !== accountId()) return;
       if (!detailRes.success || !detailRes.data) {
         setPortfolio(null);
+        setLoadStatus({ kind: 'failed', reason: '组合详情接口未返回数据' });
+        setDataSourceState('unavailable');
         setError('投资组合加载失败：组合详情接口未返回数据');
         return;
       }
@@ -129,6 +151,8 @@ function PortfolioPage() {
       if (detail.id !== list[0].id || !detail.revision || !Array.isArray(detail.positions))
         throw Error('组合标识、版本或持仓缺失，请刷新核对');
       setPortfolio(detail);
+      setLoadStatus({ kind: 'ok' });
+      setDataSourceState(readDataSource(detailRes) ?? listDs ?? 'real');
       try {
         const riskRes = await apiService.getPortfolioRisk();
         if (current === loadingId.current && owner === accountId()) setRisk(riskRes as PortfolioRisk);
@@ -140,6 +164,8 @@ function PortfolioPage() {
       // 接口失败要区分于「空组合」：失败显示错误态与原因，不伪装成未接入/无数据
       setPortfolio(null);
       setRisk(null);
+      setLoadStatus(statusFromFailure(err, '/api/portfolios'));
+      setDataSourceState('unavailable');
       const reason = err instanceof Error && err.message ? err.message : '后端接口不可用';
       setError(`投资组合加载失败：${reason}`);
     } finally {
@@ -251,7 +277,7 @@ function PortfolioPage() {
       width: 120,
       render: (_: unknown, r: Position) => r.profit == null || r.profitPercent == null ? '—' : (
         <Space direction="vertical" size={0}>
-          <Text style={{ color: r.profit >= 0 ? '#EF4444' : '#22C55E' }}>
+          <Text style={{ color: r.profit >= 0 ? 'var(--color-up)' : 'var(--color-down)' }}>
             {r.profit >= 0 ? '+' : ''}{r.profit.toFixed(2)}
           </Text>
           <Tag color={r.profitPercent >= 0 ? 'red' : 'green'} style={{ fontSize: 11 }}>
@@ -319,6 +345,7 @@ function PortfolioPage() {
         <WalletOutlined style={{ marginRight: 8 }} />
         投资组合
       </Title>
+      <ApiStatusNotice status={loadStatus} moduleName="投资组合" onRetry={loadPortfolio} style={{ marginBottom: 12 }} />
 
       {error ? (
         <Card>
@@ -396,7 +423,7 @@ function PortfolioPage() {
                   value={portfolio.totalProfit}
                   prefix={portfolio.totalProfit >= 0 ? '+' : ''}
                   formatter={(v) => String(Number(v).toLocaleString())}
-                  valueStyle={{ color: portfolio.totalProfit >= 0 ? '#EF4444' : '#22C55E' }}
+                  valueStyle={{ color: portfolio.totalProfit >= 0 ? 'var(--color-up)' : 'var(--color-down)' }}
                   suffix="元"
                 />
                 )}
@@ -411,7 +438,7 @@ function PortfolioPage() {
                   precision={2}
                   suffix="%"
                   prefix={portfolio.totalProfitPercent >= 0 ? <RiseOutlined /> : <FallOutlined />}
-                  valueStyle={{ color: portfolio.totalProfitPercent >= 0 ? '#EF4444' : '#22C55E' }}
+                  valueStyle={{ color: portfolio.totalProfitPercent >= 0 ? 'var(--color-up)' : 'var(--color-down)' }}
                 />
                 )}
               </Card>
@@ -468,7 +495,7 @@ function PortfolioPage() {
                         </Pie>
                         <RTooltip
                           formatter={(value, name, props) => [
-                            `${value ?? 0}% (¥${(props as { payload?: { amount?: number } })?.payload?.amount?.toLocaleString()})`,
+                            `${value == null ? '—' : `${value}%`} (¥${(props as { payload?: { amount?: number } })?.payload?.amount?.toLocaleString() ?? '—'})`,
                             name,
                           ]}
                         />

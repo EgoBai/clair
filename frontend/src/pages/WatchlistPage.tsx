@@ -25,6 +25,8 @@ import {
 import { useWatchlistGroups } from '../hooks/useWatchlistGroups';
 import { toast } from '../components/ui/toast';
 import { apiFetch } from '../utils/api';
+import { readDataSource } from '../utils/apiStatus';
+import { useSyncPageDataSource } from '../utils/pageDataSource';
 import {
   fetchAlertsForSymbols,
   describeAlertsOutcome,
@@ -552,6 +554,10 @@ const WatchlistPage: React.FC = () => {
   const symbols = useMemo(() => currentGroup?.stocks?.map(s => s.symbol) || [], [currentGroup]);
   const totalCount = useMemo(() => groups.reduce((s, g) => s + g.stocks.length, 0), [groups]);
 
+  useSyncPageDataSource(
+    quotesLoading ? null : quotesNotice ? 'unavailable' : symbols.length === 0 ? null : Object.keys(quotes).length > 0 ? 'real' : null,
+  );
+
   /* ─── Stats ─── */
   const stats = useMemo(() => {
     const qValues = Object.values(quotes);
@@ -576,8 +582,8 @@ const WatchlistPage: React.FC = () => {
         body: JSON.stringify({ symbols }),
       });
       const data = await resp.json();
-      // HTTP 200 但业务失败同样是「没取到行情」，不能伪装成空态。
-      if (!data?.success) {
+      // HTTP 200 但业务失败或后端标 unavailable 同样是「没取到行情」，不能伪装成空态。
+      if (!data?.success || readDataSource(data) === 'unavailable') {
         setQuotes({});
         setQuotesNotice(QUOTES_FETCH_FAILED_NOTICE);
         return;

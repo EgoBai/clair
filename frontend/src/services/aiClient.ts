@@ -274,7 +274,7 @@ export function analyzeMarket(): Promise<ChatResult> {
 }
 
 export function diagnoseStock(symbol: string): Promise<ChatResult> {
-  return requestAiText(`/api/ai/diagnose/${symbol}`, { method: 'GET' }, 'diagnosis');
+  return requestAiText(`/api/ai/diagnose-llm/${symbol}`, { method: 'GET' }, 'diagnosis');
 }
 
 export function getDailyBriefing(): Promise<ChatResult> {

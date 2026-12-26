@@ -13,7 +13,6 @@
  */
 
 import { NextFunction, Request, Response, Router } from 'express';
-import { randomBytes } from 'crypto';
 import bcrypt from 'bcryptjs';
 import {
   signAccessToken,
@@ -297,18 +296,6 @@ interface UserAction {
   userAgent?: string;
 }
 
-// ===== 会话管理 =====
-
-interface Session {
-  token: string;
-  userId: string;
-  createdAt: string;
-  expiresAt: string;
-  ip: string;
-  userAgent: string;
-  lastActiveAt: string;
-}
-
 // ===== 登录尝试限流 =====
 
 interface LoginAttempt {
@@ -321,13 +308,10 @@ interface LoginAttempt {
 /**
  * 进程内易失态：
  * - `users`: **仅**内存降级模式下的用户存储（PG 模式下不读写；保留导出以兼容旧引用方）
- * - `tokens`: legacy 随机 token → userId（登录令牌不做落库，重启失效）
  * - `actionHistory`: 操作历史（无库模式的临时副本）
  * - `loginAttempts`: 仅类型/常量保留（实际限流由 middleware/rateLimit 按 IP 计数）
  */
 const users = new Map<string, User>();
-const tokens = new Map<string, string>();
-const sessions = new Map<string, Session>();
 const actionHistory = new Map<string, UserAction[]>();
 async function loadActivity(userId: string) {
   const asset = await readAsset(userId,'activity');
@@ -367,10 +351,6 @@ async function verifyPassword(password: string, hash?: string): Promise<boolean>
     return false;
   }
   return bcrypt.compare(password, hash);
-}
-
-function generateToken(): string {
-  return randomBytes(32).toString('hex');
 }
 
 /**
@@ -418,20 +398,12 @@ interface AuthenticatedRequest extends Request {
 }
 
 /**
- * 认证中间件：接受两种令牌
- * 1. 登录/注册返回的 legacy 随机 token（存于进程内 `tokens` Map，重启失效）；
- * 2. JWT accessToken（signAccessToken 签发，无状态校验签名/有效期/撤销表）。
+ * 认证中间件：统一只接受 JWT accessToken（signAccessToken 签发，校验签名/有效期/撤销表）。
  */
 function authMiddleware(req: Request, res: Response, next: NextFunction) {
   const token = req.headers.authorization?.replace('Bearer ', '');
-  let userId: string | undefined;
-  if (token) {
-    userId = tokens.get(token);
-    if (!userId) {
-      const payload = verifyAccessToken(token);
-      if (payload?.sub) userId = payload.sub;
-    }
-  }
+  const payload = token ? verifyAccessToken(token) : null;
+  const userId = payload?.sub;
   if (!token || !userId) {
     return res.status(401).json({ success: false, message: '未登录' });
   }
@@ -483,7 +455,6 @@ router.post('/user/register', registerRateLimit, async (req: Request, res: Respo
     }
 
     const userId = `user_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    const token = generateToken();
     const now = new Date().toISOString();
 
     const user: User = {
@@ -514,7 +485,6 @@ router.post('/user/register', registerRateLimit, async (req: Request, res: Respo
         return generateRefreshToken(userId, email || '', trx);
       });
     }
-    tokens.set(token, userId);
     actionHistory.set(userId, []);
 
     sendHonest(
@@ -529,7 +499,7 @@ router.post('/user/register', registerRateLimit, async (req: Request, res: Respo
           status: user.status,
           createdAt: user.createdAt,
         },
-        token,                  // 旧格式兼容
+        token: accessToken,     // 旧字段名兼容，值为统一 JWT accessToken
         accessToken,            // JWT 访问令牌
         refreshToken,           // 刷新令牌
         expiresIn: 900,
@@ -631,10 +601,6 @@ router.post('/user/login', loginRateLimit, async (req: Request, res: Response) =
     foundUser.failedLoginAttempts = 0;
     foundUser.lockedUntil = undefined;
 
-    // 生成本地 token（旧格式兼容）
-    const token = generateToken();
-    tokens.set(token, foundUser.id);
-
     // 对敏感字段脱敏再返回
     const safeUser = {
       id: foundUser.id,
@@ -654,7 +620,7 @@ router.post('/user/login', loginRateLimit, async (req: Request, res: Response) =
       'real',
       {
         user: safeUser,
-        token,                  // 旧格式兼容
+        token: accessToken,     // 旧字段名兼容，值为统一 JWT accessToken
         accessToken,            // JWT 访问令牌
         refreshToken,           // 刷新令牌
         expiresIn: 900,         // 15分钟（秒）
@@ -822,10 +788,9 @@ router.get('/user/history', authMiddleware, async (req: Request, res: Response) 
 router.post('/user/logout', authMiddleware, async (req: Request, res: Response) => {
   const token = req.headers.authorization?.replace('Bearer ', '');
   try {
-    // 若为 JWT accessToken，先按 jti 写撤销记录（持久化模式下落库），再删旧格式令牌
+    // 按 jti 写入撤销记录（持久化模式下落库），所有 JWT 统一由 middleware/auth.ts 校验
     const payload = token ? verifyAccessToken(token) : null;
     if (payload?.jti) await revokeToken(payload.jti, payload.exp ? payload.exp * 1000 : undefined);
-    if (token) tokens.delete(token);
   } catch (error) {
     console.error('登出失败:', error);
     return sendUnavailable(res, 503, '登出记录未能保存，请稍后重试');
@@ -833,5 +798,5 @@ router.post('/user/logout', authMiddleware, async (req: Request, res: Response) 
   sendHonest(res, 'real', { message: '已登出' }, 200, { message: '已登出' });
 });
 
-export { authMiddleware, users, tokens };
+export { authMiddleware, users };
 export default router;

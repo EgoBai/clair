@@ -17,8 +17,9 @@ import {
 } from '@ant-design/icons';
 import { apiFetch } from '../utils/api';
 import { statusFromFailure } from '../services/apiGateway';
-import { type ApiStatus } from '../utils/apiStatus';
+import { readDataSource, type ApiStatus } from '../utils/apiStatus';
 import { ApiStatusNotice } from '../components/Common/ApiStatusNotice';
+import { statusToDataSource, useSyncPageDataSource } from '../utils/pageDataSource';
 import { useGamificationStore } from '../store/useGamificationStore';
 // RangePicker 弹层（portal 到 body）的暗色适配，避免在深色页面弹出白底日历
 import '../styles/antd-picker-dark.css';
@@ -78,6 +79,7 @@ const BacktestPage: React.FC = () => {
   const [error, setError] = useState('');
   /** `/api/backtest/run` 的失败形态：未部署 / 数据不足 / 真失败 */
   const [runStatus, setRunStatus] = useState<ApiStatus | null>(null);
+  useSyncPageDataSource(loading ? null : statusToDataSource(runStatus));
 
   /**
    * 区间前置校验 — 返回错误文案，null 表示通过。
@@ -142,8 +144,17 @@ const BacktestPage: React.FC = () => {
       // 区间披露字段由后端附在 data 内（实测确认）；data ?? 顶层 兼容其它摆放方式
       const payload = (data.data ?? data) as BacktestResult;
 
+      if (readDataSource(data) === 'unavailable') {
+        const reason = data.details || data.error || data.message || '回测数据源暂不可用';
+        setResult(null);
+        setError(reason);
+        setRunStatus({ kind: 'unavailable', reason });
+        return;
+      }
+
       if (data.success && payload) {
         setResult(payload);
+        setRunStatus({ kind: 'ok' });
         return;
       }
 

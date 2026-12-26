@@ -14,6 +14,7 @@ import { ScreenEvidence, ScreenCoverage, type ScreenInfo } from '../components/S
 import type { FundamentalEvidence } from '@shared/fundamentals';
 import { apiFetch } from '../utils/api';
 import { ApiStatusNotice } from '../components/Common/ApiStatusNotice';
+import { useSyncPageDataSource } from '../utils/pageDataSource';
 import { classifyAiResponse } from '../utils/aiResponse';
 import { Card, Button, Tag, Table, Empty, Skeleton, Typography, message, Space, Tooltip } from 'antd';
 import {
@@ -838,6 +839,11 @@ const ScreenerPage: React.FC = () => {
   const showSkeleton = templateId
     ? templateLoading && templateStocks === null
     : loading && stocks.length === 0;
+
+  const screenerPageDs = templateId
+    ? (templateLoading ? null : templateError ? 'unavailable' : honesty.dataSource)
+    : (loading ? null : stocks.length > 0 ? 'real' : 'unavailable');
+  useSyncPageDataSource(screenerPageDs);
 
   const activeStrategyObj = activeStrategy ? STRATEGY_TEMPLATES.find(s => s.id === activeStrategy) : null;
   const activeMetricLabels = activeMetrics.map(mid => FILTER_METRICS.find(fm => fm.id === mid)?.name).filter(Boolean);

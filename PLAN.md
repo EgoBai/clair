@@ -114,6 +114,21 @@
 - 多 Agent 依 D83 平等协作。按任务约定文件域和验收，逐次安排集成者。推送后根据实际触发的工作流核对 CI。详情见 [协作约定](docs/harness/CO-AGENT-CONTRACT.md)。
 - 硬指标：`data:validate` 连续 5 日 PASS；后端/前端全量测试与 e2e 只升不降；评测新旧口径并列不降。
 
+## 6 周中短期主线实施计划（D95，2026-12-26 批准）
+
+> 依据 Teamwork Gate 2 `PASS` 复盘报告与用户拍板 A1–A7 设立的新执行基线。保留 N0-5、N1-6（含 `fa92eb33` 的 Scorer 12.0.0 离线重放 347/500 结论，未销账）既有进度，以下为近 6 周面向「受邀内测 SaaS → 商用衔接」的关键路径；未完成项不得销账。
+
+| 周期 | 阶段与里程碑 | 核心目标与退出条件 | 当前状态（12-26） |
+|---|---|---|---|
+| W1–W2 | **S1 数据收尾、AI 路由与鉴权单源化** | 收口 N0-5（12-28/29/30 连续观察至 5/5）；冻结通用聊天自由文本正则调优（保留 Scorer 12.0.0 客观重放基线）；修复 `app.ts` 4 组 AI 路由遮蔽（规则/LLM 分离 + 全站唯一性测试）；下线 `user.ts` 冗余内存 `tokens`/`sessions` Map | 路由遮蔽清零本地完成（待提交）；`user.ts` 本波推进中；N0-5 累计 3/5 |
+| W1–W2 | **S2 AI 边界（H7）、假演示清除与交互断点** | 移除 `aiChatFallback.ts` 假大盘演示兜底；修复 `FloatingChat` 375px 溢出/ThemeToggle 遮挡/`useMemo` 副作用/重复注入；`KnowledgeBase` 就地唤起 AI 与关联股票；封装 `useSyncPageDataSource` 扩展 H7 覆盖核心业务/研究页 | `FloatingChat`/`ChatPanel`/`KnowledgeBase` 本地完成（待提交）；H7 扩展本波推进中 |
+| W1–W2 | **S3 剩余业务页诚实门禁与色值清零** | 为剩余业务页接入 `dataSource` 三态横幅与 `ApiStatusNotice`；清零 `PortfolioPage`、`RiskCenterPage` 硬编码 `#ef4444/#22c55e` | 本波推进中 |
+| W3–W4 | **M1 统一云底座与多实例安全（A1/A6）** | 解除在线服务 `localPostgres.ts` 硬锁（保留本地脚本防误连）；`jti` 撤销与限流改共享存储；封堵 `/api/search/history` IDOR 与管理/AI 接口鉴权；CI 接入 `postgres:15`；基于既有 `backend/Dockerfile` 统一单栈部署，收缩/退役 Worker 重复逻辑 | 待启动 |
+| W3–W4 | **M2 N0-6 自动管道与安全错期降级（A2）** | 内置东财断点续传与单股级 PIT 未来披露自动回退（审计告警不整批中止），移除 Homebrew/tmp 硬编码；串联收盘后自动刷新；筛选器支持标明快照日期的 `<=3` 交易日安全降级窗口（评测严格模式仍拒错期） | 待启动 |
+| W4–W5 | **M3 研究资产 PG 云化与匿名迁移（A3）** | 新增 `009_research_assets.sql`（`thesis_cards` / 不可变 `thesis_revisions` / `research_notes`）与 API；登录弹窗引导合并匿名草稿并保留 M2 JSON 导出；`StockThesisPanel` 支持多字段证据挂接 | 待启动 |
+| W4–W6 | **M4 「公司一页纸」、分层首页与结构化 AI（A4/A5）** | `StockDetailPage` 顶部重构为「公司身份 + 4 句客观结论 + 行动条」，默认 K 线简化并折叠 `IndicatorPanel`，取消挂载 2 秒自动诊断；`DiscoverPage` 固化 30 秒简报 + 价格越界待复查；生产启用 `CONTRACT.md` 强制结构化 JSON，落地 §8.2 P0-1「一页纸 5 段摘要」与 P0-2「财报变化三句话」 | 待启动 |
+| W6 | **M5 受邀内测配额、冷启动引导与商用衔接（A6）** | 新增 AI 用量账本/日额度/成本熔断、邀请注册开关、3 步新用户引导与免责声明；正式公开收费前完成 4 项外部前置门禁（合规数据源授权、金融文案合规审查、托管 PG 备份/恢复演练、内测留存与成本验收） | 待启动 |
+
 ## 中期 · 第 3–8 周
 
 | 顺序与前置 | 工作和验收 | 不满足时 |

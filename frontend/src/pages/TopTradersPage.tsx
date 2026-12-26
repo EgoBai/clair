@@ -9,6 +9,7 @@ import logger from '../utils/logger';
 import { statusFromFailureAny } from '../services/apiGateway';
 import { type ApiStatus } from '../utils/apiStatus';
 import { ApiStatusNotice } from '../components/Common/ApiStatusNotice';
+import { statusToDataSource, useSyncPageDataSource } from '../utils/pageDataSource';
 import {
   Card, Row, Col, Statistic, Table, Tag, Typography, Space,
 } from 'antd';
@@ -39,6 +40,7 @@ const TopTradersPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   /** 取数形态：未部署 / 数据不可得 / 请求失败。三者文案不同，不容混为一谈 */
   const [loadStatus, setLoadStatus] = useState<ApiStatus | null>(null);
+  useSyncPageDataSource(loading ? null : statusToDataSource(loadStatus));
 
   useEffect(() => {
     loadData();
@@ -58,6 +60,7 @@ const TopTradersPage: React.FC = () => {
       }
       setOverview(overviewRes);
       setSeatRank(seatRes);
+      setLoadStatus({ kind: 'ok' });
     } catch (err) {
       // 数据由后端 /api/analytics/* 实时提供；接口异常或为空时如实置空，不做演示兜底
       logger.warn('龙虎榜接口不可用，已如实置空:', err);

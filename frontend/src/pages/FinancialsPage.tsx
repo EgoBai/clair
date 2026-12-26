@@ -13,6 +13,7 @@ import { ArrowUpOutlined, ArrowDownOutlined, WarningOutlined, RobotOutlined, Com
 import { computeFinancialInsight, type FinancialInsight } from '../utils/financialInsightDemo';
 import { ErrorState } from '../components/Common/StateComponents';
 import { DataSourceBadge } from '../components/discover/DataSourceIndicator';
+import { useSyncPageDataSource } from '../utils/pageDataSource';
 import {
   BarChart, Bar, LineChart, Line, PieChart, Pie, Cell,
   XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend,
@@ -126,6 +127,14 @@ export default function FinancialsPage() {
   // 部分失败原因：区分「后端返回空财报」与「请求失败」，缺失表名如实列出，不补 0
   const [loadError, setLoadError] = useState<string | null>(null);
   const [failedTables, setFailedTables] = useState<string[]>([]);
+  const financialsPageDs = loading
+    ? null
+    : !summary
+      ? 'unavailable'
+      : !summary.balanceSheet || !summary.incomeStatement || !summary.cashFlow || !summary.indicators || failedTables.length > 0
+        ? 'partial'
+        : 'real';
+  useSyncPageDataSource(financialsPageDs);
 
   const sequence=useRef(0);
   useEffect(() => {

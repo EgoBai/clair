@@ -419,7 +419,8 @@ async function resolveStockData(symbol: string): Promise<{
 // 个股诊断
 // ============================================================
 
-router.get('/ai/diagnose/:symbol', asyncHandler(async (req: Request, res: Response) => {
+// 沿用本文件 market-insight-llm 约定：避免与 ai-stock-selection 的规则版 /ai/diagnose/:symbol 冲突遮蔽
+router.get('/ai/diagnose-llm/:symbol', asyncHandler(async (req: Request, res: Response) => {
   const { symbol } = req.params;
 
   try {
@@ -499,7 +500,8 @@ router.post('/ai/strategy', asyncHandler(async (req: Request, res: Response) => 
 // 每日简报
 // ============================================================
 
-router.get('/ai/daily-briefing', asyncHandler(async (_req: Request, res: Response) => {
+// 沿用本文件 market-insight-llm 约定：避免与 daily-briefing.ts 的真实库版 /ai/daily-briefing 冲突遮蔽
+router.get('/ai/daily-briefing-llm', asyncHandler(async (_req: Request, res: Response) => {
   try {
     // TODO: 聚合多个数据源生成简报
     const briefing = await aiService.chatWithAI(

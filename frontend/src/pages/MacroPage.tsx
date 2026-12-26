@@ -17,7 +17,8 @@ import {
 import { LoadingStateDetail } from '../components/Common/StateComponents';
 import { ApiStatusNotice } from '../components/Common/ApiStatusNotice';
 import { statusFromFailure } from '../services/apiGateway';
-import type { ApiStatus } from '../utils/apiStatus';
+import { readDataSource, type ApiStatus } from '../utils/apiStatus';
+import { statusToDataSource, useSyncPageDataSource } from '../utils/pageDataSource';
 import {
   ArrowUpOutlined, ArrowDownOutlined, LineChartOutlined,
   CalendarOutlined, FundOutlined, BankOutlined,
@@ -104,6 +105,7 @@ const MacroPage: React.FC = () => {
    * 前者显示失败原因，后者只显示空态，绝不互相冒充，也不注入演示数据。
    */
   const [apiStatus, setApiStatus] = useState<ApiStatus | null>(null);
+  useSyncPageDataSource(statusToDataSource(apiStatus));
 
   useEffect(() => {
     let cancelled = false;
@@ -115,7 +117,11 @@ const MacroPage: React.FC = () => {
       })
       .then((json) => {
         if (cancelled) return;
-        setApiStatus(null);
+        if (readDataSource(json) === 'unavailable') {
+          setApiStatus({ kind: 'unavailable', reason: json?.message });
+          return;
+        }
+        setApiStatus(json?.success && json?.data ? { kind: 'ok' } : null);
         if (json?.success && json?.data) {
           setCore(json.data.core ?? []);
           setTrend24(json.data.trend24 ?? []);

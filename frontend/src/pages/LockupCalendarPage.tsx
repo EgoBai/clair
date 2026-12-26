@@ -10,6 +10,7 @@ import { readResponseStatus, statusFromFailure } from '../services/apiGateway';
 import { classifyApiResponse, type ApiStatus } from '../utils/apiStatus';
 import { EmptyState } from '../components/Common/StateComponents';
 import { ApiStatusNotice } from '../components/Common/ApiStatusNotice';
+import { statusToDataSource, useSyncPageDataSource } from '../utils/pageDataSource';
 import {
   Card, Table, Tag, Calendar, Space, Typography, Row, Col, Statistic,
   Button, Badge, Modal,
@@ -261,6 +262,7 @@ const LockupCalendarPage: React.FC = () => {
 
   /** 取数形态：未部署 / 数据不可得 / 请求失败 */
   const [loadStatus, setLoadStatus] = useState<ApiStatus | null>(null);
+  useSyncPageDataSource(statusToDataSource(loadStatus));
   /** 结构读不出来 / 请求层失败 —— 与「暂无记录」严格分开 */
   const [problem, setProblem] = useState<LockupProblem>(null);
   /** 当前查询的账期（YYYY-MM），用于空态文案说清是哪一期 */

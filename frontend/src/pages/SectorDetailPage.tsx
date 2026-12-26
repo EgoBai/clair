@@ -21,6 +21,9 @@ import {
 import { CompassOutlined, NodeIndexOutlined, ReloadOutlined,
 } from '@ant-design/icons';
 import { LoadingState } from '../components/Common/StateComponents';
+import { ApiStatusNotice } from '../components/Common/ApiStatusNotice';
+import { type ApiStatus, readDataSource } from '../utils/apiStatus';
+import { statusToDataSource, useSyncPageDataSource } from '../utils/pageDataSource';
 import { THEME } from '../styles/theme-constants';
 import { CHART_COLORS } from '../styles/chart-theme';
 
@@ -210,6 +213,19 @@ export default function SectorDetailPage() {
   const [stocksError, setStocksError] = useState<string | null>(null);
 
   const selected = sectorList.find(s => s.industry === activeIndustry) ?? null;
+  const [listUnavailable, setListUnavailable] = useState(false);
+  const [multidimUnavailable, setMultidimUnavailable] = useState(false);
+
+  const sectorStatus: ApiStatus | null = listLoading || multidimLoading
+    ? null
+    : listError
+      ? { kind: listUnavailable ? 'unavailable' : 'failed', reason: listError }
+      : multidimError
+        ? { kind: multidimUnavailable ? 'unavailable' : 'failed', reason: multidimError }
+        : (sectorList.length > 0 || multidimData)
+          ? { kind: 'ok' }
+          : null;
+  useSyncPageDataSource(statusToDataSource(sectorStatus));
 
   /* ---- 板块列表（申万一级，与 v3 引擎键一致）---- */
   useEffect(() => {
@@ -217,14 +233,19 @@ export default function SectorDetailPage() {
     (async () => {
       setListLoading(true);
       setListError(null);
+      setListUnavailable(false);
       try {
         const r = await fetch('/api/sectors/momentum', { signal: ac.signal });
         const d = await r.json();
         const list = (Array.isArray(d?.data?.sectors) ? d.data.sectors : []) as SectorMomentumItem[];
         if (ac.signal.aborted) return;
         setSectorList(list);
-        if (list.length === 0) {
+        if (readDataSource(d) === 'unavailable') {
+          setListUnavailable(true);
+          setListError('板块列表数据源暂不可用');
+        } else if (list.length === 0) {
           // 诚实红线：接口无数据如实置空，绝不注入演示数据
+          setListUnavailable(true);
           setListError('板块列表接口未返回数据');
         }
         // URL 无行业参数时选中列表首位；URL 带行业名则保持（即使不在列表，也按真实行业名请求 v3）
@@ -246,6 +267,7 @@ export default function SectorDetailPage() {
     (async () => {
       setMultidimLoading(true);
       setMultidimError(null);
+      setMultidimUnavailable(false);
       setMultidimData(null);
       try {
         const r = await fetch(`/api/sectors/${encodeURIComponent(activeIndustry)}/multidim-v3`, { signal: ac.signal });
@@ -253,7 +275,10 @@ export default function SectorDetailPage() {
         if (ac.signal.aborted) return;
         const payload = d?.data;
         const hasDims = payload && typeof payload === 'object' && payload.dimensions && typeof payload.dimensions === 'object';
-        if (r.ok && hasDims) {
+        if (readDataSource(d) === 'unavailable') {
+          setMultidimUnavailable(true);
+          setMultidimError(d?.message || '多维矩阵数据源暂不可用');
+        } else if (r.ok && hasDims) {
           setMultidimData(payload as MultidimV3Result);
         } else {
           setMultidimError(
@@ -401,6 +426,13 @@ export default function SectorDetailPage() {
           />
         </Space>
       </Row>
+
+      <ApiStatusNotice
+        status={sectorStatus}
+        moduleName="行业板块分析"
+        onRetry={() => setReloadKey(k => k + 1)}
+        style={{ marginBottom: 16 }}
+      />
 
       {/* 板块概览（前 10，点击切换） */}
       {sectorList.length > 0 && (

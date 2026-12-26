@@ -22,6 +22,7 @@ import {
 } from '../utils/portfolioStressEngine';
 import { analyzeTailRisk, type ReturnSeries, type TailRiskAnalysis } from '../utils/tailRiskEngine';
 import { getColorByChange } from '../utils/formatters';
+import { useSyncPageDataSource } from '../utils/pageDataSource';
 import logger from '../utils/logger';
 
 interface RiskHolding {
@@ -55,19 +56,25 @@ function buildDerived(holdings: RiskHolding[]): DerivedData {
   const returnsMap = new Map<string, number[]>();
   holdings.forEach((h) => returnsMap.set(h.symbol, h.returns));
 
-  const marketValues = holdings.map((h) => h.quantity * (h.currentPrice || h.costPrice || 0));
-  const totalMV = marketValues.reduce((s, v) => s + v, 0) || 1;
-  const weights = marketValues.map((v) => v / totalMV);
+  const marketValues = holdings.map((h) =>
+    Number.isFinite(h.currentPrice) && h.currentPrice > 0 ? h.quantity * h.currentPrice : 0,
+  );
+  const totalMV = marketValues.reduce((s, v) => s + v, 0);
+  const weights = totalMV > 0 ? marketValues.map((v) => v / totalMV) : holdings.map(() => 0);
 
   const len = holdings.reduce((m, h) => Math.max(m, h.returns.length), 0);
   const portRet: number[] = [];
   for (let i = 0; i < len; i++) {
     let r = 0;
+    let wSum = 0;
     for (let k = 0; k < holdings.length; k++) {
-      const rr = holdings[k].returns[i] ?? 0;
-      r += weights[k] * rr;
+      const rr = holdings[k].returns[i];
+      if (typeof rr === 'number' && Number.isFinite(rr)) {
+        r += weights[k] * rr;
+        wSum += weights[k];
+      }
     }
-    portRet.push(r);
+    if (wSum > 0) portRet.push(r / wSum);
   }
   return { returnsMap, weights, marketValues, totalMV, portRet, assets: holdings };
 }
@@ -149,7 +156,7 @@ function corrColor(c: number): string {
   return `rgba(59, 130, 246, ${Math.min(0.6, -c * 0.6).toFixed(3)})`;
 }
 
-const BAR_COLORS = ['#3B82F6', '#EF4444', '#22C55E', '#F59E0B', '#8B5CF6', '#06B6D4', '#EC4899'];
+const BAR_COLORS = ['#3B82F6', '#F97316', '#14B8A6', '#F59E0B', '#8B5CF6', '#EC4899', '#06B6D4'];
 
 function dataSourceLabel(ds: string): string {
   switch (ds) {
@@ -167,6 +174,7 @@ function RiskCenterPage() {
   const [dataSource, setDataSource] = useState<string>('unknown');
   const [notes, setNotes] = useState<string>('');
   const [loading, setLoading] = useState(true);
+  useSyncPageDataSource(loading ? null : dataSource);
 
   useEffect(() => {
     let alive = true;
@@ -225,7 +233,9 @@ function RiskCenterPage() {
       const rows: StressRow[] = STRESS_SCENARIOS.map((sc) => {
         let loss = 0;
         const losses = holdings2.map((h) => {
-          const l = h.weight * (h.beta * sc.marketReturn + (sc.factorShocks[h.code] ?? 0));
+          // 情景未单列该股特质冲击时仅承受市场系统性冲击（无额外因子冲击，并非缺行情）
+          const shock = Object.prototype.hasOwnProperty.call(sc.factorShocks, h.code) ? sc.factorShocks[h.code] : 0;
+          const l = h.weight * (h.beta * sc.marketReturn + shock);
           loss += l;
           return { code: h.code, loss: l };
         });
@@ -269,10 +279,10 @@ function RiskCenterPage() {
   const var95 = Math.abs(tail.value.var95);
   const maxDD = Math.abs(tail.value.maxDrawdown);
   const { rating, ratingColor } = (() => {
-    if (annVol >= 0.30) return { rating: '高', ratingColor: '#EF4444' };
-    if (annVol >= 0.22) return { rating: '中高', ratingColor: '#F59E0B' };
+    if (annVol >= 0.30) return { rating: '高', ratingColor: 'var(--color-error)' };
+    if (annVol >= 0.22) return { rating: '中高', ratingColor: 'var(--color-warning)' };
     if (annVol >= 0.15) return { rating: '中', ratingColor: ACCENT };
-    return { rating: '低', ratingColor: '#22C55E' };
+    return { rating: '低', ratingColor: 'var(--color-down)' };
   })();
 
   const sign = (x: number) => (x >= 0 ? '+' : '') + (x * 100).toFixed(2) + '%';
@@ -384,7 +394,7 @@ function RiskCenterPage() {
         <Col span={6}>
           <Card>
             <Statistic title="最大回撤" value={maxDD * 100} suffix="%" precision={2}
-              valueStyle={{ color: '#EF4444' }} />
+              valueStyle={{ color: 'var(--color-error)' }} />
           </Card>
         </Col>
         <Col span={6}>
@@ -444,7 +454,7 @@ function RiskCenterPage() {
           <Card title={<><DotChartOutlined style={{ marginRight: 6, color: ACCENT }} />VaR 分解</>}>
             <Row gutter={12} style={{ marginBottom: 12 }}>
               <Col span={12}><Statistic title="组合 VaR (95%)" value={Math.abs(tail.value.var95) * 100} suffix="%" precision={2} valueStyle={{ color: '#F59E0B' }} /></Col>
-              <Col span={12}><Statistic title="组合 CVaR (95%)" value={Math.abs(tail.value.cvar95) * 100} suffix="%" precision={2} valueStyle={{ color: '#EF4444' }} /></Col>
+              <Col span={12}><Statistic title="组合 CVaR (95%)" value={Math.abs(tail.value.cvar95) * 100} suffix="%" precision={2} valueStyle={{ color: 'var(--color-error)' }} /></Col>
             </Row>
             <ResponsiveContainer width="100%" height={200}>
               <BarChart data={barData} layout="vertical" margin={{ left: 8, right: 16 }}>

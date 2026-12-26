@@ -108,7 +108,7 @@ describe('#33 · ai-chat 个股诊断/策略：无行情不得标 real', () => {
   it('股票行存在但 latestQuote 缺失 → diagnose dataSource 必须是 partial（不是 real）', async () => {
     (db.getStockWithLatestQuote as any).mockResolvedValue(stockRowWithoutQuote);
 
-    const res = await request(buildApp()).get('/api/ai/diagnose/600519');
+    const res = await request(buildApp()).get('/api/ai/diagnose-llm/600519');
 
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
@@ -145,7 +145,7 @@ describe('#33 · ai-chat 个股诊断/策略：无行情不得标 real', () => {
       financialIndicators: [{ roe: 31.2 }],
     });
 
-    const res = await request(buildApp()).get('/api/ai/diagnose/600519');
+    const res = await request(buildApp()).get('/api/ai/diagnose-llm/600519');
 
     expect(res.status).toBe(200);
     expect(res.body.dataSource).toBe('real');
@@ -161,7 +161,7 @@ describe('#33 · ai-chat 个股诊断/策略：无行情不得标 real', () => {
       latestQuote: latestQuoteWithoutTradeDate,
     });
 
-    const res = await request(buildApp()).get('/api/ai/diagnose/600519');
+    const res = await request(buildApp()).get('/api/ai/diagnose-llm/600519');
 
     expect(res.status).toBe(200);
     expect(res.body.dataSource).toBe('partial');
@@ -180,7 +180,7 @@ describe('#33 · ai-chat 个股诊断/策略：无行情不得标 real', () => {
       db.getStockWithLatestQuote.mockResolvedValue({
         ...stockRowWithoutQuote, latestQuote: { ...latestQuote, tradeDate },
       });
-      const res = await request(buildApp()).get('/api/ai/diagnose/600519');
+      const res = await request(buildApp()).get('/api/ai/diagnose-llm/600519');
       expect(res.body.dataSource).toBe('partial');
       expect(res.body.unavailableReason).toContain('行情');
       expect(vi.mocked(aiService.diagnoseStock).mock.calls[0][0]).toMatchObject({
@@ -205,7 +205,7 @@ describe('#33 · ai-chat 个股诊断/策略：无行情不得标 real', () => {
     db.getStockWithLatestQuote.mockResolvedValue({ ...stockRowWithoutQuote, latestQuote: {
       ...latestQuote, tradeDate: new Date('2026-12-20T16:00:00Z'), changePercent, peRatio: 0, pbRatio: 0,
     } });
-    const res = await request(buildApp()).get('/api/ai/diagnose/600519');
+    const res = await request(buildApp()).get('/api/ai/diagnose-llm/600519');
     expect(res.body.dataSource).toBe('real');
     expect(res.body.data.asOf).toBe('2026-12-21');
     expect(readEvidence).toHaveBeenCalledWith(getDb().connection, 1, '2026-12-21');
@@ -255,7 +255,7 @@ describe('#33 · ai-chat 个股诊断/策略：无行情不得标 real', () => {
   it('股票行不存在 → 不允许生成伪造数据或调用模型', async () => {
     (db.getStockWithLatestQuote as any).mockResolvedValue(null);
 
-    const res = await request(buildApp()).get('/api/ai/diagnose/000001');
+    const res = await request(buildApp()).get('/api/ai/diagnose-llm/000001');
 
     expect(res.status).toBe(200);
     expect(res.body.dataSource).toBe('unavailable');

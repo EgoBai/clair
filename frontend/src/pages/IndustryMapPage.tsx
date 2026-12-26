@@ -30,6 +30,10 @@ import {
   Alert,
 } from 'antd';
 import { EmptyState, ErrorState } from '../components/Common/StateComponents';
+import { ApiStatusNotice } from '../components/Common/ApiStatusNotice';
+import { type ApiStatus, readDataSource } from '../utils/apiStatus';
+import { statusFromFailure } from '../services/apiGateway';
+import { statusToDataSource, useSyncPageDataSource } from '../utils/pageDataSource';
 import { readSseFrame } from '../utils/aiResponse';
 import { CHAT_FALLBACK_MESSAGE } from '../services/aiClient';
 import {
@@ -366,6 +370,7 @@ const IndustryMapPage: React.FC = () => {
   const [chainLoading, setChainLoading] = useState(false);       // 切换链加载（不遮挡整体）
   // 详情失败原因：失败时不再用硬编码链条冒充，改由错误态 + 重试承接
   const [chainError, setChainError] = useState<string | null>(null);
+  const [chainStatus, setChainStatus] = useState<ApiStatus | null>(null);
   const detailRequestRef = useRef(0);
   /**
    * 展示模式（VITE_SHOWCASE=1）降级标记：
@@ -374,6 +379,9 @@ const IndustryMapPage: React.FC = () => {
   const [chainDemo, setChainDemo] = useState(false);
   const [sectorsDemo, setSectorsDemo] = useState(false);
   const [hotSectors, setHotSectors] = useState<any[]>([]);
+  useSyncPageDataSource(
+    initialLoading ? null : (chainDemo || sectorsDemo) ? 'unavailable' : statusToDataSource(chainStatus),
+  );
   const [question, setQuestion] = useState('');
   const [aiAnswer, setAiAnswer] = useState('');
   // 诚实降级态：LLM 不可用时不把 ⚠️ 提示当 AI 解读正文，改由这里承载中文原因
@@ -490,17 +498,25 @@ const IndustryMapPage: React.FC = () => {
        */
       const payload = data?.data;
       const chain = payload?.chain ?? (payload && Array.isArray(payload.layers) ? payload : null);
-      if (data?.success && chain) {
+      if (readDataSource(data) === 'unavailable') {
+        setSelectedChain(null);
+        setChainError(data?.message || '产业链数据源暂不可用');
+        setChainStatus({ kind: 'unavailable', reason: data?.message });
+        setChainDemo(false);
+      } else if (data?.success && chain) {
         setSelectedChain(chain);
         setChainError(null);
+        setChainStatus({ kind: 'ok' });
         setChainDemo(false);
       } else if (isShowcaseBuild()) {
         setSelectedChain(DEMO_INDUSTRY_CHAIN as unknown as IndustryChain);
         setChainError(null);
+        setChainStatus(null);
         setChainDemo(true);
       } else {
         setSelectedChain(null);
         setChainError('产业链详情加载失败：接口返回数据不完整');
+        setChainStatus({ kind: 'failed', reason: '接口返回数据不完整' });
       }
     } catch (error) {
       if (requestId !== detailRequestRef.current) return;
@@ -508,11 +524,13 @@ const IndustryMapPage: React.FC = () => {
         console.warn('[showcase] 产业链详情接口不可达，展示演示数据');
         setSelectedChain(DEMO_INDUSTRY_CHAIN as unknown as IndustryChain);
         setChainError(null);
+        setChainStatus(null);
         setChainDemo(true);
       } else {
         console.error('获取产业链详情失败:', error);
         setSelectedChain(null);
         setChainError('产业链详情加载失败：接口未响应或返回异常');
+        setChainStatus(statusFromFailure(error, `/api/industry-chains/${chainId}`));
       }
     } finally {
       if (requestId === detailRequestRef.current) {
@@ -887,6 +905,13 @@ ${marketContext}
           AI 产业地图
         </Title>
         <Card style={{ background: 'var(--card-bg)' }}>
+          {chainStatus && (chainStatus.kind === 'unavailable' || chainStatus.kind === 'not-deployed') && (
+            <ApiStatusNotice
+              status={chainStatus}
+              moduleName="产业地图"
+              style={{ marginBottom: 12 }}
+            />
+          )}
           {chainError ? (
             <ErrorState
               message={chainError}
@@ -935,6 +960,12 @@ ${marketContext}
       </div>
       
       {/* 热门产业链 */}
+      <ApiStatusNotice
+        status={chainStatus}
+        moduleName="产业地图"
+        onRetry={retryChainId ? () => fetchChainDetail(retryChainId) : undefined}
+        style={{ marginBottom: 16 }}
+      />
       <Card style={{ marginBottom: 24, background: 'var(--card-bg)' }}>
         <div style={{ marginBottom: 12 }}>
           <Text strong style={{ color: 'var(--text-primary)' }}>

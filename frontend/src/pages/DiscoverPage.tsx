@@ -10,6 +10,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { Table, Tag, Empty, Typography, Badge, Progress, Tooltip, message, Button, Result } from 'antd';
 import { LoadingState } from '../components/Common/StateComponents';
 import { ApiStatusNotice } from '../components/Common/ApiStatusNotice';
+import { useSyncPageDataSource } from '../utils/pageDataSource';
 import {
   CompassOutlined, RightOutlined, StarOutlined, FilterOutlined, ApartmentOutlined,
   CalendarOutlined, FileSearchOutlined, FileTextOutlined, UnorderedListOutlined,
@@ -865,6 +866,12 @@ const DiscoverPage: React.FC = () => {
   }, [indicesSource, summarySource, sectorSource, multidimSource, l2Source, isL2, sectorType]);
 
   const hasUntrustedData = sourceEntries.some(e => isUntrusted(e.state));
+  const discoverDataSource = loadError
+    ? 'unavailable'
+    : hasUntrustedData
+      ? (sourceEntries.every((e) => e.state.kind === 'unavailable') ? 'unavailable' : 'partial')
+      : 'real';
+  useSyncPageDataSource(discoverDataSource);
 
   const handleRetry = useCallback(() => {
     setRetrying(true);

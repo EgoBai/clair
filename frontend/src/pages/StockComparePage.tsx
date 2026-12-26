@@ -8,6 +8,10 @@ import logger from '../utils/logger';
 import { apiService } from '../services/api';
 import { Card, Select, Table, Tag, Row, Col, Button, Tabs, Statistic } from 'antd';
 import { LoadingStateDetail, EmptyState } from '../components/Common/StateComponents';
+import { ApiStatusNotice } from '../components/Common/ApiStatusNotice';
+import { type ApiStatus, readDataSource } from '../utils/apiStatus';
+import { statusFromFailure } from '../services/apiGateway';
+import { statusToDataSource, useSyncPageDataSource } from '../utils/pageDataSource';
 import { DeleteOutlined } from '@ant-design/icons';
 import {
   RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis, Radar, Legend,
@@ -57,10 +61,13 @@ export default function StockComparePage() {
   const [metrics, setMetrics] = useState<MetricDef[]>([]);
   const [radarData, setRadarData] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadStatus, setLoadStatus] = useState<ApiStatus | null>(null);
+  useSyncPageDataSource(loading ? null : statusToDataSource(loadStatus));
 
   const fetchCompare = useCallback(async () => {
     if (selectedSymbols.length < 2) return;
     setLoading(true);
+    setLoadStatus(null);
     try {
       const symbols = selectedSymbols.join(',');
       const [compareRes, radarRes] = await Promise.all([
@@ -69,9 +76,18 @@ export default function StockComparePage() {
       ]);
 
       // 后端无 /compare 接口（success 为 false 会进入下方 catch），此处仅处理成功且非空的情况
+      const compareDs = readDataSource(compareRes);
+      if (compareDs === 'unavailable') {
+        setStocks([]);
+        setMetrics([]);
+        setRadarData([]);
+        setLoadStatus({ kind: 'unavailable', reason: '对比接口真实数据源暂不可用' });
+        return;
+      }
       if (compareRes.success && compareRes.data?.stocks?.length) {
         setStocks(compareRes.data.stocks);
         setMetrics(compareRes.data.metrics);
+        setLoadStatus({ kind: 'ok' });
       } else {
         // 接口返回成功但无数据，同样降级
         throw new Error('对比接口返回空数据');
@@ -94,6 +110,7 @@ export default function StockComparePage() {
       setStocks([]);
       setMetrics([]);
       setRadarData([]);
+      setLoadStatus(statusFromFailure(error, '/api/compare'));
     } finally {
       setLoading(false);
     }
@@ -206,7 +223,10 @@ export default function StockComparePage() {
       {loading ? (
         <LoadingStateDetail />
       ) : stocks.length < 2 ? (
-        <EmptyState title="暂无对比数据" description="后端接口未返回数据或不可达" />
+        <>
+          <ApiStatusNotice status={loadStatus} moduleName="个股对比" onRetry={fetchCompare} style={{ marginBottom: 12 }} />
+          <EmptyState title="暂无对比数据" description="后端接口未返回数据或不可达" />
+        </>
       ) : (
         <>
           {/* 价格速览 */}

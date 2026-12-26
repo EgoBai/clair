@@ -51,6 +51,7 @@ import { RESEARCH_ARCHIVE_UPDATED_EVENT } from '../utils/researchArchive';
 import { useGamificationStore } from '../store/useGamificationStore';
 import { useThesisStore } from '../store/useThesisStore';
 import ThesisListView from '../components/Research/ThesisListView';
+import { openFloatingChat } from '../components/AI/FloatingChat';
 import { THEME } from '../styles/theme-constants';
 
 const { Title, Text, Paragraph } = Typography;
@@ -303,6 +304,7 @@ const KnowledgeBase: React.FC = () => {
   // 写笔记 Modal
   const [modalVisible, setModalVisible] = useState(false);
   const [noteTitle, setNoteTitle] = useState('');
+  const [noteSymbol, setNoteSymbol] = useState('');
   const [noteContent, setNoteContent] = useState('');
   const [noteCategory, setNoteCategory] = useState<KnowledgeCategory>('学习笔记');
   const [saving, setSaving] = useState(false);
@@ -409,10 +411,12 @@ const KnowledgeBase: React.FC = () => {
         title: noteTitle.trim(),
         content: noteContent.trim(),
         category: noteCategory,
+        symbol: noteSymbol.trim().toUpperCase() || undefined,
       }, owner));
       if (owner !== accountId()) return;
       setModalVisible(false);
       setNoteTitle('');
+      setNoteSymbol('');
       setNoteContent('');
       setNoteCategory('学习笔记');
       loadData();
@@ -435,10 +439,11 @@ const KnowledgeBase: React.FC = () => {
     } finally {
       setSaving(false);
     }
-  }, [noteTitle, noteContent, noteCategory, loadData, owner]);
+  }, [noteTitle, noteSymbol, noteContent, noteCategory, loadData, owner]);
 
   const openModal = useCallback(() => {
     setNoteTitle('');
+    setNoteSymbol('');
     setNoteContent('');
     setNoteCategory('学习笔记');
     setModalVisible(true);
@@ -630,7 +635,7 @@ const KnowledgeBase: React.FC = () => {
             title="还没有投资笔记"
             description="在 AI 对话中点击「保存到投资笔记」即可自动记录研究内容；或手动创建第一条笔记。"
             action={{ text: '手动写第一条笔记', onClick: openModal, type: 'primary' }}
-            secondaryAction={{ text: '去 AI 对话中提问', onClick: () => navigate('/') }}
+            secondaryAction={{ text: '去 AI 对话中提问', onClick: () => openFloatingChat() }}
           />
         ) : (
           <div>
@@ -694,6 +699,26 @@ const KnowledgeBase: React.FC = () => {
                 maxLength={100}
                 showCount
                 autoFocus
+                style={{
+                  background: 'var(--bg-tertiary, #1c2333)',
+                  border: `1px solid ${BORDER}`,
+                  color: TEXT,
+                  borderRadius: 8,
+                  height: 42,
+                }}
+              />
+            </div>
+
+            {/* 关联股票（可选） */}
+            <div>
+              <div style={{ color: TEXT_SEC, fontSize: 13, marginBottom: 6, fontWeight: 500 }}>
+                关联股票（可选）
+              </div>
+              <Input
+                placeholder="例如：600519.SH（可选）"
+                value={noteSymbol}
+                onChange={e => setNoteSymbol(e.target.value)}
+                maxLength={20}
                 style={{
                   background: 'var(--bg-tertiary, #1c2333)',
                   border: `1px solid ${BORDER}`,

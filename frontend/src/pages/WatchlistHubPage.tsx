@@ -27,6 +27,7 @@ import { THEME } from '../styles/theme-constants';
 import { useWatchlistData } from '../hooks/useWatchlistData';
 import { WatchlistDataProvider } from '../contexts/WatchlistDataContext';
 import { isShowcaseBuild, isBackendReachable, DEMO_LABEL } from '../utils/showcase';
+import { useSyncPageDataSource } from '../utils/pageDataSource';
 import {
   DEMO_WATCHLIST,
   DEMO_WATCHLIST_GROUPS,
@@ -190,6 +191,8 @@ const WatchlistHubPage: React.FC = () => {
   // ---- 展示模式：探测后端，不可达则走演示分支 ----
   const [demoMode, setDemoMode] = useState(false);
   const [probing, setProbing] = useState(() => isShowcaseBuild());
+  // 非演示模式交给子面板（WatchlistPage / ReviewPage）自己广播，避免父 effect 覆盖子状态
+  useSyncPageDataSource(probing ? null : demoMode ? 'unavailable' : undefined);
 
   useEffect(() => {
     if (!isShowcaseBuild()) return;

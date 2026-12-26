@@ -27,7 +27,6 @@ import { Tag, message as feedback } from 'antd';
 import { renderMarkdown } from '../../utils/markdown';
 import { saveEntry, CATEGORIES } from '../../utils/knowledgeStore';
 import { retrieveRelevantNotes, buildRagContext } from '../../utils/knowledgeRetrieval';
-import { buildFallbackReply } from '../../utils/aiChatFallback';
 import { startAiTimer } from '../../utils/aiMetrics';
 import { useCompanion } from '../../store/useGamificationStore';
 
@@ -62,7 +61,7 @@ interface Message {
   isStreaming?: boolean;
   snapshot?: string;
   snapshotError?:boolean;
-  isFallback?: boolean; // 降级·演示：chatStream 失败/超时后由本地兜底回复承接
+  isFallback?: boolean; // 诚实降级：chatStream 失败/超时后不再返回假演示回复
   ragNoteCount?: number; // 本轮 AI 回复参考的投资笔记条数（RAG 一期）
   sources?: DataSourceRef[]; // 本轮回答实际引用的数据来源快照（C-02）
 }
@@ -252,7 +251,7 @@ const ChatPanel: React.FC<ChatPanelProps> = ({ pageContext, suggestedQuestions =
 ${pageContext?.page === 'stock-detail' ? '- 🔍 深度诊断当前股票\n- 📊 技术面+基本面分析\n- 💡 买卖信号判断' :
   pageContext?.page === 'screener' ? '- 🎯 选股策略建议\n- 📊 筛选条件优化\n- 🔥 热门板块解读' :
   pageContext?.page === 'watchlist' ? '- 📋 组合分析\n- ⚠️ 风险评估\n- 📊 个股对比' :
-  pageContext?.page === 'review' ? '- 📝 交易复盘\n- 📊 盈亏归因\n- 💡 策略改进' : ''}
+  pageContext?.page === 'review' ? '- 📝 交易复盘\n- 📊 盈亏归因\n- 💡 策略改进' :
   '- 📊 分析大盘走势\n- 🔥 解读板块轮动\n- 🔍 诊断个股\n- 💡 策略建议'}
 
 直接输入问题，或点击下方快捷指令开始。`,
@@ -343,11 +342,13 @@ ${pageContext?.page === 'stock-detail' ? '- 🔍 深度诊断当前股票\n- �
       );
     } catch (error) {
       timer.end(false);
-      // 降级承接：流式失败/首包超时 -> 本地确定性演示回复
+      // 诚实降级：流式失败/首包超时不再伪造演示行情文案
       console.warn('[ChatPanel] 流式请求未完成', error);
       const fallback = pinned
         ? error instanceof AiUnavailableError ? error.message : '本次快照分析未完成，请稍后重试。'
-        : buildFallbackReply(content);
+        : error instanceof AiUnavailableError
+          ? error.message
+          : 'AI 服务暂时不可用或请求超时，本次未生成分析结论。请稍后重试，或直接查看页面上的行情与财务证据。';
       // 降级回复由本地兜底生成，未使用远端数据，故清除来源标注避免误导
       setMessages(prev =>
         prev.map(m =>
@@ -466,9 +467,9 @@ ${pageContext?.page === 'stock-detail' ? '- 🔍 深度诊断当前股票\n- �
               {message.isStreaming && (
                 <span className="typing-cursor">▊</span>
               )}
-              {/* 降级·演示 徽标（流式失败/超时后由本地兜底回复承接） */}
+              {/* 诚实降级徽标（流式失败/超时，不伪造演示内容） */}
               {message.isFallback && (
-                <Tag color="gold" style={{ marginTop: 6 }}>{message.snapshotError?'未完成核对':'降级·演示'}</Tag>
+                <Tag color="gold" style={{ marginTop: 6 }}>{message.snapshotError ? '未完成核对' : '服务不可用'}</Tag>
               )}
               {message.snapshot && <div className="message-sources" title={message.snapshot}>核对快照 · {message.snapshot.slice(0,12)}</div>}
               {/* RAG 一期：已参考 N 条笔记 */}

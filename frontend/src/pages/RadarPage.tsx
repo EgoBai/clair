@@ -8,6 +8,10 @@ import React, { useState, useEffect, useCallback, useMemo, Suspense } from 'reac
 import { useNavigate } from 'react-router-dom';
 import { Table, Tag, Empty, Row, Col, Statistic, Button, Card, Skeleton, message, type Breakpoint } from 'antd';
 import { LoadingState } from '../components/Common/StateComponents';
+import { ApiStatusNotice } from '../components/Common/ApiStatusNotice';
+import { classifyApiResponse, readDataSource, type ApiStatus } from '../utils/apiStatus';
+import { statusFromFailure } from '../services/apiGateway';
+import { statusToDataSource, useSyncPageDataSource } from '../utils/pageDataSource';
 import { ReloadOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import echarts from '@/utils/echarts';
 const ReactECharts = React.lazy(() => import('echarts-for-react'));
@@ -94,6 +98,8 @@ const RadarPage: React.FC = () => {
    * 为 true 时页面渲染的是 DEMO_GEMS，**必须**同时渲染「演示数据」标识（诚实红线）。
    */
   const [isDemo, setIsDemo] = useState(false);
+  const [loadStatus, setLoadStatus] = useState<ApiStatus | null>(null);
+  useSyncPageDataSource(loading ? null : isDemo ? 'unavailable' : statusToDataSource(loadStatus));
 
   /** 展示模式降级：装填演示数据并打上标识 */
   const applyDemo = useCallback(() => {
@@ -108,6 +114,7 @@ const RadarPage: React.FC = () => {
 
   const fetchData = useCallback(async (filter: ScoreFilter) => {
     setLoading(true);
+    setLoadStatus(null);
     try {
       const minScore = filter === 'premium' ? PREMIUM_THRESHOLD : ALL_THRESHOLD;
       const resp = await apiFetch('/api/ai/gems', {
@@ -115,9 +122,18 @@ const RadarPage: React.FC = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ topN: 50, minScore }),
       });
-      const data: GemsResponse = await resp.json();
-      if (data?.success && data.data && (data.data.gems?.length ?? 0) > 0) {
+      const data: GemsResponse & { message?: string; dataSource?: string } = await resp.json();
+      if (readDataSource(data) === 'unavailable') {
         setIsDemo(false);
+        setGems([]);
+        setAiSummary('');
+        setModel('');
+        setTotal(0);
+        setSelectedStock(null);
+        setLoadStatus({ kind: 'unavailable', reason: data.message });
+      } else if (data?.success && data.data && (data.data.gems?.length ?? 0) > 0) {
+        setIsDemo(false);
+        setLoadStatus({ kind: 'ok' });
         setGems(data.data.gems || []);
         setAiSummary(data.data.aiSummary || '');
         setModel(data.data.model || '');
@@ -127,13 +143,29 @@ const RadarPage: React.FC = () => {
         }
       } else if (isShowcaseBuild()) {
         // 展示模式：后端不可达/返回空 → 演示数据（页面会标注「演示数据」）
+        setLoadStatus(null);
         applyDemo();
+      } else if (!resp.ok) {
+        setGems([]);
+        setAiSummary('');
+        setModel('');
+        setTotal(0);
+        setSelectedStock(null);
+        setLoadStatus(classifyApiResponse(resp.status, data));
+        message.error('数据加载失败');
       } else {
+        setGems([]);
+        setAiSummary('');
+        setModel('');
+        setTotal(0);
+        setSelectedStock(null);
+        setLoadStatus({ kind: 'unavailable', reason: data?.message || '未返回符合条件的潜力股数据' });
         message.error('数据加载失败');
       }
-    } catch {
+    } catch (err) {
       if (isShowcaseBuild()) {
         // 展示模式：无后端 → 演示数据（页面会标注「演示数据」）
+        setLoadStatus(null);
         applyDemo();
         return;
       }
@@ -145,6 +177,7 @@ const RadarPage: React.FC = () => {
       setModel('');
       setTotal(0);
       setSelectedStock(null);
+      setLoadStatus(statusFromFailure(err, '/api/ai/gems'));
     } finally {
       setLoading(false);
     }
@@ -474,6 +507,13 @@ const RadarPage: React.FC = () => {
             刷新
           </Button>
         </div>
+
+        <ApiStatusNotice
+          status={loadStatus}
+          moduleName="潜力股雷达"
+          onRetry={() => fetchData(scoreFilter)}
+          style={{ marginBottom: 16 }}
+        />
 
         <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
           <Col xs={12} sm={6}>

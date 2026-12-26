@@ -14,8 +14,16 @@ import { MessageOutlined, CloseOutlined, BulbOutlined } from '@ant-design/icons'
 import ChatPanel, { type DataSourceRef } from './ChatPanel';
 import { message } from 'antd';
 import { NOTE_SAVED_EVENT, type NoteSavedEventDetail } from '../../utils/knowledgeStore';
-import { buildDataAvailabilityClause } from '../../utils/aiDataAvailability';
 import { getPageDataSource, subscribePageDataSource } from '../../utils/pageDataSource';
+
+export const OPEN_AI_CHAT_EVENT = 'clair:open-ai-chat';
+
+export function openFloatingChat(question?: string): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent<{ question?: string }>(OPEN_AI_CHAT_EVENT, {
+    detail: { question },
+  }));
+}
 
 interface PageContext {
   page: string;
@@ -138,7 +146,6 @@ function buildMultidimSummary(industry: string, data: MultidimData): string {
 const FloatingChat: React.FC = () => {
   const [open, setOpen] = useState(false);
   const [marketData, setMarketData] = useState<MarketData | null>(null);
-  const [suggestedQuestions, setSuggestedQuestions] = useState<SuggestedQuestion[]>([]);
   const [prefilledQuestion, setPrefilledQuestion] = useState<string>('');
   // C-02 可溯源：仅登记「实际成功拉取」的上下文数据来源，拉取失败即置空，不编造
   const [marketSource, setMarketSource] = useState<DataSourceRef | null>(null);
@@ -170,17 +177,26 @@ const FloatingChat: React.FC = () => {
 
   useEffect(() => { fetchMarketData(); }, [fetchMarketData]);
 
-  // 监听外部预填问题事件（如ScreenerPage的AI助手栏）
+  // 监听外部预填问题与打开对话面板事件（如 ScreenerPage / KnowledgeBase）
   useEffect(() => {
-    const handler = (e: Event) => {
+    const prefillHandler = (e: Event) => {
       const detail = (e as CustomEvent<{ question: string }>).detail;
       if (detail?.question) {
         setPrefilledQuestion(detail.question);
         setOpen(true);
       }
     };
-    window.addEventListener('clair:prefill-question', handler);
-    return () => window.removeEventListener('clair:prefill-question', handler);
+    const openHandler = (e: Event) => {
+      const detail = (e as CustomEvent<{ question?: string }>).detail;
+      if (detail?.question) setPrefilledQuestion(detail.question);
+      setOpen(true);
+    };
+    window.addEventListener('clair:prefill-question', prefillHandler);
+    window.addEventListener(OPEN_AI_CHAT_EVENT, openHandler);
+    return () => {
+      window.removeEventListener('clair:prefill-question', prefillHandler);
+      window.removeEventListener(OPEN_AI_CHAT_EVENT, openHandler);
+    };
   }, []);
 
   // 多维景气数据摘要
@@ -311,15 +327,14 @@ const FloatingChat: React.FC = () => {
       hint += '\n\n' + multidimSummary;
     }
 
-    // 更新推荐问题
-    setSuggestedQuestions(getSuggestedQuestions(pageContext.page, pageContext.stockName));
-
-    // 数据可用性边界：real 不注入，其余三态必须让 AI 说清能不能判断
-    const availability = buildDataAvailabilityClause(pageDataSource);
-    if (availability) hint += `\n\n${availability}`;
-
+    // 数据可用性边界由 ChatPanel 单一出口拼接，这里仅透传 dataSource。
     return { ...pageContext, systemHint: hint, dataSource: pageDataSource };
   }, [pageContext, marketData, multidimSummary, pageDataSource]);
+
+  const suggestedQuestions = useMemo<SuggestedQuestion[]>(
+    () => getSuggestedQuestions(pageContext.page, pageContext.stockName),
+    [pageContext.page, pageContext.stockName],
+  );
 
   // C-02: 只登记真实取到数据的来源（含真实获取时间戳），取不到则不登记
   // 说明: localStorage 自选股无可信获取时间，故不作为数据来源登记
@@ -332,7 +347,7 @@ const FloatingChat: React.FC = () => {
     <>
       {/* 浮动按钮 */}
       {!open && (
-        <button type="button" aria-label="打开 AI 助手"
+        <button type="button" className="floating-chat-trigger" aria-label="打开 AI 助手"
           onClick={() => setOpen(true)}
           title="AI助手 — 随时提问"
           style={{
@@ -352,7 +367,7 @@ const FloatingChat: React.FC = () => {
 
       {/* 对话面板 */}
       {open && (
-        <div style={{
+        <div className="floating-chat-panel" style={{
           position: 'fixed', bottom: 20, right: 20, zIndex: 991,
           width: 420, height: 600, maxHeight: 'calc(100vh - 100px)',
           borderRadius: 16, overflow: 'hidden',
@@ -383,13 +398,18 @@ const FloatingChat: React.FC = () => {
                 </div>
               </div>
             </div>
-            <div onClick={() => setOpen(false)} style={{
-              width: 28, height: 28, borderRadius: 14, cursor: 'pointer',
-              background: 'rgba(255,255,255,0.06)', display: 'flex',
-              alignItems: 'center', justifyContent: 'center',
-            }}>
+            <button
+              type="button"
+              aria-label="关闭 AI 助手"
+              onClick={() => setOpen(false)}
+              style={{
+                border: 0, width: 28, height: 28, borderRadius: 14, cursor: 'pointer',
+                background: 'rgba(255,255,255,0.06)', display: 'flex',
+                alignItems: 'center', justifyContent: 'center',
+              }}
+            >
               <CloseOutlined style={{ color: '#94a3b8', fontSize: 12 }} />
-            </div>
+            </button>
           </div>
 
           {/* ChatPanel */}
@@ -405,16 +425,7 @@ const FloatingChat: React.FC = () => {
         </div>
       )}
 
-      {/* 移动端全屏 */}
-      <style>{`
-        @media (max-width: 768px) {
-          .floating-chat-panel {
-            width: 100vw !important; height: 100vh !important;
-            bottom: 0 !important; right: 0 !important;
-            border-radius: 0 !important; max-height: 100vh !important;
-          }
-        }
-      `}</style>
+      {/* 移动端尺寸与 TabBar/ThemeToggle 避让统一由 styles/responsive.css 的 .floating-chat-panel 控制 */}
     </>
   );
 };
