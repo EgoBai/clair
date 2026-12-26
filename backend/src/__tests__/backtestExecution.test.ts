@@ -256,3 +256,44 @@ it.each([
   expect(result.dailyPortfolio[20].cash).toBe(0);
   expect(buy(exact - 0.01).trades[0].quantity).toBe(shares - 100);
 });
+
+it.each([
+  [9.05, 0, 906.81, 100],
+  [1.43, 0, 716.43, 500],
+  [18.75, 0.0003, 3758627.25, 200000],
+])('收盘 %d、佣金率 %d、滑点 0.002 时恰够、少一分和多一分均按最大整手成交', (price, commission, exact, shares) => {
+  const data = bars([...Array<number>(20).fill(price * 0.9), price, price * 0.8]);
+  const run = (initialCapital: number) => runBacktest(data, { type: 'boll', initialCapital, commission, slippage: 0.002 });
+  const result = run(exact);
+  expect(result.dailyPortfolio[20]).toMatchObject({ position: shares, cash: 0 });
+  expect(result.trades.map(t => t.quantity)).toEqual([shares, shares]);
+  expect(result.warnings).toEqual([]);
+  const cents = Math.round(exact * 100);
+  expect(run((cents + 1) / 100).dailyPortfolio[20]).toMatchObject({ position: shares, cash: 0.01 });
+  const short = run((cents - 1) / 100);
+  expect(short.dailyPortfolio[20].position).toBe(shares - 100);
+  expect(short.warnings.length).toBe(shares === 100 ? 1 : 0);
+});
+
+it('小于一分的真实差额也不能透支，科学计数法费率保留到结算', () => {
+  const run = (initialCapital: number) => runBacktest(hundred, { type: 'boll', initialCapital, commission: 1e-8, slippage: 0 });
+  expect(run(10000.0001).dailyPortfolio[20]).toMatchObject({ position: 100, cash: 0 });
+  expect(run(10000.000099999997).trades).toEqual([]);
+  expect(run(0.01).trades).toEqual([]);
+});
+
+it('首次卖出扣完滑点、佣金和印花税，剩余现金精确支付第二次买入的九手', () => {
+  const cycle = [...Array<number>(20).fill(9.45), 10.5, 8.45];
+  const data = bars([...cycle, ...cycle]);
+  const run = (initialCapital: number) => runBacktest(data, { type: 'boll', initialCapital, commission: 0.0003, slippage: 0.002 });
+  const result = run(11573.76);
+  expect(result.trades.map(t => [t.type, t.quantity, t.amount, t.commission])).toEqual([
+    ['buy', 1000, 10521, 3.1563], ['sell', 1000, 8433.1, 10.96303],
+    ['buy', 900, 9468.9, 2.84067], ['sell', 900, 7589.79, 9.866727],
+  ]);
+  expect([20, 21, 42, 43].map(i => result.dailyPortfolio[i].cash)).toEqual([1049.6037, 9471.74067, 0, 7579.923273]);
+  expect(result.finalValue).toBe(7579.92);
+  const short = run(11573.75);
+  expect(short.dailyPortfolio[20].position).toBe(1000);
+  expect(short.dailyPortfolio[42]).toMatchObject({ position: 800, cash: 1052.40563 });
+});

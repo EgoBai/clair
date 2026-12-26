@@ -356,25 +356,56 @@ function prepareSignals(closes: number[], params: StrategyParams): (index: numbe
 
 // ==================== 回测引擎核心 ====================
 
-/** 先估算整手数，再按成交单实际记账次序复核边界，避免浮点除法多算或少算一手。 */
-function affordableBuy(cash: number, price: number, rate: number) {
-  // 每股恰为整分时，100 股的元金额就是该整数；滑点带来的分以下精度原样保留。
-  const cents = Math.round(price * 100);
-  const lotCost = cents / 100 === price ? cents : price * 100;
-  const lots = Math.floor(cash / (lotCost + lotCost * rate));
-  if (!Number.isSafeInteger((lots + 1) * 100)) {
-    throw new BacktestInputError('价格或资金超出可计算的交易数量范围');
+// 按传入数值的十进制表示结算，保留分以下的滑点和费用，兼容科学计数法。
+function decimal(value: number) {
+  const [mantissa, exponent = '0'] = value.toString().split('e');
+  const [integer, fraction = ''] = mantissa.split('.');
+  const scale = fraction.length - Number(exponent);
+  const units = BigInt(integer + fraction) * 10n ** BigInt(Math.max(0, -scale));
+  return { units, scale: Math.max(0, scale) };
+}
+
+function asNumber(units: bigint, scale: number) {
+  return Number(`${units}e-${scale}`);
+}
+
+function createTradingAccount(initialCapital: number, commission: number, slippage: number, stampDuty: number) {
+  const rates = [commission, slippage, stampDuty].map(decimal);
+  const rateScale = Math.max(...rates.map(rate => rate.scale));
+  const one = 10n ** BigInt(rateScale);
+  const [fee, slip, tax] = rates.map(rate => rate.units * 10n ** BigInt(rateScale - rate.scale));
+  let balance = decimal(initialCapital);
+  let cash = initialCapital; // 仅用于组合快照和最终报告，不参与下一次下单
+
+  function settle(close: number, order: { type: 'buy' } | { type: 'sell'; quantity: number }) {
+    const quote = decimal(close);
+    const price = quote.units * (order.type === 'buy' ? one + slip : one - slip);
+    const priceScale = quote.scale + rateScale;
+    const charges = order.type === 'buy' ? fee : fee + tax;
+    const net = price * (order.type === 'buy' ? one + charges : one - charges);
+    const netScale = priceScale + rateScale;
+
+    // 只向更细的单位对齐。整手数、扣款与卖出回款都用同一笔含费单价。
+    const scale = Math.max(balance.scale, netScale);
+    const available = balance.units * 10n ** BigInt(scale - balance.scale);
+    const perShare = net * 10n ** BigInt(scale - netScale);
+    const shares = order.type === 'buy' ? available / (100n * perShare) * 100n : BigInt(order.quantity);
+    if (shares > BigInt(Number.MAX_SAFE_INTEGER)) {
+      throw new BacktestInputError('价格或资金超出可计算的交易数量范围');
+    }
+    const delta = perShare * shares;
+    balance = { units: order.type === 'buy' ? available - delta : available + delta, scale };
+    cash = asNumber(balance.units, scale);
+    const amount = price * shares;
+    return {
+      price: asNumber(price, priceScale),
+      quantity: Number(shares),
+      amount: asNumber(amount, priceScale),
+      commission: asNumber(amount * charges, netScale), // 卖出时印花税并入手续费
+    };
   }
-  const order = (count: number) => {
-    const quantity = count * 100;
-    const amount = count * lotCost;
-    const commission = amount * rate;
-    return { quantity, amount, commission, debit: amount + commission };
-  };
-  const candidate = order(lots);
-  if (candidate.debit > cash) return order(lots - 1);
-  const next = order(lots + 1);
-  return next.debit <= cash ? next : candidate;
+
+  return { settle, get cash() { return cash; } };
 }
 
 export function runBacktest(
@@ -408,7 +439,7 @@ export function runBacktest(
   const signalAt = prepareSignals(closes, params);
 
   // 模拟交易
-  let cash = initialCapital;
+  const account = createTradingAccount(initialCapital, commission, slippage, stampDuty);
   let position = 0; // 持有股数
   const trades: Trade[] = [];
   const dailyPortfolio: DailyPortfolio[] = [];
@@ -423,19 +454,14 @@ export function runBacktest(
 
     // 执行交易（A股T+1 + 印花税 + 100股整数倍）
     if (signal.type === 'buy' && position === 0) {
-      const buyPrice = price * (1 + slippage); // 滑点
-      const order = affordableBuy(cash, buyPrice, commission);
-      if (order.quantity >= 100 && order.debit <= cash) {
+      const order = account.settle(price, { type: 'buy' });
+      if (order.quantity > 0) {
         position = order.quantity;
-        cash -= order.debit;
         lastBuyDate = bar.tradeDate;
         trades.push({
           date: bar.tradeDate,
           type: 'buy',
-          price: buyPrice,
-          quantity: order.quantity,
-          amount: order.amount,
-          commission: order.commission,
+          ...order,
           reason: signal.reason,
           signal: `${strategy}:${signal.type}`,
         });
@@ -444,18 +470,10 @@ export function runBacktest(
       }
     } else if (signal.type === 'sell' && position > 0 && bar.tradeDate !== lastBuyDate) {
       // T+1: 不允许当天买入后当天卖出
-      const sellPrice = price * (1 - slippage);
-      const revenue = position * sellPrice;
-      const comm = revenue * commission;
-      const tax = revenue * stampDuty; // A股印花税
-      cash += (revenue - comm - tax);
       trades.push({
         date: bar.tradeDate,
         type: 'sell',
-        price: sellPrice,
-        quantity: position,
-        amount: revenue,
-        commission: comm + tax, // 印花税并入手续费
+        ...account.settle(price, { type: 'sell', quantity: position }),
         reason: signal.reason,
         signal: `${strategy}:${signal.type}`,
       });
@@ -463,6 +481,7 @@ export function runBacktest(
     }
 
     // 记录每日组合状态
+    const cash = account.cash;
     const positionValue = position * price;
     const totalValue = cash + positionValue;
     const dailyReturns = prevTotalValue > 0 ? (totalValue - prevTotalValue) / prevTotalValue : 0;
@@ -484,25 +503,16 @@ export function runBacktest(
   // 如果最后还持仓，平仓
   const lastPrice = closes[closes.length - 1];
   if (position > 0) {
-    const sellPrice = lastPrice * (1 - slippage);
-    const revenue = position * sellPrice;
-    const comm = revenue * commission;
-    const tax = revenue * stampDuty;
-    cash += (revenue - comm - tax);
     trades.push({
       date: endDate,
       type: 'sell',
-      price: sellPrice,
-      quantity: position,
-      amount: revenue,
-      commission: comm + tax,
+      ...account.settle(lastPrice, { type: 'sell', quantity: position }),
       reason: '回测结束强制平仓',
       signal: `${strategy}:force_sell`,
     });
-    position = 0;
   }
 
-  const finalValue = cash;
+  const finalValue = account.cash;
   const totalReturn = (finalValue - initialCapital) / initialCapital * 100;
   const annualizedReturn = calculateAnnualizedReturn(initialCapital, finalValue, startDate, endDate);
 
