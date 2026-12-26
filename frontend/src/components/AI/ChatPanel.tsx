@@ -28,11 +28,12 @@ import {
 
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { AiUnavailableError, chatStream, type ChatMessage } from '../../services/aiClient';
-import { buildDataAvailabilityClause } from '../../utils/aiDataAvailability';
+import { useLocation } from 'react-router-dom';
+import { buildDataAvailabilityClause, normalizeDataSource } from '../../utils/aiDataAvailability';
 import { Tag, message as feedback } from 'antd';
 import { renderMarkdown } from '../../utils/markdown';
 import { saveEntry, CATEGORIES } from '../../utils/knowledgeStore';
-import { retrieveRelevantNotes, buildRagContext } from '../../utils/knowledgeRetrieval';
+import { retrieveRelevantNotes } from '../../utils/knowledgeRetrieval';
 import { startAiTimer } from '../../utils/aiMetrics';
 import { useCompanion } from '../../store/useGamificationStore';
 
@@ -69,8 +70,8 @@ interface Message {
   snapshot?: string;
   snapshotError?:boolean;
   isFallback?: boolean; // 诚实降级：chatStream 失败/超时后不再返回假演示回复
-  ragNoteCount?: number; // 本轮 AI 回复参考的投资笔记条数（RAG 一期）
-  sources?: DataSourceRef[]; // 本轮回答实际引用的数据来源快照（C-02）
+  localNoteCount?: number;
+  sources?: DataSourceRef[]; // 本页本地获取的数据来源快照（C-02）
 }
 
 interface PageContext {
@@ -195,7 +196,7 @@ function formatSourceLine(sources: DataSourceRef[]): string | null {
   const oldest = Math.min(...sources.map(s => s.fetchedAt));
   if (!Number.isFinite(oldest)) return null;
   const t = new Date(oldest).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
-  return `数据来源：${labels.join(' · ')} · 截至 ${t}`;
+  return `本页数据来源：${labels.join(' · ')} · 截至 ${t}`;
 }
 
 function ChatPanel({ pageContext, suggestedQuestions = [], prefilledQuestion, contextSources = [], recovery }:
@@ -221,22 +222,8 @@ function ChatPanel({ pageContext, suggestedQuestions = [], prefilledQuestion, co
     return QUICK_COMMANDS.filter(c => !c.pages || c.pages.includes(pageContext.page));
   }, [pageContext?.page]);
 
-  // 构建系统提示
-  const systemHint = useMemo(() => {
-    const base = `你是澄观（Clair），一位温暖的A股投资研究伙伴。
-你不是冷冰冰的数据终端，而是陪伴用户理解市场的朋友。
-你的风格：
-- 用平实的语言解释复杂概念，像朋友聊天一样自然
-- 给建议时温和但诚实，不回避风险但也不吓唬人
-- 适时用emoji让对话更有温度 📊💡
-- 承认不确定性，说"我不确定"比瞎编好
-- 关心用户的投资心态，不只是数据
-回答要简洁专业，使用Markdown格式。`;
-    if (!pageContext) return base;
-    const availability = buildDataAvailabilityClause(pageContext.dataSource);
-    const tail = availability ? `\n\n${availability}` : '';
-    return `${base}\n\n当前上下文：${pageContext.systemHint}${tail}`;
-  }, [pageContext]);
+  const { pathname } = useLocation();
+  const pageAvailability = normalizeDataSource(pageContext?.dataSource);
 
   // 自动滚动到底部
   const scrollToBottom = useCallback(() => {
@@ -271,7 +258,7 @@ ${pageContext?.page === 'stock-detail' ? '- 🔍 深度诊断当前股票\n- �
         timestamp: new Date(),
       },
     ]);
-  }, [pageContext?.page, pageContext?.symbol]);
+  }, [pathname, pageContext?.page, pageContext?.pageName, pageContext?.symbol]);
 
   // 统一的流式发送入口：新增用户消息 + 占位 AI 消息，逐 chunk 追加（打字机）
   const startChat = useCallback(async (rawPrompt: string, riskClause?: string) => {
@@ -293,20 +280,14 @@ ${pageContext?.page === 'stock-detail' ? '- 🔍 深度诊断当前股票\n- �
     const aiMessageId = (Date.now() + 1).toString();
 
     const pinned = pageContext?.evidenceId !== undefined;
-    // RAG 一期：检索用户投资笔记，命中则注入为系统提示（静默容错）
-    let ragContext = '';
-    let ragNoteCount = 0;
-    try {
-      const notes = pinned ? [] : retrieveRelevantNotes(
-        content,
-        pageContext?.symbol ? { symbol: pageContext.symbol } : undefined,
-      );
-      if (notes.length > 0) {
-        ragContext = buildRagContext(notes);
-        ragNoteCount = notes.length;
+    // 本地检索只显示命中数，笔记不进入对话历史和请求。固定快照不检索笔记。
+    let localNoteCount = 0;
+    if (!pinned) {
+      try {
+        localNoteCount = retrieveRelevantNotes(content, { symbol: pageContext?.symbol }).length;
+      } catch {
+        // 笔记不可读不阻塞对话。
       }
-    } catch {
-      // 检索失败静默跳过，不影响对话
     }
 
     // C-02：快照本轮实际可用的数据来源，避免后续刷新导致展示与回答不一致
@@ -318,20 +299,17 @@ ${pageContext?.page === 'stock-detail' ? '- 🔍 深度诊断当前股票\n- �
       content: '',
       timestamp: new Date(),
       isStreaming: true,
-      ...(ragNoteCount > 0 ? { ragNoteCount } : {}),
+      localNoteCount,
       ...(sourcesSnapshot ? { sources: sourcesSnapshot } : {}),
     };
     // 风控普通对话也不使用本地研究，不能把本地命中显示为模型已参考。
     if (riskClause !== undefined && 'ragNoteCount' in aiMessage) delete aiMessage.ragNoteCount;
     setMessages(prev => [...prev, aiMessage]);
 
-    // 固定证据的追问只发送股票代码、快照 ID 和本页对话，由服务端核验，不附本地研究资料。
-    const systemContent = pageContext?.symbol
-      ? `${systemHint}\n\n[当前查看标的: ${pageContext.symbol}]`
-      : systemHint;
+    // 保留面板本地的可用性声明。aiClient 仅传枚举和对话，不传系统提示、自选股或笔记。
+    const clause = buildDataAvailabilityClause(pageAvailability);
     const context: ChatMessage[] = [
-      ...(pinned ? [] : [{ role: 'system' as const, content: systemContent }]),
-      ...(ragContext ? [{ role: 'system' as const, content: ragContext }] : []),
+      ...(!pinned && clause ? [{ role: 'system' as const, content: clause }] : []),
       ...messages.filter(m=>m.id!=='welcome' && !m.isFallback).slice(-5).map(m => ({ role: m.role, content: m.content })),
     ];
 
@@ -347,8 +325,8 @@ ${pageContext?.page === 'stock-detail' ? '- 🔍 深度诊断当前股票\n- �
     let acc = '';
     try {
       // 流式逐 chunk 追加；首包 15s 超时 -> streamWithTimeout 抛错进入降级
-      for await (const chunk of streamWithTimeout(chatStream(content, context,
-        pageContext?.symbol ? {symbol:pageContext.symbol,evidenceId:pageContext.evidenceId} : undefined), 15000)) {
+      const stock = pageContext?.symbol ? { symbol: pageContext.symbol, evidenceId: pageContext.evidenceId } : undefined;
+      for await (const chunk of streamWithTimeout(chatStream(content, context, stock, pageAvailability), 15000)) {
         timer.firstToken(); // 仅首次生效，记录首字时延
         acc += chunk.content;
         setMessages(prev =>
@@ -382,7 +360,7 @@ ${pageContext?.page === 'stock-detail' ? '- 🔍 深度诊断当前股票\n- �
       setIsLoading(false);
       inputRef.current?.focus();
     }
-  }, [isLoading, messages, systemHint, pageContext?.symbol, pageContext?.evidenceId, contextSources]);
+  }, [isLoading, messages, pageAvailability, pageContext?.symbol, pageContext?.evidenceId, contextSources]);
 
   // 输入框和建议问题共用同一入口，先判断本页是否只允许复述。
   const handleSendWithPrompt = useCallback((rawPrompt: string) => {
@@ -511,15 +489,14 @@ ${pageContext?.page === 'stock-detail' ? '- 🔍 深度诊断当前股票\n- �
                 <Tag color="gold" style={{ marginTop: 6 }}>{message.snapshotError ? '未完成核对' : '服务不可用'}</Tag>
               )}
               {message.snapshot && <div className="message-sources" title={message.snapshot}>核对快照 · {message.snapshot.slice(0,12)}</div>}
-              {/* RAG 一期：已参考 N 条笔记 */}
-              {message.ragNoteCount ? (
-                <Tag color="blue" style={{ marginTop: 6 }}>已参考 {message.ragNoteCount} 条笔记</Tag>
+              {message.localNoteCount ? (
+                <Tag color="blue" style={{ marginTop: 6 }}>本地找到 {message.localNoteCount} 条相关笔记，未发送给 AI</Tag>
               ) : null}
-              {/* C-02 可溯源：仅在确有真实来源时展示，来源与时间均来自实际请求 */}
+              {/* C-02 可溯源：本页来源仅供用户核对，不表示模型引用过这些数据。 */}
               {message.role === 'assistant' && !message.isStreaming && !message.isFallback && (() => {
                 const line = message.sources ? formatSourceLine(message.sources) : null;
                 return line ? (
-                  <div className="message-sources" title="来源与时间取自本轮实际获取的数据">
+                  <div className="message-sources" title="本页获取的数据仅供核对，未随问题发送给 AI">
                     {line}
                   </div>
                 ) : null;

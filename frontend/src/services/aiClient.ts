@@ -5,6 +5,7 @@
  */
 
 import { API_ORIGIN } from '../config/apiBase';
+import { normalizeDataSource, type DataAvailability } from '../utils/aiDataAvailability';
 import {
   readAiResponse,
   readSseFrame,
@@ -32,6 +33,15 @@ const API_BASE = API_ORIGIN;
 export interface ChatMessage {
   role: 'user' | 'assistant' | 'system';
   content: string;
+}
+
+// 两种传输共用同一边界。旧调用可省略枚举，本地 system 和额外字段不进入请求。
+function chatContext(context?: ChatMessage[], pageAvailability?: DataAvailability) {
+  return {
+    context: context?.filter(m => (m?.role === 'user' || m?.role === 'assistant') && typeof m.content === 'string')
+      .map(({ role, content }) => ({ role, content })),
+    pageAvailability: pageAvailability === undefined ? undefined : normalizeDataSource(pageAvailability),
+  };
 }
 
 export interface StreamChunk {
@@ -150,6 +160,7 @@ export async function* chatStream(
   message: string,
   context?: ChatMessage[],
   stock?: {symbol:string; evidenceId?:string},
+  pageAvailability?: DataAvailability,
 ): AsyncGenerator<StreamChunk> {
   const pinned=stock?.evidenceId;
   if (pinned!==undefined && !/^[a-f0-9]{64}$/.test(pinned)) {
@@ -162,7 +173,7 @@ export async function* chatStream(
     },
     body: JSON.stringify({
       message,
-      context,
+      ...chatContext(context, pageAvailability),
       symbol:stock?.symbol,
       evidenceId:pinned,
       stream: true,
@@ -251,13 +262,14 @@ export async function chat(
   message: string,
   context?: ChatMessage[],
   symbol?: string,
+  pageAvailability?: DataAvailability,
 ): Promise<ChatResult> {
   return requestAiText(
     '/api/ai/chat',
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message, context, symbol, stream: false }),
+      body: JSON.stringify({ message, ...chatContext(context, pageAvailability), symbol, stream: false }),
     },
     'content',
   );
