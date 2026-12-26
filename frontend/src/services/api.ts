@@ -662,12 +662,41 @@ export async function fetchMarginTrend(days = 30): Promise<MarginTrendResp> {
   return rawGet<MarginTrendResp>(`/margin/trend?days=${days}`);
 }
 
-export async function fetchTopTraderOverviewTyped(date?: string): Promise<TopTraderOverview> {
-  const params = date ? `?date=${date}` : '';
-  return rawGet<TopTraderOverview>(`/top-traders/overview${params}`);
+// ==================== 龙虎榜 ====================
+
+export interface TopTraderSource {
+  dataSource?: string;
+  notes?: string;
+  unavailableReason?: string;
 }
 
-// ==================== 龙虎榜 ====================
+export interface TopTraderSeatRank extends TopTraderSource {
+  tradeDate?: string;
+  rank: SeatRankEntry[];
+}
+
+// 兼容旧的裸响应和 sendSuccess 包装。内外层同时声明时，不能让来源名覆盖缺口。
+function topTraderPayload<T extends TopTraderSource>(body: T | (ApiResponse<T> & TopTraderSource)): T {
+  if (!('data' in body)) return body;
+  const { data, dataSource, notes, unavailableReason } = body;
+  if (!dataSource && !notes && !unavailableReason) return data;
+  const sources = [dataSource, data?.dataSource].map(value => value?.trim().toLowerCase());
+  const restriction = ['unavailable', 'mock', 'demo', 'placeholder', 'partial', 'degraded', 'stale']
+    .find(value => sources.includes(value));
+  const combine = (a?: string, b?: string) => a && b && a !== b ? a + '。' + b : a || b;
+  return {
+    ...data,
+    dataSource: restriction ?? data?.dataSource ?? dataSource,
+    notes: combine(data?.notes, notes),
+    unavailableReason: combine(data?.unavailableReason, unavailableReason),
+  };
+}
+
+export async function fetchTopTraderOverviewTyped(date?: string): Promise<TopTraderOverview & TopTraderSource> {
+  const params = date ? `?date=${date}` : '';
+  const response = await apiService.get<TopTraderOverview & TopTraderSource>(`/top-traders/overview${params}`);
+  return topTraderPayload(response);
+}
 
 export async function fetchTopTraderOverview(date?: string) {
   const params = date ? `?date=${date}` : '';
@@ -683,8 +712,14 @@ export async function fetchTopTraderHistory(symbol: string, days = 10) {
   return rawGet(`/top-traders/history/${symbol}?days=${days}`);
 }
 
+export async function fetchTopTraderSeatRankWithMeta(count = 20): Promise<TopTraderSeatRank> {
+  const response = await apiService.get<TopTraderSeatRank>(`/top-traders/seat/rank?count=${count}`);
+  return topTraderPayload(response);
+}
+
+/** 保留旧调用方的数组返回契约。页面使用带有日期、来源和缺口说明的完整响应。 */
 export async function fetchTopTraderSeatRank(count = 20): Promise<SeatRankEntry[] | undefined> {
-  const result = await rawGet<{ rank: SeatRankEntry[] }>(`/top-traders/seat/rank?count=${count}`);
+  const result = await fetchTopTraderSeatRankWithMeta(count);
   if (!Array.isArray(result?.rank)) return undefined;
   return result.rank;
 }
