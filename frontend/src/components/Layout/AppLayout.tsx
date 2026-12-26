@@ -103,6 +103,36 @@ export const AuthEntry: React.FC = () => {
   );
 };
 
+// 双指放大后，弹层及其入口可能都在布局视口内，却在用户眼前的可视区外。
+// React 的焦点事件也覆盖通过 Portal 渲染的抽屉和弹窗。
+function revealZoomedControl({ target }: React.FocusEvent<HTMLDivElement>) {
+  const viewport = window.visualViewport;
+  if (!viewport || viewport.scale <= 1 || !(target instanceof HTMLButtonElement)) return;
+  if (target.closest('.chat-panel') ||
+      !target.closest('.header-tools, .tab-bar, .more-sheet, .about-modal, .floating-chat-trigger, .floating-chat-panel')) return;
+
+  const follow = new AbortController();
+  const stop = () => follow.abort();
+  const reveal = () => {
+    if (follow.signal.aborted || document.activeElement !== target || viewport.scale <= 1) return stop();
+    const { offsetLeft, offsetTop, width, height } = viewport;
+    const rect = target.getBoundingClientRect();
+    // “更多”的整行按钮在放大后比屏幕宽，居中会把左侧的菜单文字移出屏幕。
+    const wide = rect.width > width;
+    const clipped = wide ? Math.abs(rect.left - offsetLeft) > 1
+      : rect.left < offsetLeft - 1 || rect.right > offsetLeft + width + 1;
+    if (clipped || rect.top < offsetTop - 1 || rect.bottom > offsetTop + height + 1) {
+      target.scrollIntoView({ block: 'center', inline: wide ? 'start' : 'center', behavior: 'instant' });
+    }
+  };
+  requestAnimationFrame(reveal);
+
+  // 弹层的平滑滚动可能在焦点切换后才结束。用户一旦接手，立即让出视口。
+  const options = { capture: true, passive: true, signal: follow.signal };
+  viewport.addEventListener('scroll', reveal, options);
+  target.addEventListener('blur', stop, options);
+  for (const event of ['pointerdown', 'wheel', 'keydown', 'pagehide']) window.addEventListener(event, stop, options);
+}
 
 export const AppLayout: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
   const _navigate = useNavigate();
@@ -169,7 +199,7 @@ export const AppLayout: React.FC<{ children?: React.ReactNode }> = ({ children }
 
   return (
     <SimpleErrorBoundary name="AppLayout">
-      <div className="app-layout">
+      <div className="app-layout" onFocusCapture={revealZoomedControl}>
         <NavigationMenu />
         
         <main className="app-content">
