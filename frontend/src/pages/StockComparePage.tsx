@@ -5,6 +5,7 @@
 
 import { useState, useEffect } from 'react';
 import { toStockSymbol } from '../utils/symbolCode';
+import { shanghaiDateKey } from '../utils/thesisCheck';
 import { apiService } from '../services/api';
 import { Alert, Card, Select, Table, Tag, Row, Col, Button, Tabs, Statistic } from 'antd';
 import { LoadingStateDetail, EmptyState } from '../components/Common/StateComponents';
@@ -22,6 +23,7 @@ interface CompareStock {
   symbol: string;
   name: string | null;
   hasQuote?: boolean;
+  quoteDate?: string | null;
   price: number | null;
   changePercent: number | null;
   metrics: Record<string, number | null>;
@@ -77,6 +79,15 @@ function match<T extends { symbol: string }>(rows: T[], symbol: string) {
 
 const finite = (value: number | null) => Number.isFinite(value) ? value : null;
 
+// /compare 返回 YYYY-MM-DD 日历日。undefined 表示未提供，null 表示日期无效。
+// 只用上海当日排除未来报价，不用系统时间、年报期或披露日填补。
+function readQuoteDate(value: unknown, today: string): string | null | undefined {
+  if (value == null || value === '') return undefined;
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value > today) return null;
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) && date.toISOString().startsWith(value) ? value : null;
+}
+
 function unavailable(status: ApiStatus): Comparison {
   return { stocks: [], metrics: [], radarStocks: [], radarData: [], warnings: [], status };
 }
@@ -97,6 +108,7 @@ async function loadComparison(selected: string[]): Promise<Comparison> {
   const metrics = response.data?.metrics ?? [];
   const warnings: string[] = [];
   const stocks: CompareStock[] = [];
+  const today = shanghaiDateKey();
   for (const symbol of selected) {
     const row = match(rows, symbol);
     if (!row) {
@@ -111,10 +123,19 @@ async function loadComparison(selected: string[]): Promise<Comparison> {
     ]));
     const name = row.name?.trim();
     const duplicateName = name && rows.some(other => other !== row && other?.name?.trim() === name);
-    stocks.push({ symbol, name: duplicateName ? name + '（' + symbol + '）' : name || symbol, price, changePercent, metrics: values });
+    stocks.push({
+      symbol, name: duplicateName ? name + '（' + symbol + '）' : name || symbol,
+      quoteDate: readQuoteDate(row.quoteDate, today), price, changePercent, metrics: values,
+    });
   }
   if (!stocks.some(stock => stock.price !== null)) {
     return unavailable({ kind: 'unavailable', reason: '所选股票均无可核对的价格' });
+  }
+  const dates = stocks.flatMap(stock => stock.quoteDate ? [stock.quoteDate] : []);
+  if (new Set(dates).size > 1) {
+    warnings.push('各股报价日不一致，不能按同日行情比较');
+  } else if (dates.length !== stocks.length) {
+    warnings.push('报价日缺失或无效，无法确认各股行情是否来自同一天');
   }
   if (source !== 'real' || rows.length !== selected.length) warnings.push('对比接口返回的数据不完整');
   if (!metrics.length || stocks.some(stock => Object.values(stock.metrics).includes(null))) {
@@ -279,12 +300,12 @@ export default function StockComparePage() {
       ) : (
         <>
           {warnings.length > 0 && (
-            <Alert type="warning" showIcon message="部分对比数据不可用" description={warnings.join('。')} style={{ marginBottom: 12 }} />
+            <Alert type="warning" showIcon message="对比数据提示" description={warnings.join('。')} style={{ marginBottom: 12 }} />
           )}
           {/* 价格速览 */}
           <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
             {stocks.map((stock, i) => (
-              <Col key={stock.symbol} xs={24 / stocks.length} style={{ minWidth: 180 }}>
+              <Col key={stock.symbol} flex="1 1 180px">
                 <Card size="small" style={{ borderLeft: `3px solid ${COLORS[i]}` }}>
                   <Statistic
                     title={stock.name}
@@ -296,6 +317,11 @@ export default function StockComparePage() {
                       </Tag>
                     )}
                   />
+                  <div style={{ fontSize: 13, color: 'var(--text-secondary, #64748b)' }}>
+                    报价日 {stock.quoteDate
+                      ? <time dateTime={stock.quoteDate}>{stock.quoteDate}</time>
+                      : stock.quoteDate === null ? '无效' : '未提供'}
+                  </div>
                 </Card>
               </Col>
             ))}

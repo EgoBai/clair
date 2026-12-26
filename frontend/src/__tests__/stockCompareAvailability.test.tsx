@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import StockComparePage from '../pages/StockComparePage';
+import { buildDataAvailabilityClause } from '../utils/aiDataAvailability';
 import { getPageDataSource } from '../utils/pageDataSource';
 import { apiService } from '../services/api';
 
@@ -22,6 +23,8 @@ const fixture = () => ({
     metrics: [{ key: 'roe', label: '净资产收益率', unit: '%', higher: 'better' }],
     stocks: symbols.map(symbol => ({
       symbol, name: '股票' + symbol as string | null, price: 10 as number | null,
+      quoteDate: '2024-02-29' as string | null | undefined,
+      annualPeriod: '2023-12-31', disclosedOn: '2024-02-01',
       changePercent: 0 as number | null, metrics: { roe: 0 as number | null },
     })),
   } },
@@ -144,4 +147,119 @@ it('只返回两只时列出缺项，刷新后仅本轮完整结果恢复 real',
   expect(getPageDataSource()).toBe('unavailable');
   await waitFor(() => expect(getPageDataSource()).toBe('real'));
   expect(screen.getAllByTestId('series')).toHaveLength(3);
+});
+
+function quoteCard(symbol: string) {
+  const title = screen.getByText('股票' + symbol, { selector: '.ant-statistic-title' });
+  return title.closest('.ant-card')!;
+}
+
+it('同一有效报价日逐卡可回查，闰日和真实零涨跌幅不降级', async () => {
+  respond();
+  render(<StockComparePage />);
+  await screen.findByTestId('radar');
+  expect(getPageDataSource()).toBe('real');
+  for (const symbol of symbols) {
+    const card = quoteCard(symbol);
+    expect(card.textContent).toContain('+0%');
+    expect(card.querySelector('time')?.dateTime).toBe('2024-02-29');
+    expect(card.textContent).toMatch(/报价日\s*2024-02-29/);
+  }
+  expect(document.body.textContent).not.toMatch(/报价日不一致|2023-12-31|2024-02-01/);
+});
+
+it('异日乱序按代码回查，明确限制同日比较；刷新后清除过期日期和提醒', async () => {
+  const pair = fixture();
+  pair.compare.data.stocks[2].quoteDate = '2024-02-26';
+  pair.compare.data.stocks.reverse();
+  respond(pair);
+  respond();
+  render(<StockComparePage />);
+  await screen.findByTestId('radar');
+  expect(getPageDataSource()).toBe('partial');
+  expect(buildDataAvailabilityClause(getPageDataSource())).toContain('dataSource=partial');
+  expect(quoteCard('000001').textContent).toContain('2024-02-26');
+  expect(quoteCard('600519').textContent).toContain('2024-02-29');
+  expect(document.body.textContent).toMatch(/报价日不一致.*不能.*同日/);
+  fireEvent.click(screen.getByText('刷新对比'));
+  expect(document.body.textContent).not.toContain('2024-02-26');
+  await waitFor(() => expect(getPageDataSource()).toBe('real'));
+  expect(quoteCard('000001').textContent).toContain('2024-02-29');
+  expect(document.body.textContent).not.toContain('报价日不一致');
+});
+
+it.each([
+  [null, '未提供'], [undefined, '未提供'], ['2025-02-29', '无效'],
+  ['2024-02-29T16:00:00Z', '无效'], ['2999-12-31', '无效'],
+] as const)('单只报价日 %s 不得以年报期、披露日或其它股票日期替代', async (date, reason) => {
+  const pair = fixture();
+  pair.compare.data.stocks[1].quoteDate = date;
+  respond(pair);
+  render(<StockComparePage />);
+  await screen.findByTestId('radar');
+  expect(getPageDataSource()).toBe('partial');
+  const card = quoteCard('000858');
+  expect(card.querySelector('time')).toBeNull();
+  expect(card.textContent).toContain('报价日');
+  expect(card.textContent).toContain(reason);
+  expect(card.textContent).not.toMatch(/\d{4}-\d{2}-\d{2}/);
+  expect(card.textContent).toContain('10.00+0%');
+  expect(quoteCard('000001').textContent).toContain('2024-02-29');
+  expect(document.body.textContent).not.toContain('报价日不一致');
+});
+
+it('旧响应全缺报价日仍保留行情，不能断言同日，也不能从财务日期推算', async () => {
+  const pair = fixture();
+  pair.compare.data.stocks.forEach(stock => { stock.quoteDate = undefined; });
+  respond(pair);
+  render(<StockComparePage />);
+  await screen.findByTestId('radar');
+  expect(getPageDataSource()).toBe('partial');
+  expect(document.querySelectorAll('time')).toHaveLength(0);
+  expect(document.body.textContent).not.toMatch(/2023-12-31|2024-02-01/);
+  expect(document.body.textContent).toContain('无法确认');
+  for (const symbol of symbols) expect(quoteCard(symbol).textContent).toContain('未提供');
+});
+
+it('报价日齐全时无评分和接口自报部分仍为 partial，自报不可用仍为 unavailable', async () => {
+  const noScores = fixture();
+  noScores.radar.dataSource = 'unavailable';
+  respond(noScores);
+  const partial = fixture();
+  partial.compare.dataSource = 'partial';
+  respond(partial);
+  const missing = fixture();
+  missing.compare.dataSource = 'unavailable';
+  respond(missing);
+  render(<StockComparePage />);
+  await screen.findAllByText('股票600519');
+  expect(getPageDataSource()).toBe('partial');
+  expect(quoteCard('600519').textContent).toContain('2024-02-29');
+  expect(screen.queryByTestId('radar')).toBeNull();
+  fireEvent.click(screen.getByText('刷新对比'));
+  await screen.findByTestId('radar');
+  expect(getPageDataSource()).toBe('partial');
+  fireEvent.click(screen.getByText('刷新对比'));
+  await screen.findByTestId('api-status-notice');
+  expect(getPageDataSource()).toBe('unavailable');
+  expect(document.body.textContent).not.toContain('2024-02-29');
+});
+
+it('旧选择的异日报价晚到，不能污染新选择同日结果和 AI 状态', async () => {
+  let finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  const old = fixture();
+  old.compare.data.stocks[2].quoteDate = '2024-02-26';
+  get.mockReturnValueOnce(pending.then(() => old.compare)).mockResolvedValueOnce(old.radar);
+  const current = fixture();
+  current.compare.data.stocks.shift();
+  current.radar.data.stocks.shift();
+  respond(current);
+  const { container } = render(<StockComparePage />);
+  fireEvent.click(container.querySelector('.ant-tag-close-icon')!);
+  await screen.findByTestId('radar');
+  await act(async () => finish());
+  expect(getPageDataSource()).toBe('real');
+  expect(quoteCard('000001').textContent).toContain('2024-02-29');
+  expect(container.textContent).not.toMatch(/2024-02-26|报价日不一致/);
 });
