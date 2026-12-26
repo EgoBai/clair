@@ -15,7 +15,7 @@
  * 诚实契约（红线）：
  *   - 东方财富请求用 AbortController 限时，读取响应体也受超时约束，
  *     任何失败一律返回 null，**绝不抛错、绝不编造数值**。
- *   - 成功：`dataSource: 'eastmoney'`；失败：空值 + `dataSource: 'unavailable'` + notes 显性说明。
+ *   - 完整数据标 eastmoney，部分可用标 partial，无法使用标 unavailable，并在 notes 标明缺口。
  *   - 本文件内 **严禁出现 Math.random**（backend/src/api/ 属诚实门禁 RED 域）。
  *
  * 【根因修复 P0-5B·交易日解析】原实现从今天起逐日回溯**最多 6 天**找龙虎榜。
@@ -50,7 +50,7 @@ const EM_DATA = 'https://datacenter-web.eastmoney.com/api/data/v1/get';
 const DETAIL_REPORT = 'RPT_DAILYBILLBOARD_DETAILSNEW';
 const BUY_REPORT = 'RPT_BILLBOARD_DAILYDETAILSBUY';
 const SELL_REPORT = 'RPT_BILLBOARD_DAILYDETAILSSELL';
-const RANK_PAGE_SIZE = 500;
+const MARKET_PAGE_SIZE = 500;
 
 const UNAVAILABLE_NOTE =
   '龙虎榜：东方财富数据中心不可达，或最近 10 个自然日内无龙虎榜数据（休市/当日未出榜）；tradeDate 为空表示未取到任何真实数据日期，后端未接入任何兜底/编造数据';
@@ -77,7 +77,7 @@ async function emGetPage(
     });
     if (!resp.ok) return null;
     const json = await resp.json();
-    if (!json?.success || !json?.result) return null;
+    if (json?.success !== true || !json.result) return null;
     return json.result;
   } catch {
     return null;
@@ -122,26 +122,31 @@ function isOrgSeat(row: any): boolean {
 }
 
 /** 拉取某交易日的龙虎榜明细（RPT_DAILYBILLBOARD_DETAILSNEW） */
-async function fetchDailyDetail(date: string): Promise<any[] | null> {
-  return emGet(DETAIL_REPORT, {
+async function fetchDailyDetail(date: string) {
+  return emGetPage(DETAIL_REPORT, {
     sortColumns: 'SECURITY_CODE',
     sortTypes: '1',
-    pageSize: '500',
+    pageSize: String(MARKET_PAGE_SIZE),
     pageNumber: '1',
     filter: `(TRADE_DATE='${date}')`,
   });
 }
 
-/**
- * 解析出「有数据的交易日」。
- * - 显式传 date：只查该日，无数据即 null（不猜测、不挪日）。
- * - 缺省：**一次轻量探测**取回全表最新的 TRADE_DATE（只要 TRADE_DATE 一列、pageSize=1），
- *   再拉该日明细。实测 2026-10-06（国庆休市）东财对明细返回 code 9201「返回数据为空」，
- *   而按 TRADE_DATE 倒序探测直接给出 2026-09-30 —— 比逐日回溯更快（1 次而非 N 次）
- *   且不会因为长假（国庆/春节可连休 7~9 天）超出固定回溯窗口而漏掉数据。
- *   探测失败时再退回逐日回溯（上限 MAX_LOOKBACK_DAYS 天）。
- * 返回该日的明细行，且 date 恒为**真实数据日期**（诚实红线：绝不把请求日当数据日）。
- */
+function tradeDay(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const date = value.slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}(?:$|[ T])/.test(value)) return null;
+  const time = Date.parse(date);
+  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === date ? date : null;
+}
+
+function detailCode(row: any): string | null {
+  const raw = row?.SECURITY_CODE;
+  if (typeof raw !== 'string' && typeof raw !== 'number') return null;
+  const code = normCode(String(raw));
+  return /^\d{6}$/.test(code) ? code : null;
+}
+
 const MAX_LOOKBACK_DAYS = 10;
 
 /** 轻量探测：取回东财全表最新的一个 TRADE_DATE（休市日不会误判） */
@@ -154,30 +159,20 @@ async function probeLatestTradeDate(): Promise<string | null> {
     pageSize: '1',
     pageNumber: '1',
   });
-  const d = String(rows?.[0]?.TRADE_DATE ?? '').slice(0, 10);
-  return /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : null;
+  return Array.isArray(rows) ? tradeDay(rows[0]?.TRADE_DATE) : null;
 }
 
-async function resolveRecentTrade(
-  date?: string,
-): Promise<{ date: string; rows: any[] } | null> {
-  if (date) {
-    const rows = await fetchDailyDetail(date);
-    return rows && rows.length ? { date, rows } : null;
-  }
-
-  // 首选：一次探测拿到最近有数据的交易日
+/** 排行仅依赖交易日。探测失败才逐日回溯，此时也须有明细行证明日期。 */
+async function resolveRecentTrade() {
   const latest = await probeLatestTradeDate();
-  if (latest) {
-    const rows = await fetchDailyDetail(latest);
-    if (rows && rows.length) return { date: latest, rows };
-  }
+  if (latest) return { date: latest };
 
-  // 兜底：逐日回溯（应对探测接口本身不可用）
   for (let i = 0; i < MAX_LOOKBACK_DAYS; i++) {
-    const d = minusDays(i);
-    const rows = await fetchDailyDetail(d);
-    if (rows && rows.length) return { date: d, rows };
+    const date = minusDays(i);
+    const page = await fetchDailyDetail(date);
+    if (Array.isArray(page?.data) && page.data.some(row => tradeDay(row?.TRADE_DATE) === date)) {
+      return { date, page };
+    }
   }
   return null;
 }
@@ -188,7 +183,7 @@ function seatQuery(date: string, code?: string) {
     ? `(SECURITY_CODE="${code}")(TRADE_DATE='${date}')`
     : `(TRADE_DATE='${date}')`;
   return {
-    pageSize: code ? '200' : String(RANK_PAGE_SIZE),
+    pageSize: code ? '200' : String(MARKET_PAGE_SIZE),
     pageNumber: '1',
     filter,
   };
@@ -200,18 +195,19 @@ function fetchSeatRows(reportName: string, date: string, code: string) {
 
 function isReportedNumber(value: unknown): boolean {
   if (typeof value === 'number') return Number.isFinite(value);
-  return typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value));
+  return typeof value === 'string' && /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(value.trim())
+    && Number.isFinite(Number(value));
 }
 
 /** 只请求第一页。空列表允许 0 页或 1 页，满页需要页数或总行数佐证。 */
-function rankPageIssue({ pages, count }: ReportPage, size: number): string | null {
+function pageIssue({ pages, count }: ReportPage, size: number, limit: number): string | null {
   for (const value of [pages, count]) {
     if (value == null) continue;
     if (!isReportedNumber(value) || !Number.isSafeInteger(Number(value)) || Number(value) < 0) {
       return '分页信息无效';
     }
   }
-  if (pages == null && count == null && size >= RANK_PAGE_SIZE) return '已满一页，无法确认数据完整性';
+  if (pages == null && count == null && size >= limit) return '已满一页，无法确认数据完整性';
   if ((pages != null && Number(pages) > 1) || (count != null && Number(count) > size)) return '未取全';
   if ((pages != null && Number(pages) === 0 && size > 0) || (count != null && Number(count) !== size)) {
     return '分页信息与实际行数不符';
@@ -226,7 +222,7 @@ async function fetchRankSide(report: typeof BUY_REPORT | typeof SELL_REPORT, dat
   if (!Array.isArray(page?.data)) return { rows: null, issue: label + '不可得' };
 
   const data = page.data;
-  const issue = rankPageIssue(page, data.length);
+  const issue = pageIssue(page, data.length, MARKET_PAGE_SIZE);
   if (issue) return { rows: null, issue: label + issue };
 
   const field = report === BUY_REPORT ? 'BUY' : 'SELL';
@@ -311,77 +307,115 @@ function emptyOverview(tradeDate: string, notes: string): TopTraderOverview & { 
   };
 }
 
-// ⚠️ 注册顺序要求：/top-traders/overview 与 /top-traders/seat/rank 必须在
-//    /top-traders/:symbol 之前注册，否则会被 :symbol 吞掉。
+function unavailableOverview(notes: string) {
+  return {
+    ...emptyOverview('', notes),
+    totalStocks: null, buyDominantCount: null, sellDominantCount: null,
+    totalBuyAmount: null, totalSellAmount: null, totalNetAmount: null,
+  };
+}
 
-// 龙虎榜概览（默认最近交易日；date 缺省时回溯至多 5 个交易日）
+function amount(value: unknown, signed = false): number | null {
+  return isReportedNumber(value) && (signed || Number(value) >= 0) ? Number(value) : null;
+}
+
+function sum(values: (number | null)[]): number | null {
+  let total = 0;
+  for (const value of values) {
+    if (value === null) return null;
+    total += value;
+  }
+  return Number.isFinite(total) ? total : null;
+}
+
+/** 同股同日按原契约累加不同原因。重复原因或金额相同时，无法证明两笔独立。 */
+function detailTotals(rows: any[]) {
+  const reasons = new Set<string>();
+  const amounts = new Set<string>();
+  const invalid = (issue: string) => ({ buyTotal: null, sellTotal: null, netTotal: null, issue });
+  const buys = [], sells = [], nets = [];
+  for (const row of rows) {
+    const buy = amount(row.BILLBOARD_BUY_AMT);
+    const sell = amount(row.BILLBOARD_SELL_AMT);
+    const net = amount(row.BILLBOARD_NET_AMT, true);
+    const reason = String(row.EXPLANATION ?? '').trim();
+    const key = JSON.stringify([buy, sell, net]);
+    if (reasons.has(reason) || amounts.has(key) || (rows.length > 1 && !reason)) {
+      return invalid('同股同日上榜原因或金额可能重复，无法确认合计');
+    }
+    // 原始金额单位为元。按分核对，容忍十进制小数的浮点误差，不据差额补缺。
+    if (buy !== null && sell !== null && net !== null && Math.abs(buy - sell - net) >= 0.005) {
+      return invalid('明细买卖额与披露净额不符');
+    }
+    reasons.add(reason);
+    amounts.add(key);
+    buys.push(buy);
+    sells.push(sell);
+    nets.push(net);
+  }
+  const buyTotal = sum(buys), sellTotal = sum(sells), netTotal = sum(nets);
+  const missing = [buyTotal === null && '买入额', sellTotal === null && '卖出额', netTotal === null && '净额']
+    .filter(Boolean).join('、');
+  return { buyTotal, sellTotal, netTotal, issue: missing ? '明细' + missing + '缺失或无效' : null };
+}
+
+function buildOverview(date: string, page: ReportPage | null) {
+  if (!page) return emptyOverview('', UNAVAILABLE_NOTE);
+  if (!Array.isArray(page.data)) return unavailableOverview('龙虎榜明细不可得');
+  const issue = pageIssue(page, page.data.length, MARKET_PAGE_SIZE);
+  if (issue) return unavailableOverview('龙虎榜明细' + issue);
+  if (!page.data.length) return emptyOverview('', '该日无龙虎榜明细，无法确认交易日');
+
+  const byCode = new Map<string, any[]>();
+  for (const row of page.data) {
+    if (tradeDay(row?.TRADE_DATE) !== date) return unavailableOverview('龙虎榜明细交易日缺失或不符');
+    const code = detailCode(row);
+    if (!code) return unavailableOverview('龙虎榜明细证券代码缺失或无效');
+    const group = byCode.get(code) ?? [];
+    group.push(row);
+    byCode.set(code, group);
+  }
+
+  const stocks = [...byCode].map(([symbol, rows]) => ({
+    symbol, name: String(rows[0].SECURITY_NAME_ABBR ?? ''), reason: String(rows[0].EXPLANATION ?? ''),
+    ...detailTotals(rows),
+  }));
+  const totalBuyAmount = sum(stocks.map(s => s.buyTotal));
+  const totalSellAmount = sum(stocks.map(s => s.sellTotal));
+  const totalNetAmount = sum(stocks.map(s => s.netTotal));
+  const issues = new Set(stocks.map(s => s.issue).filter(Boolean));
+  if (!issues.size && [totalBuyAmount, totalSellAmount, totalNetAmount].includes(null)) issues.add('金额合计超出范围');
+
+  // 任何一只的净额缺失，整张净额榜和方向统计都不可信。
+  const ranked = totalNetAmount === null ? [] : stocks.flatMap(({ symbol, name, reason, netTotal }) =>
+    netTotal === null ? [] : [{ symbol, name, reason, netAmount: netTotal }]);
+  return {
+    tradeDate: date, totalStocks: stocks.length, totalBuyAmount, totalSellAmount, totalNetAmount,
+    buyDominantCount: totalNetAmount === null ? null : ranked.filter(s => s.netAmount > 0).length,
+    sellDominantCount: totalNetAmount === null ? null : ranked.filter(s => s.netAmount < 0).length,
+    topBuyStocks: [...ranked].sort((a, b) => b.netAmount - a.netAmount).slice(0, 5),
+    topSellStocks: [...ranked].sort((a, b) => a.netAmount - b.netAmount).slice(0, 5),
+    industryDistribution: {},
+    ...(issues.size ? { dataSource: 'partial', notes: [...issues].join('；') } : { dataSource: 'eastmoney' }),
+  };
+}
+
+// /overview 和 /seat/rank 必须先于 /:symbol 注册。
 router.get(
   '/top-traders/overview',
   asyncHandler(async (req: Request, res: Response) => {
-    const dateQ =
-      typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date)
-        ? req.query.date
-        : undefined;
-
-    const resolved = await resolveRecentTrade(dateQ);
+    const date = req.query.date;
+    if (date !== undefined && (typeof date !== 'string' || tradeDay(date) !== date)) {
+      sendSuccess(res, unavailableOverview('查询交易日无效'));
+      return;
+    }
+    const resolved = date ? { date } : await resolveRecentTrade();
     if (!resolved) {
-      // 诚实红线：拿不到数据时 tradeDate 给空串，不回填请求日
       sendSuccess(res, emptyOverview('', UNAVAILABLE_NOTE));
       return;
     }
-
-    const rows = resolved.rows;
-
-    // 同一只股票会因不同上榜原因出现多行 → 按 SECURITY_CODE 去重聚合
-    const byCode = new Map<
-      string,
-      { symbol: string; name: string; buy: number; sell: number; net: number; reason: string }
-    >();
-    for (const r of rows) {
-      const code = String(r?.SECURITY_CODE ?? '').trim();
-      if (!code) continue;
-      const cur =
-        byCode.get(code) ??
-        {
-          symbol: code,
-          name: String(r?.SECURITY_NAME_ABBR ?? ''),
-          buy: 0,
-          sell: 0,
-          net: 0,
-          reason: String(r?.EXPLANATION ?? ''),
-        };
-      cur.buy += num(r?.BILLBOARD_BUY_AMT);
-      cur.sell += num(r?.BILLBOARD_SELL_AMT);
-      cur.net += num(r?.BILLBOARD_NET_AMT);
-      byCode.set(code, cur);
-    }
-
-    const stocks = [...byCode.values()];
-    const totalBuyAmount = rows.reduce((s, r) => s + num(r?.BILLBOARD_BUY_AMT), 0);
-    const totalSellAmount = rows.reduce((s, r) => s + num(r?.BILLBOARD_SELL_AMT), 0);
-    const totalNetAmount = rows.reduce((s, r) => s + num(r?.BILLBOARD_NET_AMT), 0);
-
-    const overview: TopTraderOverview & { dataSource: string; notes?: string } = {
-      tradeDate: resolved.date,
-      totalStocks: stocks.length,
-      buyDominantCount: stocks.filter((s) => s.net > 0).length,
-      sellDominantCount: stocks.filter((s) => s.net < 0).length,
-      totalBuyAmount,
-      totalSellAmount,
-      totalNetAmount,
-      topBuyStocks: [...stocks]
-        .sort((a, b) => b.net - a.net)
-        .slice(0, 5)
-        .map((s) => ({ symbol: s.symbol, name: s.name, netAmount: s.net, reason: s.reason })),
-      topSellStocks: [...stocks]
-        .sort((a, b) => a.net - b.net)
-        .slice(0, 5)
-        .map((s) => ({ symbol: s.symbol, name: s.name, netAmount: s.net, reason: s.reason })),
-      // 真实源不提供行业字段，故置空 {}（前端对空对象自动隐藏行业分布卡片）
-      industryDistribution: {},
-      dataSource: 'eastmoney',
-    };
-    sendSuccess(res, overview);
+    const page = resolved.page ?? await fetchDailyDetail(resolved.date);
+    sendSuccess(res, buildOverview(resolved.date, page));
   }),
 );
 
