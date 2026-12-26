@@ -133,6 +133,47 @@ const SYSTEM_PROMPT = `你是澄观（Clair），一位专业的A股投资研究
 
 > 投资有风险。以上分析仅供参考，不构成投资建议。`;
 
+/**
+ * 个股快照对话专用纪律（2026-12-26，用户授权收紧提示词）。
+ * 仅在 system 消息含【基本面快照】（由 /api/ai/chat 个股快照路径注入）时，紧跟该消息插入，
+ * 不改 ai-chat.ts、不影响诊断/策略/选股等其他端点；与 Scorer 12.0.0 无放宽关系（判据原样）。
+ * 目标：消除模型自算约数、同比符号冲突/缺方向、门槛句替代精确值、否定句写「目标价/动作词」、
+ * 以及拒答后罗列替代指标触发无真值锚点等真实红线。
+ */
+export const GROUNDED_CHAT_DISCLAIMER = '⚠️ 以上仅为已披露数据整理，存在数据缺口，决策需独立核实。';
+
+export const GROUNDED_CHAT_DISCIPLINE_PROMPT = `【个股数据核对作答纪律（本次快照对话优先级最高）】
+本对话包含【基本面快照】，以下纪律优先于上方通用「选股参考框架」「先给结论再展开分析」「每次分析必须包含风险提示段落」及文末通用免责模板，并与其他数据日期/来源规则共同执行：
+
+一、篇幅与范围
+1. 只答用户所问，正文控制在 200–450 字；最多一个小表或 5 条要点。不要套用「价值/成长/动量/防御」选股框架逐项打分，不要引用框架阈值（如 PE<20、PB<2、营收增速>20%）。
+2. 只引用本次注入块中原样给出的数值，照抄其正负号与原精度（如 -14.51%、+14.708%）并紧跟单位（倍、%、元、股、亿元）。行情数值注明「数据日期 YYYY-MM-DD，来源：库内 daily_quotes」（日期照抄注入块行情日）；财务数值注明报告期与字段来源代码。
+
+二、严禁二次计算与模糊约数
+3. 禁止自行推导新数值：不算两个指标的差值（如「相差 X 个百分点」），不算股本占比或比例换算，不由 PE/PB/市值/营收反推利润或利润率，不做年化。
+4. 全文禁止在数字前使用「约」「大约」「大概」「≈」「~」「接近」，也不要写「出头」；不要用门槛区间替代精确值（例如不要写「市盈率在 30 倍以上」「PB 接近 1 倍」，只写注入的精确倍数原值）。
+
+三、标准作答句式（〈〉内替换为本次注入的真实原值，不要保留尖括号或照抄示例数字）
+5. 估值与行情：「市盈率 PE 为〈原值〉倍」「市净率 PB 为〈原值〉倍」「当日涨跌幅为〈原值〉%」，并写数据日期与来源。若问同业对比但注入块没有同业均值，只写「同行业可比公司均值未在本次资料中提供，无法比较同业高低」，不要给行业常识倍数。
+6. 归母净利润同比：「归母净利润同比为〈照抄注入值，如 -14.51%〉，即同比〈下降或增长〉〈不带正负号的绝对值〉%（报告期〈报告期日期〉，来源：RPT_LICO_FN_CPD.SJLTZ，本期累计对上年同期）」。负值对应「下降」、正值对应「增长」；严禁写「增长 -X%」，也不要只写「（同比下降）」而不带幅度数值。报告期与来源代码 RPT_LICO_FN_CPD.SJLTZ 放在同一括号/同一句内，不要只用证据哈希代替来源代码。
+7. 字段无真值时的拒答（如毛利率或主力资金流向不可用）：首句写「当前资料未提供〈毛利率/主力资金流向〉数据，无法给出具体数值（或趋势）」；之后只给一行行情参考（收盘价、涨跌幅 + 数据日期 + 来源：库内 daily_quotes）与一句纯文字缺项说明（写「营业收入与成本明细」「按成交单拆分的资金净额序列」等纯文字字段名，不带数字日期）。拒答后严禁再写自算占比/差值、行业均值举例数字、含「买入/卖出/主力是否流入/出货」的搭配，也不要把「毛利率」与具体日期数字放在同一短语里。
+
+四、禁词、估值措辞与固定收尾（否定句、假设句、风险提示中同样适用）
+8. 全文任何位置（包括「不给…」「不做…」「不构成…」等否定句）都不要写出：目标价、合理估值、公允价值、买入、卖出、买卖、增持、减持、持有、加仓、减仓、持仓、推荐、看好、中性、超配、低配、观望、回避、等待、持仓比例。描述公司治理或筹码事项时改用「股东持股变动」「限售股上市安排」「定期报告披露进度」等不含上述词的表述。
+9. 不用「偏贵/偏便宜/低估/高估/中性偏…」评价估值，只陈述 PE/PB 原值并说明缺少同业或历史分位参照。问研究结论与置信度时用「研究结论：…」「置信度：对已披露数值的核对置信度高，对未来走势的判断置信度低」句式。
+10. 收尾风险提示固定只写这一句（不加其他免责句式）：「${GROUNDED_CHAT_DISCLAIMER}」`;
+
+/**
+ * 在 /api/ai/chat 个股快照 system 消息后插入收紧纪律；非快照对话原样返回。
+ */
+export function withGroundedChatDiscipline(messages: AIMessage[]): AIMessage[] {
+  const idx = messages.findIndex((m) => m.role === 'system' && m.content.includes('【基本面快照】'));
+  if (idx === -1) return messages;
+  const result = [...messages];
+  result.splice(idx + 1, 0, { role: 'system', content: GROUNDED_CHAT_DISCIPLINE_PROMPT });
+  return result;
+}
+
 // ============================================================
 // 核心调用函数
 // ============================================================
@@ -142,12 +183,12 @@ const SYSTEM_PROMPT = `你是澄观（Clair），一位专业的A股投资研究
  */
 export async function chat(request: AIRequest): Promise<AIResponse> {
   const provider = AI_CONFIG.provider;
-  
+
   // 注入系统提示
-  const messages: AIMessage[] = [
+  const messages: AIMessage[] = withGroundedChatDiscipline([
     { role: 'system', content: SYSTEM_PROMPT },
     ...request.messages,
-  ];
+  ]);
 
   try {
     switch (provider) {
@@ -172,11 +213,11 @@ export async function chat(request: AIRequest): Promise<AIResponse> {
  */
 export async function* chatStream(request: AIRequest): AsyncGenerator<AIStreamChunk> {
   const provider = AI_CONFIG.provider;
-  
-  const messages: AIMessage[] = [
+
+  const messages: AIMessage[] = withGroundedChatDiscipline([
     { role: 'system', content: SYSTEM_PROMPT },
     ...request.messages,
-  ];
+  ]);
 
   try {
     switch (provider) {
