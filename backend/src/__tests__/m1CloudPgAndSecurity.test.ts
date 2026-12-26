@@ -110,6 +110,7 @@ describe('M1-1 · localPostgres 显式远端开关与本机采集红线', () => 
 
 describe('M1-2 · 跨实例 jti 撤销与共享限流存储', () => {
   beforeEach(() => {
+    vi.stubEnv('DATABASE_URL', '');
     process.env.JWT_SECRET = 'm1-test-jwt-secret-key-0123456789abcdef0123456789';
     resetAuthState();
   });
@@ -119,6 +120,7 @@ describe('M1-2 · 跨实例 jti 撤销与共享限流存储', () => {
     const rlStore = await import('../db/rateLimitStore').catch(() => null);
     if (rlStore?.configureRateLimitStore) await rlStore.configureRateLimitStore(undefined);
     resetAuthState();
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });
 
@@ -160,6 +162,52 @@ describe('M1-2 · 跨实例 jti 撤销与共享限流存储', () => {
     await request(appA).get('/hit').expect(200);
     await request(appB).get('/hit').expect(200);
     await request(appA).get('/hit').expect(429);
+  });
+
+  it('未配置共享库仍按本机额度限流，已接入后计数故障不得执行写入或重置额度', async () => {
+    const { rateLimit } = await import('../middleware/rateLimit');
+    const { configureRateLimitStore } = await import('../db/rateLimitStore');
+    const app = express();
+    const writes: string[] = [];
+    app.post('/write/:id', rateLimit({ max: 1, scope: 'm1-write' }), (req, res) => {
+      writes.push(req.params.id);
+      res.sendStatus(201);
+    });
+    const write = (id: string) => request(app).post('/write/' + id);
+    await write('local').expect(201);
+    await write('local-over').expect(429);
+
+    const store = createMockRateLimitKnex();
+    await configureRateLimitStore(store);
+    await write('shared').expect(201);
+    store.raw.mockRejectedValueOnce(new Error('private-driver-detail'));
+    const failed = await write('offline').expect(503);
+    expect(failed.body).toMatchObject({ success: false, code: 'SERVICE_UNAVAILABLE' });
+    expect(JSON.stringify(failed.body)).not.toContain('private-driver-detail');
+    expect(failed.headers).not.toHaveProperty('x-ratelimit-remaining');
+    await write('shared-over').expect(429);
+    expect(writes).toEqual(['local', 'shared']);
+  });
+
+  it('显式传入共享连接后重新装配失败，只在明确关闭共享存储后恢复本机模式', async () => {
+    const { rateLimit } = await import('../middleware/rateLimit');
+    const { configureRateLimitStore } = await import('../db/rateLimitStore');
+    const app = express();
+    const write = vi.fn();
+    app.post('/write', rateLimit({ scope: 'm1-reconfigure' }), (_req, res) => {
+      write();
+      res.sendStatus(201);
+    });
+    const store = createMockRateLimitKnex();
+    await configureRateLimitStore(store);
+    await request(app).post('/write').expect(201);
+    store.raw.mockRejectedValueOnce(new Error('setup failed'));
+    await expect(configureRateLimitStore(store)).rejects.toThrow('setup failed');
+    const failed = await request(app).post('/write');
+    expect([failed.status, write.mock.calls.length]).toEqual([503, 1]);
+    await configureRateLimitStore(undefined);
+    await request(app).post('/write').expect(201);
+    expect(write).toHaveBeenCalledTimes(2);
   });
 });
 
