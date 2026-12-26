@@ -186,6 +186,9 @@ function calcMACD(
 
 // ==================== 策略信号生成 ====================
 
+/** 仅用于可以向用户说明的输入问题，不能将系统异常包装为此类型。 */
+export class BacktestInputError extends Error {}
+
 interface Signal {
   type: 'buy' | 'sell' | 'hold';
   strength: number; // 0-1
@@ -303,6 +306,54 @@ function generateSignalMACD(
   return { type: 'hold', strength: 0, reason: '无交叉信号' };
 }
 
+// 与 clair-worker/worker.js 的 breakout 一致。交易判断保留原始精度，
+// 不使用展示用的四位小数。每根 K 线只用截至当日的收盘价。
+function bollingerSignals(closes: number[], period: number, multiplier: number): Signal[] {
+  if (!Number.isInteger(period) || period < 2 || !Number.isFinite(multiplier) || multiplier <= 0) {
+    throw new BacktestInputError('布林带周期须为不小于 2 的整数，标准差倍数须为正数');
+  }
+  if (closes.length <= period) {
+    throw new BacktestInputError(`布林带突破至少需要 ${period + 1} 条 K 线才能比较相邻窗口，请扩大区间`);
+  }
+  const middle = calcMA(closes, period);
+  let previousUpper: number | null = null;
+  return closes.map((close, i) => {
+    const mid = middle[i];
+    if (mid === null) return { type: 'hold', strength: 0, reason: '数据不足' };
+    let varianceSum = 0;
+    for (let j = i - period + 1; j <= i; j++) varianceSum += (closes[j] - mid) ** 2;
+    const upper = mid + multiplier * Math.sqrt(varianceSum / period);
+    const prev = previousUpper;
+    previousUpper = upper;
+    if (prev === null) return { type: 'hold', strength: 0, reason: '数据不足' };
+    if (closes[i - 1] <= prev && close > upper) {
+      return { type: 'buy', strength: 1, reason: '收盘价突破布林带上轨' };
+    }
+    if (closes[i - 1] >= mid && close < mid) {
+      return { type: 'sell', strength: 1, reason: '收盘价跌破布林带中轨' };
+    }
+    return { type: 'hold', strength: 0, reason: '无突破信号' };
+  });
+}
+
+function prepareSignals(closes: number[], params: StrategyParams): (index: number) => Signal {
+  if (params.type === 'boll') {
+    const signals = bollingerSignals(closes, params.bollPeriod ?? 20, params.bollStdDev ?? 2);
+    return i => signals[i];
+  }
+  const cache = preComputeIndicators(closes, params);
+  switch (params.type) {
+    case 'ma_cross':
+      return i => generateSignalMA(cache, i, params.fastPeriod || 5, params.slowPeriod || 20);
+    case 'rsi':
+      return i => generateSignalRSI(cache, i, params.rsiOversold || 30, params.rsiOverbought || 70);
+    case 'macd':
+      return i => generateSignalMACD(cache, i);
+    default:
+      throw new BacktestInputError('不支持的回测策略');
+  }
+}
+
 // ==================== 回测引擎核心 ====================
 
 export function runBacktest(
@@ -319,11 +370,13 @@ export function runBacktest(
   const slippage = params.slippage || 0.001;
 
   const closes = klineData.map((d) => d.close);
+  if (closes.some(close => !Number.isFinite(close) || close <= 0)) {
+    throw new BacktestInputError('回测区间存在无效收盘价，无法计算交易和基准收益');
+  }
   const startDate = klineData[0].tradeDate;
   const endDate = klineData[klineData.length - 1].tradeDate;
 
-  // Pre-compute all indicators ONCE - O(n) instead of O(n²)
-  const indicatorCache = preComputeIndicators(closes, params);
+  const signalAt = prepareSignals(closes, params);
 
   // 模拟交易
   let cash = initialCapital;
@@ -338,22 +391,7 @@ export function runBacktest(
   for (let i = 0; i < klineData.length; i++) {
     const bar = klineData[i];
     const price = bar.close;
-    let signal: Signal;
-
-    // 生成信号 (using pre-computed cache - O(1) per bar)
-    switch (strategy) {
-      case 'ma_cross':
-        signal = generateSignalMA(indicatorCache, i, params.fastPeriod || 5, params.slowPeriod || 20);
-        break;
-      case 'rsi':
-        signal = generateSignalRSI(indicatorCache, i, params.rsiOversold || 30, params.rsiOverbought || 70);
-        break;
-      case 'macd':
-        signal = generateSignalMACD(indicatorCache, i);
-        break;
-      default:
-        signal = { type: 'hold', strength: 0, reason: '未知策略' };
-    }
+    const signal = signalAt(i);
 
     // 执行交易（A股T+1 + 印花税 + 100股整数倍）
     if (signal.type === 'buy' && position === 0) {
@@ -468,7 +506,9 @@ export function runBacktest(
 
   return {
     strategy,
-    params,
+    params: strategy === 'boll'
+      ? { ...params, bollPeriod: params.bollPeriod ?? 20, bollStdDev: params.bollStdDev ?? 2 }
+      : params,
     symbol: klineData[0] ? 'STOCK' : '',
     startDate,
     endDate,

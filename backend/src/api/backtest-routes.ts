@@ -7,7 +7,7 @@ import { db } from '../db/dbFactory';
 import { validateBody, schemas } from '../middleware/validation';
 import { asyncHandler, sendHonest } from '../utils/apiResponse';
 import { normalizeSymbol } from '../utils/symbolUtils';
-import { runBacktest, STRATEGY_PRESETS, type StrategyType } from '../utils/backtestEngine';
+import { BacktestInputError, runBacktest, STRATEGY_PRESETS, type StrategyType } from '../utils/backtestEngine';
 import type { KLineData } from '@shared/types';
 
 const router = Router();
@@ -36,7 +36,6 @@ const STRATEGY_ALIAS: Record<string, StrategyType> = {
   rsi_reversal: 'rsi',
   macd_trend: 'macd',
   breakout: 'boll',
-  custom: 'custom',
 };
 
 /**
@@ -245,6 +244,9 @@ router.post('/backtest/run', validateBody(schemas.backtestRun), async (req, res)
 
     sendHonest(res, 'real', result as unknown as Record<string, unknown>);
   } catch (error) {
+    if (error instanceof BacktestInputError) {
+      return res.status(400).json({ success: false, dataSource: 'unavailable', error: error.message });
+    }
     console.error('回测执行失败:', error);
     res.status(500).json({
       success: false,
@@ -360,12 +362,13 @@ router.post('/backtest/compare', validateBody(schemas.backtestCompare), async (r
         if (!engineStrategy) {
           return {
             strategy: strat.strategy,
+            dataSource: 'unavailable',
             error: `不支持的策略类型: ${strat.strategy}（支持 ma_cross/rsi_reversal/macd_trend/breakout）`,
           };
         }
         const result = runBacktest(klineData, {
-          type: engineStrategy,
           ...strat.parameters,
+          type: engineStrategy,
           ...(compareCapital > 0 ? { initialCapital: compareCapital } : {}),
         });
         result.symbol = symbol;
@@ -373,6 +376,7 @@ router.post('/backtest/compare', validateBody(schemas.backtestCompare), async (r
       } catch (err) {
         return {
           strategy: strat.strategy,
+          dataSource: 'unavailable',
           error: err instanceof Error ? err.message : '回测失败',
         };
       }
@@ -382,7 +386,9 @@ router.post('/backtest/compare', validateBody(schemas.backtestCompare), async (r
     const actualStart = klineData[0]?.tradeDate || start;
     const actualEnd = klineData[klineData.length - 1]?.tradeDate || end;
 
-    sendHonest(res, 'real', {
+    const failed = results.filter((row: object) => 'error' in row).length;
+    const source = failed === 0 ? 'real' : failed === results.length ? 'unavailable' : 'partial';
+    sendHonest(res, source, {
       symbol,
       requestedRange: { start, end },
       actualRange: {
