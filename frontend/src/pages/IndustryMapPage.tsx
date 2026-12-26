@@ -17,12 +17,10 @@ import {
   Tag,
   Space,
   Button,
-  Select,
   Spin,
   Skeleton,
   Tabs,
   List,
-  Badge,
   Tooltip,
   Input,
   message,
@@ -31,9 +29,9 @@ import {
 } from 'antd';
 import { EmptyState, ErrorState } from '../components/Common/StateComponents';
 import { ApiStatusNotice } from '../components/Common/ApiStatusNotice';
-import { type ApiStatus, readDataSource } from '../utils/apiStatus';
+import { type ApiStatus } from '../utils/apiStatus';
 import { statusFromFailure } from '../services/apiGateway';
-import { statusToDataSource, useSyncPageDataSource } from '../utils/pageDataSource';
+import { useSyncPageDataSource } from '../utils/pageDataSource';
 import { readSseFrame } from '../utils/aiResponse';
 import { CHAT_FALLBACK_MESSAGE } from '../services/aiClient';
 import {
@@ -86,8 +84,6 @@ import { DEMO_INDUSTRY_CHAIN, buildIndustryScores } from '../utils/demoData';
 
 const { Title, Text, Paragraph } = Typography;
 const { TabPane } = Tabs;
-const { Search } = Input;
-const { Option } = Select;
 
 /**
  * 后端地址取自唯一真源 config/apiBase.ts（不再自行解析环境变量）。
@@ -355,6 +351,36 @@ export function sortHotSectors<T extends { score?: unknown }>(sectors: T[]): T[]
   });
 }
 
+interface Sector {
+  industry: string;
+  score?: number | null;
+  avg_change_percent?: number | null;
+}
+
+type SectorStatus = 'real' | 'partial' | 'unavailable' | 'stale' | 'demo';
+interface SectorResult { status: SectorStatus; rows: Sector[] }
+
+function readSectors(body: {
+  success?: boolean;
+  dataSource?: string;
+  data?: Sector[] | { sectors?: Sector[]; dataSource?: string; meta?: { source?: string } };
+} | null): SectorResult {
+  // Express 与 Worker 都返回 data.sectors，兼容旧数组。静态产业链目录不含行情。
+  const payload = body?.data;
+  const nested = Array.isArray(payload) ? undefined : payload;
+  const flags = [body?.dataSource, nested?.dataSource, nested?.meta?.source];
+  const rows = Array.isArray(payload) ? payload : nested?.sectors;
+  if (!body?.success || flags.includes('unavailable') || flags.includes('demo') || !Array.isArray(rows)) {
+    return { status: 'unavailable', rows: [] };
+  }
+  const usable = rows.filter(row => typeof row?.industry === 'string' && row.industry.trim()
+    && (Number.isFinite(row.score) || Number.isFinite(row.avg_change_percent)));
+  if (!usable.length) return { status: 'unavailable', rows: [] };
+  const incomplete = flags.includes('partial') || usable.length !== rows.length
+    || usable.some(row => !Number.isFinite(row.score) || !Number.isFinite(row.avg_change_percent));
+  return { status: flags.includes('stale') ? 'stale' : incomplete ? 'partial' : 'real', rows: sortHotSectors(usable).slice(0, 5) };
+}
+
 // ============= 主页面组件 =============
 const IndustryMapPage: React.FC = () => {
   const navigate = useNavigate();
@@ -372,16 +398,10 @@ const IndustryMapPage: React.FC = () => {
   const [chainError, setChainError] = useState<string | null>(null);
   const [chainStatus, setChainStatus] = useState<ApiStatus | null>(null);
   const detailRequestRef = useRef(0);
-  /**
-   * 展示模式（VITE_SHOWCASE=1）降级标记：
-   * chainDemo / sectorsDemo 为 true 时渲染的是演示数据，**必须**同时渲染「演示数据」标识。
-   */
   const [chainDemo, setChainDemo] = useState(false);
-  const [sectorsDemo, setSectorsDemo] = useState(false);
-  const [hotSectors, setHotSectors] = useState<any[]>([]);
-  useSyncPageDataSource(
-    initialLoading ? null : (chainDemo || sectorsDemo) ? 'unavailable' : statusToDataSource(chainStatus),
-  );
+  const [chainPartial, setChainPartial] = useState(false);
+  const [sectors, setSectors] = useState<SectorResult | null>(null);
+  const hotSectors = sectors?.rows ?? [];
   const [question, setQuestion] = useState('');
   const [aiAnswer, setAiAnswer] = useState('');
   // 诚实降级态：LLM 不可用时不把 ⚠️ 提示当 AI 解读正文，改由这里承载中文原因
@@ -398,8 +418,10 @@ const IndustryMapPage: React.FC = () => {
         const response = await fetch(`${API_BASE}/api/industry-chains`, { signal: controller.signal });
         const data = await response.json();
         const list = data?.data?.chains;
-        if (active && data?.success && Array.isArray(list)) {
-          setChains(list);
+        const candidates = Array.isArray(list) ? list.filter(item => item?.id && item?.name) : [];
+        if (active && response.ok && data?.success && candidates.length
+          && ![data.dataSource, data.data?.dataSource].includes('unavailable')) {
+          setChains(candidates);
         }
       } catch {
         // 保留已知的本地列表作为候选，API 失败后仍要完成匹配判定。
@@ -414,41 +436,26 @@ const IndustryMapPage: React.FC = () => {
     };
   }, []);
 
-  // 获取实时板块景气度
   useEffect(() => {
-    const fetchHotSectors = async () => {
+    const controller = new AbortController();
+    async function fetchHotSectors() {
+      let result: SectorResult = { status: 'unavailable', rows: [] };
       try {
-        const resp = await fetch(`${API_BASE}/api/sectors/momentum`);
-        const data = await resp.json();
-        if (data.success) {
-          const sorted = sortHotSectors(data.data || []);
-          if (sorted.length > 0) {
-            setHotSectors(sorted.slice(0, 5));
-            setSectorsDemo(false);
-            return;
-          }
-        }
-        if (isShowcaseBuild()) {
-          // 展示模式：降级为演示板块（带「演示数据」标识）
-          setHotSectors(buildIndustryScores().slice(0, 5));
-          setSectorsDemo(true);
-          return;
-        }
-        setHotSectors([]);
+        const resp = await fetch(`${API_BASE}/api/sectors/momentum`, { signal: controller.signal });
+        if (resp.ok) result = readSectors(await resp.json());
       } catch {
-        if (isShowcaseBuild()) {
-          // 展示模式：接口不可达 → 演示板块（带「演示数据」标识）
-          setHotSectors(buildIndustryScores().slice(0, 5));
-          setSectorsDemo(true);
-          return;
-        }
-        // 接口不可达时如实置空，不使用伪造演示数据
-        setHotSectors([]);
+        // 板块请求失败不影响独立取得的产业链详情。
       }
-    };
-    fetchHotSectors();
+      if (controller.signal.aborted) return;
+      if (result.status === 'unavailable' && isShowcaseBuild()) {
+        result = { status: 'demo', rows: buildIndustryScores().slice(0, 5) };
+      }
+      setSectors(result);
+    }
+    void fetchHotSectors();
+    return () => controller.abort();
   }, []);
-  
+
   // 根据 industry 参数匹配产业链 ID。匹配不到时返回 null，不能静默切换到另一条链。
   const matchChainId = useCallback((industryName: string): string | null => {
     const name = normalizeIndustryName(industryName);
@@ -487,6 +494,8 @@ const IndustryMapPage: React.FC = () => {
   const fetchChainDetail = useCallback(async (chainId: string) => {
     const requestId = ++detailRequestRef.current;
     setChainLoading(true);
+    setSelectedSegment(null);
+    setChainPartial(false);
     try {
       const response = await fetch(`${API_BASE}/api/industry-chains/${chainId}`);
       const data = await response.json();
@@ -498,13 +507,26 @@ const IndustryMapPage: React.FC = () => {
        */
       const payload = data?.data;
       const chain = payload?.chain ?? (payload && Array.isArray(payload.layers) ? payload : null);
-      if (readDataSource(data) === 'unavailable') {
+      const flags = [data?.dataSource, payload?.dataSource, payload?.meta?.source, chain?.dataSource];
+      if (flags.includes('unavailable') || flags.includes('demo')) {
         setSelectedChain(null);
         setChainError(data?.message || '产业链数据源暂不可用');
         setChainStatus({ kind: 'unavailable', reason: data?.message });
         setChainDemo(false);
-      } else if (data?.success && chain) {
-        setSelectedChain(chain);
+      } else if (response.ok && data?.success && chain?.id === chainId && chain.name) {
+        // 仅有摘要的产业链没有 layers；有环节时也可能只有结构、查不到公司。
+        const layers = Array.isArray(chain.layers) ? (chain as IndustryChain).layers : [];
+        const structure = layers.filter(Boolean).map(layer => ({
+          ...layer,
+          segments: (Array.isArray(layer.segments) ? layer.segments : []).filter(Boolean).map(segment => ({
+            ...segment,
+            companies: (Array.isArray(segment.companies) ? segment.companies : [])
+              .filter(company => typeof company?.symbol === 'string' && company.symbol.trim()),
+          })),
+        }));
+        setSelectedChain({ ...chain, layers: structure });
+        setChainPartial(flags.includes('partial') || flags.includes('stale')
+          || structure.some(layer => !layer.segments.length || layer.segments.some(segment => !segment.companies.length)));
         setChainError(null);
         setChainStatus({ kind: 'ok' });
         setChainDemo(false);
@@ -565,6 +587,8 @@ const IndustryMapPage: React.FC = () => {
     if (!chainId) {
       ++detailRequestRef.current;
       setSelectedChain(null);
+      setChainStatus(null);
+      setSelectedSegment(null);
       setChainError(`未找到匹配的产业链：${industryParam.trim() || '（空参数）'}`);
       setChainLoading(false);
       setInitialLoading(false);
@@ -586,11 +610,9 @@ const IndustryMapPage: React.FC = () => {
   const [edges, setEdges, onEdgesChange] = useEdgesState(initialEdges);
   
   useEffect(() => {
-    if (!selectedChain) return;
-    const { nodes: newNodes, edges: newEdges } = chainToGraph(selectedChain as IndustryChain);
-    setNodes(newNodes);
-    setEdges(newEdges);
-  }, [selectedChain, setNodes, setEdges]);
+    setNodes(initialNodes);
+    setEdges(initialEdges);
+  }, [initialNodes, initialEdges, setNodes, setEdges]);
   
   const onNodeClick = useCallback((_: any, node: Node) => {
     const segment = node?.data?.segment as ChainSegment | undefined;
@@ -634,6 +656,17 @@ const IndustryMapPage: React.FC = () => {
     };
   }, [selectedChain]);
   
+  const { totalCompanies, quoteCoverage } = stats;
+  const companiesIncomplete = chainPartial || !totalCompanies
+    || quoteCoverage.withQuote < totalCompanies || quoteCoverage.withCap < totalCompanies;
+  const noDetail = !selectedChain || chainDemo || chainStatus?.kind !== 'ok';
+  const pageSource = initialLoading || chainLoading ? null
+    : noDetail || sectors?.status === 'demo' ? 'unavailable'
+    : !sectors ? null
+    : !totalCompanies && !hotSectors.length ? 'unavailable'
+    : companiesIncomplete || sectors.status !== 'real' ? 'partial' : 'real';
+  useSyncPageDataSource(pageSource);
+
   // AI 问答
   const handleAsk = async (presetQuestion?: string) => {
     const q = presetQuestion || question;
@@ -912,7 +945,10 @@ ${marketContext}
               style={{ marginBottom: 12 }}
             />
           )}
-          {chainError ? (
+          {!retryChainId ? (
+            <Alert type="info" showIcon message={chainError}
+              action={<Button onClick={() => navigate('/industry-map')}>返回产业地图</Button>} />
+          ) : chainError ? (
             <ErrorState
               message={chainError}
               onRetry={retryChainId ? () => fetchChainDetail(retryChainId) : undefined}
@@ -959,7 +995,7 @@ ${marketContext}
         </div>
       </div>
       
-      {/* 热门产业链 */}
+      {/* 板块行情与产业链目录分开展示，目录中的 hotLevel 是静态配置。 */}
       <ApiStatusNotice
         status={chainStatus}
         moduleName="产业地图"
@@ -969,54 +1005,69 @@ ${marketContext}
       <Card style={{ marginBottom: 24, background: 'var(--card-bg)' }}>
         <div style={{ marginBottom: 12 }}>
           <Text strong style={{ color: 'var(--text-primary)' }}>
-            <ThunderboltOutlined style={{ color: 'var(--color-warning)' }} /> 实时热门板块
+            <ThunderboltOutlined style={{ color: 'var(--color-warning)' }} /> 板块景气度
           </Text>
-          <Text type="secondary" style={{ fontSize: 11, marginLeft: 8 }}>
-            景气度 × 资金流向 Top5
+          <Text type="secondary" style={{ fontSize: 12, marginLeft: 8 }}>
+            {!sectors ? '加载中…' : !hotSectors.length ? '板块景气度暂不可用'
+              : '按接口返回的景气分排序，最多展示 5 个板块。百分比为板块平均涨跌幅。'}
           </Text>
-          {sectorsDemo && <Tag color="gold" style={{ marginLeft: 8, fontSize: 11 }}>{DEMO_LABEL}</Tag>}
+          {sectors?.status === 'demo' && <Tag color="gold">{DEMO_LABEL}</Tag>}
+          {sectors?.status === 'partial' && <Tag color="gold">仅部分板块数据可用</Tag>}
+          {sectors?.status === 'stale' && <Tag color="gold">板块数据已过期</Tag>}
         </div>
         <Space wrap size={[8, 8]}>
-          {hotSectors.length > 0 ? hotSectors.map((sector: any) => (
-            <Tag
-              key={sector.industry}
-              color="blue"
-              style={{ cursor: 'pointer', padding: '4px 12px', fontSize: 13 }}
-              onClick={() => navigate(`/industry-map?industry=${encodeURIComponent(sector.industry)}`)}
-            >
-              {sector.industry}
-              {sector.avg_change_percent != null && Number.isFinite(Number(sector.avg_change_percent)) ? (
-                <span style={{ marginLeft: 6, fontWeight: 600, color: Number(sector.avg_change_percent) >= 0 ? 'var(--color-up)' : 'var(--color-down)' }}>
-                  {Number(sector.avg_change_percent) >= 0 ? '+' : ''}{Number(sector.avg_change_percent).toFixed(1)}%
+          {hotSectors.map(sector => {
+            const change = sector.avg_change_percent;
+            return (
+              <Tag
+                key={sector.industry}
+                color="blue"
+                style={{ cursor: 'pointer', padding: '4px 12px', fontSize: 13 }}
+                onClick={() => navigate(`/industry-map?industry=${encodeURIComponent(sector.industry)}`)}
+              >
+                {sector.industry}
+                {typeof change === 'number' && Number.isFinite(change) ? (
+                  <span style={{ marginLeft: 6, fontWeight: 600, color: change >= 0 ? 'var(--color-up)' : 'var(--color-down)' }}>
+                    {change >= 0 ? '+' : ''}{change.toFixed(1)}%
+                  </span>
+                ) : <span style={{ marginLeft: 6 }}>—</span>}
+                <span style={{ marginLeft: 4, fontSize: 10, opacity: 0.7 }}>
+                  {Number.isFinite(sector.score) ? `景气${sector.score}分` : '景气—'}
                 </span>
-              ) : (
-                <span style={{ marginLeft: 6, fontWeight: 600, color: 'var(--text-secondary)' }}>—</span>
-              )}
-              <span style={{ marginLeft: 4, fontSize: 10, opacity: 0.7 }}>
-                {typeof sector.score === 'number' && Number.isFinite(sector.score) ? `景气${sector.score}分` : '景气—'}
-              </span>
-            </Tag>
-          )) : chains.slice(0, 5).map((chainItem: any) => (
-            <Tag
-              key={chainItem.id}
-              color="blue"
-              style={{ cursor: 'pointer', padding: '4px 12px', fontSize: 13 }}
-              onClick={() => navigate(`/industry-map?industry=${encodeURIComponent(chainItem.name)}`)}
-            >
-              {chainItem.name}
-              <Badge count={chainItem.hotLevel} style={{ marginLeft: 4, backgroundColor: '#ff4d4f' }} />
-            </Tag>
-          ))}
+              </Tag>
+            );
+          })}
         </Space>
+        <div style={{ marginTop: 12 }}>
+          <Space wrap>
+            <Text strong>产业链目录</Text>
+            {chains.map(item => (
+              <Button key={item.id} size="small" type={item.id === chain.id ? 'primary' : 'default'}
+                onClick={() => navigate(`/industry-map?industry=${encodeURIComponent(item.id)}`)}>
+                {item.name}
+              </Button>
+            ))}
+          </Space>
+        </div>
       </Card>
-      
+
+      <div style={{ marginBottom: 12 }}>
+        <Text strong>{chain.name}</Text>
+        <Text type="secondary"> · 公司按股票代码去重，涨跌幅取有数据公司的平均值，市值仅汇总已取得的金额。行情未统一标注交易日。</Text>
+        {companiesIncomplete && (
+          <Alert type="warning" showIcon style={{ marginTop: 8 }}
+            message={!totalCompanies ? '暂无成分公司数据，仅展示产业链结构和说明。'
+              : '部分环节、公司行情或市值数据不完整，缺失项未计入统计。'} />
+        )}
+      </div>
+
       {/* 统计概览 */}
       <Row gutter={[16, 16]} style={{ marginBottom: 24 }}>
         <Col xs={12} sm={6}>
           <Card style={{ background: 'var(--card-bg)', textAlign: 'center' }}>
             <Statistic
               title={<Text type="secondary">涉及公司</Text>}
-              value={stats.totalCompanies}
+              value={totalCompanies || null}
               suffix="家"
               valueStyle={{ color: 'var(--accent-solid)' }}
             />
@@ -1026,7 +1077,7 @@ ${marketContext}
           <Card style={{ background: 'var(--card-bg)', textAlign: 'center' }}>
             <Statistic
               title={<Text type="secondary">龙头企业</Text>}
-              value={stats.leaders}
+              value={totalCompanies ? stats.leaders : null}
               suffix="家"
               valueStyle={{ color: 'var(--color-up)' }}
             />
@@ -1062,8 +1113,8 @@ ${marketContext}
                 value={stats.avgChange}
                 precision={2}
                 suffix="%"
-                valueStyle={{ color: stats.avgChange >= 0 ? 'var(--color-up)' : 'var(--color-down)' }}
-                prefix={stats.avgChange >= 0 ? <RiseOutlined /> : <FallOutlined />}
+                valueStyle={{ color: stats.avgChange === 0 ? 'var(--text-primary)' : stats.avgChange > 0 ? 'var(--color-up)' : 'var(--color-down)' }}
+                prefix={stats.avgChange === 0 ? null : stats.avgChange > 0 ? <RiseOutlined /> : <FallOutlined />}
               />
             )}
           </Card>
@@ -1221,29 +1272,10 @@ ${marketContext}
                   style={{ marginBottom: 16, background: 'var(--bg-secondary)' }}
                 >
                   <Space direction="vertical" style={{ width: '100%' }}>
-                    {selectedSegment.characteristics.marketSize && (
-                      <div>
-                        <Text type="secondary">市场规模: </Text>
-                        <Text style={{ color: 'var(--text-primary)' }}>
-                          {selectedSegment.characteristics.marketSize}
-                        </Text>
-                      </div>
-                    )}
-                    {selectedSegment.characteristics.growthRate && (
-                      <div>
-                        <Text type="secondary">增速: </Text>
-                        <Text style={{ color: 'var(--color-down)' }}>
-                          {selectedSegment.characteristics.growthRate}
-                        </Text>
-                      </div>
-                    )}
-                    {selectedSegment.characteristics.competitiveLandscape && (
-                      <div>
-                        <Text type="secondary">竞争格局: </Text>
-                        <Text style={{ color: 'var(--text-primary)' }}>
-                          {selectedSegment.characteristics.competitiveLandscape}
-                        </Text>
-                      </div>
+                    {/* 目录内预置的市场规模、增速和份额没有可核实来源。 */}
+                    <Text type="secondary">静态环节资料，暂无可核实的规模和增速数据。</Text>
+                    {selectedSegment.characteristics.competitiveLandscape && !/\d/.test(selectedSegment.characteristics.competitiveLandscape) && (
+                      <Text>竞争格局 · {selectedSegment.characteristics.competitiveLandscape}</Text>
                     )}
                     {selectedSegment.characteristics.barriers && (
                       <div>
@@ -1266,7 +1298,7 @@ ${marketContext}
               title={
                 <Space>
                   <RocketOutlined />
-                  AI 产业链解读
+                  {selectedChain?.aiAnalysis ? '产业链背景资料（静态）' : '产业链概览'}
                 </Space>
               }
               style={{ background: 'var(--card-bg)', marginBottom: 16 }}
@@ -1275,7 +1307,7 @@ ${marketContext}
                 <Tabs defaultActiveKey="overview" size="small">
                   <TabPane tab="概述" key="overview">
                     <Paragraph style={{ color: 'var(--text-secondary)' }}>
-                      {selectedChain?.aiAnalysis.overview}
+                      {chain.description || '暂无描述'}
                     </Paragraph>
                   </TabPane>
                   <TabPane tab="投资逻辑" key="logic">
@@ -1385,7 +1417,7 @@ ${marketContext}
                                   )}
                                 </div>
                                 <div style={{ marginTop: 4, fontSize: 12, color: 'var(--text-tertiary)' }}>
-                                  {seg.companyCount}家公司 · 龙头{seg.leaderCount}家
+                                  {seg.companyCount ? `${seg.companyCount}家公司 · 龙头${seg.leaderCount}家` : '暂无公司数据'}
                                   {seg.companyCount > 0 && seg.leaderCount > 0 && (
                                     <span>：{(seg.companies || []).filter((c: any) => c.position === 'leader').map((c: any) => c.name).join('、')}</span>
                                   )}
@@ -1394,11 +1426,11 @@ ${marketContext}
                             ))}
                           </div>
                         ) : (
-                          <Text type="secondary">暂无环节数据，加载中...</Text>
+                          <Text type="secondary">暂无环节数据</Text>
                         )}
                       </TabPane>
                       <TabPane tab="热度排行" key="heat">
-                        {hotSegment && coldSegment ? (
+                        {hotSegment && coldSegment && hotSegment.avgChange !== coldSegment.avgChange ? (
                           <div>
                             <div style={{
                               padding: '10px 14px',
@@ -1411,7 +1443,7 @@ ${marketContext}
                                 🔥 最热环节：{hotSegment.name}
                               </Text>
                               <div style={{ color: 'var(--text-secondary)', marginTop: 4, fontSize: 13 }}>
-                                均涨 +{hotSegment.avgChange.toFixed(2)}% · {hotSegment.companyCount}家公司
+                                平均涨跌幅 {hotSegment.avgChange.toFixed(2)}% · {hotSegment.companyCount}家公司
                               </div>
                             </div>
                             <div style={{
@@ -1425,17 +1457,16 @@ ${marketContext}
                                 ❄️ 最冷环节：{coldSegment.name}
                               </Text>
                               <div style={{ color: 'var(--text-secondary)', marginTop: 4, fontSize: 13 }}>
-                                均涨 {coldSegment.avgChange.toFixed(2)}% · {coldSegment.companyCount}家公司
+                                平均涨跌幅 {coldSegment.avgChange.toFixed(2)}% · {coldSegment.companyCount}家公司
                               </div>
                             </div>
                             <Divider style={{ margin: '8px 0' }} />
                             <Text type="secondary" style={{ fontSize: 12 }}>
-                              热度差：{(hotSegment.avgChange - coldSegment.avgChange).toFixed(2)}%，表明产业链内部分化
-                              {(hotSegment.avgChange - coldSegment.avgChange) > 3 ? '显著' : '一般'}。
+                              平均涨跌幅相差 {(hotSegment.avgChange - coldSegment.avgChange).toFixed(2)} 个百分点。
                             </Text>
                           </div>
                         ) : (
-                          <Text type="secondary">暂无热度数据</Text>
+                          <Text type="secondary">{segmentsWithQuote.length < 2 ? '有行情的环节不足两个，暂无排名' : '各环节平均涨跌幅相同'}</Text>
                         )}
                       </TabPane>
                       <TabPane tab="投资关注" key="focus">
@@ -1579,7 +1610,7 @@ ${marketContext}
 // 统计数字组件
 const Statistic: React.FC<{
   title: React.ReactNode;
-  value: number;
+  value: number | null;
   suffix?: string;
   prefix?: React.ReactNode;
   precision?: number;
@@ -1589,8 +1620,8 @@ const Statistic: React.FC<{
     <div style={{ marginBottom: 4 }}>{title}</div>
     <div style={{ fontSize: 'clamp(16px, 4vw, 24px)', fontWeight: 600, ...valueStyle }}>
       {prefix}
-      {value.toFixed(precision)}
-      {suffix && <span style={{ fontSize: 'clamp(12px, 2vw, 14px)', marginLeft: 4 }}>{suffix}</span>}
+      {value == null ? '—' : value.toFixed(precision)}
+      {value != null && suffix && <span style={{ fontSize: 'clamp(12px, 2vw, 14px)', marginLeft: 4 }}>{suffix}</span>}
     </div>
   </div>
 );
