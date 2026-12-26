@@ -128,9 +128,16 @@ describe('雷达按本次筛选确认空集、总数及 AI 可用性', () => {
     });
     fireEvent.click(await screen.findByRole('button', { name: /重\s*试/ }));
     await screen.findByText('合成样本');
-    expect(getPageDataSource()).toBe('real');
-    fireEvent.click(screen.getByRole('button', { name: /刷\s*新/ }));
-    expect(attempts).toBe(3);
+    // 结果行已显示时，AntD 按钮可能仍在 loading，原生 disabled 无法反映这一状态。
+    const refresh = await waitFor(() => {
+      const button = screen.getByRole('button', { name: /刷\s*新/ });
+      expect(button.matches(':disabled, .ant-btn-loading')).toBe(false);
+      expect(getPageDataSource()).toBe('real');
+      return button;
+    });
+    expect(attempts).toBe(2);
+    expect(fireEvent.click(refresh)).toBe(true);
+    await waitFor(() => expect(attempts).toBe(3));
     unmount();
     await act(async () => { finish(new Response('', { status: 503 })); });
     expect(message.error).not.toHaveBeenCalled();
