@@ -7,14 +7,6 @@ import { getPageDataSource } from '../utils/pageDataSource';
 vi.mock('../store/useGamificationStore', () => ({
   useGamificationStore: { getState: () => ({ track: vi.fn() }) },
 }));
-vi.mock('antd', async importOriginal => ({
-  ...await importOriginal<typeof import('antd')>(),
-  DatePicker: {
-    RangePicker: ({ onChange }: { onChange: (range: dayjs.Dayjs[]) => void }) =>
-      <button onClick={() => onChange([dayjs().subtract(3, 'month'), dayjs()])}>近3月</button>,
-  },
-}));
-
 const request = vi.fn<typeof fetch>();
 function sent(index = 0) {
   return JSON.parse(String(request.mock.calls[index][1]?.body));
@@ -86,7 +78,12 @@ it.each(['策略', '代码', '本金', '区间'])('修改%s后取消旧回测的
   if (field === '策略') fireEvent.click(screen.getByText('RSI策略'));
   if (field === '代码') fireEvent.change(input, { target: { value: '000858' } });
   if (field === '本金') fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '500000' } });
-  if (field === '区间') fireEvent.click(screen.getByText('近3月'));
+  if (field === '区间') {
+    const startDate = screen.getByDisplayValue(sent().startDate);
+    fireEvent.focus(startDate);
+    fireEvent.click(startDate);
+    fireEvent.click(await screen.findByText('近3月'));
+  }
   noResult();
   expect(document.body.textContent).not.toContain('RSI策略 - 600519');
   expect(request).toHaveBeenCalledTimes(1);
@@ -197,4 +194,63 @@ it('400 校验失败保留用户可操作的字段说明', async () => {
   start();
   expect((await screen.findByTestId('api-status-notice')).textContent).toContain('本金不足 10000 元');
   noResult();
+});
+
+it('未失焦清空本金立即撤销导出，失焦后不擅自将空值改为一万元；重新录入后可执行', async () => {
+  const first = defer();
+  const next = defer();
+  start();
+  await act(async () => first(success(flat())));
+  expect(screen.getByText(/导出回测/)).toBeTruthy();
+  const capital = screen.getByRole('spinbutton');
+  fireEvent.focus(capital);
+  fireEvent.change(capital, { target: { value: '' } });
+  noResult();
+  const submit = screen.getByText('开始回测').closest('button')!;
+  expect(submit.disabled).toBe(true);
+  fireEvent.blur(capital);
+  expect(submit.disabled).toBe(true);
+  fireEvent.change(capital, { target: { value: '400000' } });
+  fireEvent.click(submit);
+  expect(sent(1).initialCapital).toBe(400000);
+  await act(async () => next(success(flat(1))));
+  expect(await exported()).toMatchObject({ request: { initialCapital: 400000 } });
+});
+
+it('输入框内本金暂低于下限时，待处理请求不得恢复旧报告', async () => {
+  const finish = defer();
+  start();
+  const capital = screen.getByRole('spinbutton');
+  fireEvent.focus(capital);
+  fireEvent.change(capital, { target: { value: '9' } });
+  await act(async () => finish(success(flat())));
+  noResult();
+});
+
+it('手工编辑日期尚未提交或已无效时，旧报告和导出入口立即消失', async () => {
+  const finish = defer();
+  start();
+  await act(async () => finish(success(flat())));
+  expect(screen.getByText(/导出回测/)).toBeTruthy();
+  const date = screen.getByDisplayValue(sent().startDate);
+  fireEvent.focus(date);
+  fireEvent.input(date, { target: { value: '2025-02-30' } });
+  noResult();
+  fireEvent.blur(date);
+  noResult();
+});
+
+it('布林带有效零交易仍可显示并导出原策略，本金、交易笔数和 AI 与结果一致', async () => {
+  const finish = defer();
+  render(<BacktestPage />);
+  fireEvent.click(screen.getByText('布林带策略'));
+  fireEvent.change(screen.getByPlaceholderText(/输入股票代码/), { target: { value: '600519' } });
+  fireEvent.click(screen.getByText('开始回测'));
+  expect(sent().strategy).toBe('breakout');
+  await act(async () => finish(success({ ...flat(), strategy: 'boll', params: { bollPeriod: 20, bollStdDev: 2 } })));
+  expect(document.body.textContent).toContain('布林带策略 - 600519.SH');
+  expect(getPageDataSource()).toBe('real');
+  expect(await exported()).toMatchObject({
+    request: sent(), dataSource: 'real', result: { strategy: 'boll', totalTrades: 0, totalReturn: 0 },
+  });
 });

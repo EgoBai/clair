@@ -134,9 +134,13 @@ const BacktestPage: React.FC = () => {
   const [run, setRun] = useState<RunState | null>(null);
   const version = useRef(0);
   useEffect(() => () => { version.current++; }, []);
-  const updateForm = (patch: Partial<typeof form>) => {
+  // 控件在日期未填完、本金越界时不会触发 onChange，草稿变化也要撤销旧结果。
+  const invalidateRun = () => {
     version.current++;
     setRun(null);
+  };
+  const updateForm = (patch: Partial<typeof form>) => {
+    invalidateRun();
     setForm(previous => ({ ...previous, ...patch }));
   };
   const loading = run?.kind === 'loading';
@@ -151,7 +155,7 @@ const BacktestPage: React.FC = () => {
    * 与后端 backtest-routes.ts 的规则一致，前端先拦一道减少无效请求。
    */
   const validateRange = (range: [Dayjs, Dayjs] | null): string | null => {
-    if (!range || !range[0] || !range[1]) return '请选择回测区间';
+    if (!range || !range[0]?.isValid() || !range[1]?.isValid()) return '请选择回测区间';
     const [start, end] = range;
     if (start.isAfter(end, 'day')) {
       return `起始日期（${start.format('YYYY-MM-DD')}）不能晚于结束日期（${end.format('YYYY-MM-DD')}）`;
@@ -302,32 +306,35 @@ const BacktestPage: React.FC = () => {
               }}
               prefix={<SearchOutlined style={{ color: TEXT_SEC }} />}
             />
-            <RangePicker
-              value={dateRange}
-              onChange={(v) => {
-                if (v && v[0] && v[1]) {
-                  updateForm({ dateRange: [v[0], v[1]] });
-                }
-              }}
-              allowClear={false}
-              presets={RANGE_PRESETS}
-              // 未来日期不可选：回测只能基于已发生的行情
-              disabledDate={(d) => !!d && d.isAfter(dayjs(), 'day')}
-              format="YYYY-MM-DD"
-              suffixIcon={<CalendarOutlined style={{ color: TEXT_SEC }} />}
-              // 弹层挂到页面容器内，配合 antd-picker-dark.css 确保暗色生效
-              popupClassName="clair-dark-picker"
-              style={{ flex: '0 1 280px', background: BG, borderColor: BORDER }}
-            />
+            <div style={{ flex: '0 1 280px', minWidth: 0 }} onInputCapture={invalidateRun}>
+              <RangePicker
+                value={dateRange}
+                onCalendarChange={invalidateRun}
+                onChange={(v) => {
+                  if (v && v[0] && v[1]) {
+                    updateForm({ dateRange: [v[0], v[1]] });
+                  }
+                }}
+                allowClear={false}
+                presets={RANGE_PRESETS}
+                // 未来日期不可选：回测只能基于已发生的行情
+                disabledDate={(d) => !!d && d.isAfter(dayjs(), 'day')}
+                format="YYYY-MM-DD"
+                suffixIcon={<CalendarOutlined style={{ color: TEXT_SEC }} />}
+                // 弹层挂到页面容器内，配合 antd-picker-dark.css 确保暗色生效
+                popupClassName="clair-dark-picker"
+                style={{ width: '100%', background: BG, borderColor: BORDER }}
+              />
+            </div>
             <Tooltip title="A股最小交易单位为 1 手（100 股），本金需至少够买 1 手，否则买入信号会被放弃">
               <InputNumber
                 value={initialCapital}
+                onInput={invalidateRun}
                 onChange={v => updateForm({ initialCapital: v })}
                 min={10000}
                 max={100000000000}
                 step={100000}
                 formatter={(v) => `¥ ${v ?? ''}`.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}
-                parser={(v) => Number(String(v ?? '').replace(/[^\d]/g, ''))}
                 style={{ flex: '0 1 170px', background: BG, borderColor: BORDER, color: TEXT }}
               />
             </Tooltip>
