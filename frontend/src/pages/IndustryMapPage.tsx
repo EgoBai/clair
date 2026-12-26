@@ -342,6 +342,15 @@ function deduplicateCompanies(companies: ChainCompany[]): ChainCompany[] {
   return Array.from(bySymbol.values());
 }
 
+/** 景气度排序：缺失/非有限 score 沉底，绝不当 0 混入合法低分。 */
+export function sortHotSectors<T extends { score?: unknown }>(sectors: T[]): T[] {
+  return [...sectors].sort((a, b) => {
+    const sa = typeof a?.score === 'number' && Number.isFinite(a.score) ? a.score : -Infinity;
+    const sb = typeof b?.score === 'number' && Number.isFinite(b.score) ? b.score : -Infinity;
+    return sb - sa;
+  });
+}
+
 // ============= 主页面组件 =============
 const IndustryMapPage: React.FC = () => {
   const navigate = useNavigate();
@@ -404,7 +413,7 @@ const IndustryMapPage: React.FC = () => {
         const resp = await fetch(`${API_BASE}/api/sectors/momentum`);
         const data = await resp.json();
         if (data.success) {
-          const sorted = (data.data || []).sort((a: any, b: any) => (b.score || 0) - (a.score || 0));
+          const sorted = sortHotSectors(data.data || []);
           if (sorted.length > 0) {
             setHotSectors(sorted.slice(0, 5));
             setSectorsDemo(false);
@@ -945,10 +954,16 @@ ${marketContext}
               onClick={() => navigate(`/industry-map?industry=${encodeURIComponent(sector.industry)}`)}
             >
               {sector.industry}
-              <span style={{ marginLeft: 6, fontWeight: 600, color: Number(sector.avg_change_percent) >= 0 ? 'var(--color-up)' : 'var(--color-down)' }}>
-                {Number(sector.avg_change_percent) >= 0 ? '+' : ''}{Number(sector.avg_change_percent).toFixed(1)}%
+              {sector.avg_change_percent != null && Number.isFinite(Number(sector.avg_change_percent)) ? (
+                <span style={{ marginLeft: 6, fontWeight: 600, color: Number(sector.avg_change_percent) >= 0 ? 'var(--color-up)' : 'var(--color-down)' }}>
+                  {Number(sector.avg_change_percent) >= 0 ? '+' : ''}{Number(sector.avg_change_percent).toFixed(1)}%
+                </span>
+              ) : (
+                <span style={{ marginLeft: 6, fontWeight: 600, color: 'var(--text-secondary)' }}>—</span>
+              )}
+              <span style={{ marginLeft: 4, fontSize: 10, opacity: 0.7 }}>
+                {typeof sector.score === 'number' && Number.isFinite(sector.score) ? `景气${sector.score}分` : '景气—'}
               </span>
-              <span style={{ marginLeft: 4, fontSize: 10, opacity: 0.7 }}>景气{sector.score}分</span>
             </Tag>
           )) : chains.slice(0, 5).map((chainItem: any) => (
             <Tag

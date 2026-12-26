@@ -69,17 +69,44 @@ const heatColor = (c: number): string => {
   return c >= 0 ? `rgba(244,63,94,${a})` : `rgba(34,197,94,${a})`;
 };
 
-interface OverviewRow {
+export interface OverviewRow {
   key: string;
   cn: string;
   intensity: number;
-  ic: number;
-  rankIC: number;
-  icir: number;
-  positiveRate: number;
-  longShort: number;
-  monotonic: boolean;
-  valid: boolean;
+  ic: number | null;
+  rankIC: number | null;
+  icir: number | null;
+  positiveRate: number | null;
+  longShort: number | null;
+  monotonic: boolean | null;
+  valid: boolean | null;
+}
+
+/** 缺失因子各项指标保持 null 并沉底，绝不填 0 冒充 +0.000 / 0% / 非单调 / 待观察。 */
+export function buildFactorOverview(labData: Record<string, FactorData[]>): OverviewRow[] {
+  const rows = FACTORS.map((meta) => {
+    const data = labData[meta.key] ?? [];
+    const icR = data.length > 0 ? calculateIC(data) : null;
+    const tsR = data.length > 0 ? calculateTimeSeriesIC(groupByDate(data)) : null;
+    const q = data.length > 0 ? calculateQuintileReturns(data, meta.cn) : null;
+    return {
+      key: meta.key,
+      cn: meta.cn,
+      intensity: meta.intensity,
+      ic: icR ? icR.ic : null,
+      rankIC: icR ? icR.rankIC : null,
+      icir: tsR ? tsR.icir : null,
+      positiveRate: tsR ? tsR.positiveRate : null,
+      longShort: q ? q.longShortReturn : null,
+      monotonic: q ? q.monotonic : null,
+      valid: icR ? icR.validFlag : null,
+    };
+  });
+  return rows.sort((a, b) => {
+    const ai = a.ic == null ? -Infinity : Math.abs(a.ic);
+    const bi = b.ic == null ? -Infinity : Math.abs(b.ic);
+    return bi - ai;
+  });
 }
 
 const FactorLabPage: React.FC = () => {
@@ -175,25 +202,7 @@ const FactorLabPage: React.FC = () => {
   // ── 区块A 因子库总览：IC / RankIC / ICIR / 胜率 / 多空 / 单调性 / 有效性 ──
   const overview: OverviewRow[] = useMemo(() => {
     try {
-      const rows = FACTORS.map((meta) => {
-        const data = labData[meta.key] ?? [];
-        const icR = calculateIC(data); // 横截面 IC（含 RankIC / 有效性）
-        const tsR = calculateTimeSeriesIC(groupByDate(data)); // 时序 ICIR / 胜率
-        const q = calculateQuintileReturns(data, meta.cn);
-        return {
-          key: meta.key,
-          cn: meta.cn,
-          intensity: meta.intensity,
-          ic: icR?.ic ?? 0,
-          rankIC: icR?.rankIC ?? 0,
-          icir: tsR?.icir ?? 0,
-          positiveRate: tsR?.positiveRate ?? 0,
-          longShort: q?.longShortReturn ?? 0,
-          monotonic: q?.monotonic ?? false,
-          valid: icR?.validFlag ?? false,
-        };
-      });
-      return rows.sort((a, b) => Math.abs(b.ic) - Math.abs(a.ic));
+      return buildFactorOverview(labData);
     } catch (e) {
       console.error('[FactorLab] overview failed', e);
       return [];
@@ -204,10 +213,10 @@ const FactorLabPage: React.FC = () => {
   const tsIcData = useMemo(() => {
     try {
       const byDate = groupByDate(labData[sel] ?? []);
-      return [...byDate.keys()].sort().map((date) => ({
-        date: date.slice(2),
-        ic: calculateIC(byDate.get(date)!)?.ic ?? 0,
-      }));
+      return [...byDate.keys()].sort().flatMap((date) => {
+        const icR = calculateIC(byDate.get(date)!);
+        return icR && Number.isFinite(icR.ic) ? [{ date: date.slice(2), ic: icR.ic }] : [];
+      });
     } catch (e) {
       console.error('[FactorLab] tsIc failed', e);
       return [];
@@ -238,7 +247,7 @@ const FactorLabPage: React.FC = () => {
   }, [sel, decaySource]);
 
   // ── 区块C 8×8 因子相关性矩阵（按股票横截面均值，高亮 |corr|>0.6） ──
-  const corr = useMemo<number[][] | null>(() => {
+  const corr = useMemo<(number | null)[][] | null>(() => {
     try {
       const maps: Record<string, Map<string, number>> = {};
       FACTORS.forEach((meta) => {
@@ -255,9 +264,9 @@ const FactorLabPage: React.FC = () => {
       });
       return FACTORS.map((a) =>
         FACTORS.map((b) => {
-          if (a.key === b.key) return 1;
+          if (a.key === b.key) return maps[a.key].size > 0 ? 1 : null;
           const c = calculateFactorCorrelation(maps[a.key], maps[b.key]);
-          return c ? c.correlation : 0;
+          return c && Number.isFinite(c.correlation) ? c.correlation : null;
         }),
       );
     } catch (e) {
@@ -269,7 +278,9 @@ const FactorLabPage: React.FC = () => {
   // ── 区块D 因子合成（ICIR 加权） + 动态结论 ──
   const composite = useMemo(() => {
     try {
-      const factors = overview.map((o) => ({ name: o.cn, ic: o.ic, icir: o.icir }));
+      const factors = overview
+        .filter((o): o is OverviewRow & { ic: number; icir: number } => o.ic != null && o.icir != null)
+        .map((o) => ({ name: o.cn, ic: o.ic, icir: o.icir }));
       if (factors.length === 0) return null;
       const comp = compositeFactors(factors, 'icir_weight');
       const avgIc = factors.reduce((s, f) => s + Math.abs(f.ic), 0) / factors.length;
@@ -277,10 +288,9 @@ const FactorLabPage: React.FC = () => {
       const top = [...comp.factors].sort((a, b) => b.weight - a.weight)[0];
       const lift = avgIc > 0 ? (comp.ic / avgIc - 1) * 100 : 0;
       const conclusion =
-        `综合因子由 ${factors.length} 个因子以 ICIR 加权合成：合成 IC=${comp.ic.toFixed(3)}` +
-        `（单因子均值 ${avgIc.toFixed(3)}，提升 ${lift.toFixed(0)}%），ICIR=${comp.icir.toFixed(2)}` +
-        `（均值 ${avgIcir.toFixed(2)}）。其中「${top.name}」权重最高（${(top.weight * 100).toFixed(0)}%），` +
-        `为主要 alpha 来源；波动率因子为负向、换手率因子最弱，合成后显著分散单一因子风险。`;
+        `综合因子由 ${factors.length}/${overview.length} 个有样本因子以 ICIR 加权合成（缺失因子未按 0 计入）：` +
+        `合成 IC=${comp.ic.toFixed(3)}（单因子均值 ${avgIc.toFixed(3)}，变化 ${lift.toFixed(0)}%），` +
+        `ICIR=${comp.icir.toFixed(2)}（均值 ${avgIcir.toFixed(2)}）。其中「${top.name}」权重最高（${(top.weight * 100).toFixed(0)}%）。`;
       return { comp, avgIc, avgIcir, conclusion };
     } catch (e) {
       console.error('[FactorLab] composite failed', e);
@@ -299,20 +309,31 @@ const FactorLabPage: React.FC = () => {
         </span>
       ) },
     { title: 'IC', dataIndex: 'ic', key: 'ic', width: 80,
-      render: (v: number) => <Text style={{ color: flowColor(v) }}>{v >= 0 ? '+' : ''}{v.toFixed(3)}</Text> },
+      render: (v: number | null) => v == null
+        ? <Text style={{ color: THEME.textSec }}>—</Text>
+        : <Text style={{ color: flowColor(v) }}>{v >= 0 ? '+' : ''}{v.toFixed(3)}</Text> },
     { title: 'RankIC', dataIndex: 'rankIC', key: 'rankIC', width: 80,
-      render: (v: number) => <Text style={{ color: flowColor(v) }}>{v >= 0 ? '+' : ''}{v.toFixed(3)}</Text> },
+      render: (v: number | null) => v == null
+        ? <Text style={{ color: THEME.textSec }}>—</Text>
+        : <Text style={{ color: flowColor(v) }}>{v >= 0 ? '+' : ''}{v.toFixed(3)}</Text> },
     { title: 'ICIR', dataIndex: 'icir', key: 'icir', width: 80,
-      render: (v: number) => <Text style={{ color: flowColor(v) }}>{v.toFixed(2)}</Text> },
+      render: (v: number | null) => v == null
+        ? <Text style={{ color: THEME.textSec }}>—</Text>
+        : <Text style={{ color: flowColor(v) }}>{v.toFixed(2)}</Text> },
     { title: 'IC>0胜率', dataIndex: 'positiveRate', key: 'positiveRate', width: 90,
-      render: (v: number) => `${(v * 100).toFixed(0)}%` },
+      render: (v: number | null) => v == null ? <Text style={{ color: THEME.textSec }}>—</Text> : `${(v * 100).toFixed(0)}%` },
     { title: '多空收益', dataIndex: 'longShort', key: 'longShort', width: 90,
-      render: (v: number) => <Text style={{ color: flowColor(v) }}>{v >= 0 ? '+' : ''}{v.toFixed(3)}</Text> },
+      render: (v: number | null) => v == null
+        ? <Text style={{ color: THEME.textSec }}>—</Text>
+        : <Text style={{ color: flowColor(v) }}>{v >= 0 ? '+' : ''}{v.toFixed(3)}</Text> },
     { title: '单调性', dataIndex: 'monotonic', key: 'monotonic', width: 80,
-      render: (v: boolean) => <Tag color={v ? 'green' : 'default'}>{v ? '单调' : '非单调'}</Tag> },
+      render: (v: boolean | null) => v == null
+        ? <Text style={{ color: THEME.textSec }}>—</Text>
+        : <Tag color={v ? 'green' : 'default'}>{v ? '单调' : '非单调'}</Tag> },
     { title: '有效性', dataIndex: 'valid', key: 'valid', width: 80,
-      render: (v: boolean) =>
-        v ? <Tag color="green">有效</Tag> : <Tag color="default">待观察</Tag> },
+      render: (v: boolean | null) => v == null
+        ? <Text style={{ color: THEME.textSec }}>—</Text>
+        : v ? <Tag color="green">有效</Tag> : <Tag color="default">待观察</Tag> },
   ];
 
   const chartTip = {
@@ -452,6 +473,20 @@ const FactorLabPage: React.FC = () => {
                   </div>
                   {FACTORS.map((cf, ci) => {
                     const c = corr[ri][ci];
+                    if (c == null) {
+                      return (
+                        <div key={cf.key} title={`${rf.cn} × ${cf.cn}: 样本不足`}
+                          style={{
+                            height: 40, margin: 1, display: 'flex', alignItems: 'center',
+                            justifyContent: 'center', fontSize: 11, borderRadius: 4,
+                            color: THEME.textSec,
+                            background: 'rgba(148,163,184,0.12)',
+                            border: '1px solid transparent',
+                          }}>
+                          —
+                        </div>
+                      );
+                    }
                     const hot = Math.abs(c) > 0.6;
                     return (
                       <div key={cf.key} title={`${rf.cn} × ${cf.cn}: ${c.toFixed(2)}`}

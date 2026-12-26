@@ -96,6 +96,28 @@ async function getEnvelope(url: string): Promise<any> {
 const fmtYi = (v: any): string =>
   v == null ? '—' : `${(Number(v) / 1e8).toFixed(0)} 亿`;
 
+/** ETF 总规模诚实汇总：全缺返回 total=null，部分缺失返回有效计数，合法 0 保留。 */
+export function summarizeEtfAssets(list: Array<{ totalAssets?: unknown }>): {
+  total: number | null;
+  validCount: number;
+  totalCount: number;
+} {
+  let validCount = 0;
+  let total = 0;
+  for (const item of list) {
+    const value = item?.totalAssets;
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      total += value;
+      validCount += 1;
+    }
+  }
+  return {
+    total: validCount > 0 ? total : null,
+    validCount,
+    totalCount: list.length,
+  };
+}
+
 const statusTag: Record<Status, { color: string; text: string }> = {
   real: { color: 'green', text: '实时' },
   partial: { color: 'gold', text: '部分' },
@@ -203,15 +225,20 @@ const MODULES: ModuleDef[] = [
       // 旧实现 getJson 已剥掉外层 data 后再读 d.data（等价于原响应 data.data，双层）。
       const env = await getEnvelope('/api/etf/list');
       const list: any[] = Array.isArray(env?.data) ? env.data : [];
-      const total = list.reduce((s: number, x: any) => s + (x.totalAssets || 0), 0);
+      const aum = summarizeEtfAssets(list);
       const status: Status =
         env?.dataSource === 'unavailable' ? 'unavailable' : list.length ? 'real' : 'unavailable';
+      const totalLabel = aum.total == null
+        ? '—'
+        : aum.validCount < aum.totalCount
+          ? `${fmtYi(aum.total)}（${aum.validCount}/${aum.totalCount}只）`
+          : fmtYi(aum.total);
       return {
         status,
         statusNote: typeof env?.notes === 'string' ? env.notes : undefined,
         metrics: [
           { label: 'ETF 数量', value: `${list.length}` },
-          { label: '总规模', value: list.length ? fmtYi(total) : '—' },
+          { label: '总规模', value: list.length ? totalLabel : '—' },
         ],
       };
     },
