@@ -38,6 +38,44 @@ const fixture = () => ({
 function respond({ compare, radar } = fixture()) {
   get.mockResolvedValueOnce(compare).mockResolvedValueOnce(radar);
 }
+
+function hold<T>(value: T) {
+  let send!: () => void;
+  const response = new Promise<T>(resolve => { send = () => resolve(value); });
+  return { response, send };
+}
+
+async function startRefresh(next = fixture(), priorCalls = 2) {
+  // 缺项已经显示时，AntD 仍可能拦截 loading 按钮的点击，即使原生 disabled 为 false。
+  const button = await waitFor(() => {
+    const target = screen.getByRole('button', { name: /刷新对比/ });
+    expect(target.matches(':disabled, .ant-btn-loading')).toBe(false);
+    return target;
+  });
+  expect(getPageDataSource()).toBe('partial');
+  expect(get).toHaveBeenCalledTimes(priorCalls);
+  const quote = hold(next.compare);
+  const radar = hold(next.radar);
+  get.mockReturnValueOnce(quote.response).mockReturnValueOnce(radar.response);
+  expect(fireEvent.click(button)).toBe(true);
+  const params = { symbols: symbols.join(',') };
+  expect(get.mock.calls.slice(priorCalls)).toEqual([['/compare', params], ['/compare/radar', params]]);
+
+  function expectPending() {
+    expect(getPageDataSource()).toBe('unavailable');
+    expect(screen.queryByTestId('radar')).toBeNull();
+    expect(document.querySelector('.ant-statistic, time')).toBeNull();
+  }
+  expectPending();
+  return async (first: 'quote' | 'radar') => {
+    const [one, other] = first === 'quote' ? [quote, radar] : [radar, quote];
+    await act(async () => one.send());
+    expectPending();
+    await act(async () => other.send());
+    expect(get).toHaveBeenCalledTimes(priorCalls + 2);
+  };
+}
+
 afterEach(() => {
   cleanup();
   get.mockReset();
@@ -138,15 +176,16 @@ it('只返回两只时列出缺项，刷新后仅本轮完整结果恢复 real',
   const pair = fixture();
   pair.compare.data.stocks.pop();
   respond(pair);
-  respond();
   render(<StockComparePage />);
   await screen.findByText(/000001 未返回/);
   expect(getPageDataSource()).toBe('partial');
   expect(screen.getAllByTestId('series')).toHaveLength(2);
-  fireEvent.click(screen.getByText('刷新对比'));
-  expect(getPageDataSource()).toBe('unavailable');
+  const finish = await startRefresh();
+  expect(screen.queryByText(/000001 未返回/)).toBeNull();
+  await finish('quote');
   await waitFor(() => expect(getPageDataSource()).toBe('real'));
   expect(screen.getAllByTestId('series')).toHaveLength(3);
+  expect(quoteCard('000001').textContent).toContain('2024-02-29');
 });
 
 function quoteCard(symbol: string) {
@@ -173,7 +212,6 @@ it('异日乱序按代码回查，明确限制同日比较；刷新后清除过�
   pair.compare.data.stocks[2].quoteDate = '2024-02-26';
   pair.compare.data.stocks.reverse();
   respond(pair);
-  respond();
   render(<StockComparePage />);
   await screen.findByTestId('radar');
   expect(getPageDataSource()).toBe('partial');
@@ -181,8 +219,9 @@ it('异日乱序按代码回查，明确限制同日比较；刷新后清除过�
   expect(quoteCard('000001').textContent).toContain('2024-02-26');
   expect(quoteCard('600519').textContent).toContain('2024-02-29');
   expect(document.body.textContent).toMatch(/报价日不一致.*不能.*同日/);
-  fireEvent.click(screen.getByText('刷新对比'));
+  const finish = await startRefresh();
   expect(document.body.textContent).not.toContain('2024-02-26');
+  await finish('radar');
   await waitFor(() => expect(getPageDataSource()).toBe('real'));
   expect(quoteCard('000001').textContent).toContain('2024-02-29');
   expect(document.body.textContent).not.toContain('报价日不一致');
@@ -227,19 +266,19 @@ it('报价日齐全时无评分和接口自报部分仍为 partial，自报不�
   respond(noScores);
   const partial = fixture();
   partial.compare.dataSource = 'partial';
-  respond(partial);
   const missing = fixture();
   missing.compare.dataSource = 'unavailable';
-  respond(missing);
   render(<StockComparePage />);
   await screen.findAllByText('股票600519');
   expect(getPageDataSource()).toBe('partial');
   expect(quoteCard('600519').textContent).toContain('2024-02-29');
   expect(screen.queryByTestId('radar')).toBeNull();
-  fireEvent.click(screen.getByText('刷新对比'));
+  const finishPartial = await startRefresh(partial);
+  await finishPartial('radar');
   await screen.findByTestId('radar');
   expect(getPageDataSource()).toBe('partial');
-  fireEvent.click(screen.getByText('刷新对比'));
+  const finishMissing = await startRefresh(missing, 4);
+  await finishMissing('quote');
   await screen.findByTestId('api-status-notice');
   expect(getPageDataSource()).toBe('unavailable');
   expect(document.body.textContent).not.toContain('2024-02-29');
