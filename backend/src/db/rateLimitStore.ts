@@ -15,6 +15,7 @@ export interface SharedRateLimitResult {
 }
 
 let connection: Knex | undefined;
+let sharedRequested = false;
 
 const CREATE_RATE_LIMITS_TABLE = `CREATE TABLE IF NOT EXISTS clair_rate_limits (
   bucket_key text PRIMARY KEY,
@@ -28,7 +29,14 @@ export function rateLimitStoreConfigured(): boolean {
   return !!connection;
 }
 
+export function rateLimitStoreMode(): 'local' | 'shared' | 'unavailable' {
+  if (connection) return 'shared';
+  // 账号存储可能在装配限流前就失败。直接传入连接时也要记住共享要求，直到显式关闭。
+  return sharedRequested || process.env.DATABASE_URL ? 'unavailable' : 'local';
+}
+
 export async function configureRateLimitStore(knex?: Knex): Promise<void> {
+  sharedRequested = !!knex;
   connection = undefined;
   if (!knex) return;
   await knex.raw(CREATE_RATE_LIMITS_TABLE);

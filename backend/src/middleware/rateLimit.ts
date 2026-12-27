@@ -1,6 +1,6 @@
 /**
  * 限流中间件
- * 基于内存的滑动窗口限流，防止API滥用
+ * 使用 PostgreSQL 共享计数，未配置数据库时使用进程内计数
  * 支持通用限流、认证限流、严格限流等多级策略
  */
 
@@ -10,6 +10,7 @@ import {
   consumeSharedRateLimit,
   purgeExpiredRateLimits,
   rateLimitStoreConfigured,
+  rateLimitStoreMode,
 } from '../db/rateLimitStore';
 
 const log = createLogger('RateLimit');
@@ -98,6 +99,15 @@ interface RateLimitOptions {
 
 let limiterInstanceSeq = 0;
 
+function rateLimitUnavailable(res: Response) {
+  res.status(503).json({
+    success: false,
+    code: 'SERVICE_UNAVAILABLE',
+    dataSource: 'unavailable',
+    error: '暂时无法核验请求额度，请稍后重试',
+  });
+}
+
 function respondRateLimit(
   res: Response,
   next: NextFunction,
@@ -149,7 +159,9 @@ export function rateLimit(options: RateLimitOptions = {}) {
     const clientId = keyGenerator ? keyGenerator(req) : limiter.getClientKey(req);
     const key = `${scope}:${clientId}`;
 
-    if (!rateLimitStoreConfigured()) {
+    const mode = rateLimitStoreMode();
+    if (mode === 'unavailable') return rateLimitUnavailable(res);
+    if (mode === 'local') {
       const result = limiter.check(key, max, windowMs);
       respondRateLimit(res, next, max, result, message);
       return;
@@ -165,12 +177,11 @@ export function rateLimit(options: RateLimitOptions = {}) {
           { allowed: shared.count <= max, remaining, resetTime: shared.resetTime },
           message,
         );
+      }, () => {
+        log.warn('共享限流计数失败，已拒绝本次请求');
+        rateLimitUnavailable(res);
       })
-      .catch((error) => {
-        log.warn(`共享限流存储异常，已临时退回本机内存计数: ${String(error)}`);
-        const result = limiter.check(key, max, windowMs);
-        respondRateLimit(res, next, max, result, message);
-      });
+      .catch(next);
   };
 }
 
