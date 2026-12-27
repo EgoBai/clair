@@ -207,10 +207,16 @@ export interface ApiStatusCopy {
  *
  * 刻意把「环境未挂载」和「暂无数据」写成两种截然不同的说法，避免任何互相冒充的空间。
  */
-export function describeApiStatus(status: ApiStatus, moduleName?: string): ApiStatusCopy {
+export function describeApiStatus(status: ApiStatus, moduleName?: string, showcase = false): ApiStatusCopy {
   const subject = moduleName ? `「${moduleName}」` : '该模块';
   switch (status.kind) {
     case 'not-deployed':
+      if (showcase) {
+        return {
+          title: `${subject}需要连接完整后端`,
+          description: '当前为静态展示站，未接入数据服务。请在连接完整后端的 Clair 中查看该模块。',
+        };
+      }
       return {
         title: `${subject}需要连接完整后端`,
         description:

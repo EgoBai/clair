@@ -29,6 +29,7 @@ import React, { useEffect, useState } from 'react';
 import { Alert, Button, Space } from 'antd';
 import { ApiOutlined, InboxOutlined, ReloadOutlined } from '@ant-design/icons';
 import { useLocation } from 'react-router-dom';
+import { IS_SHOWCASE } from '../../config/apiBase';
 import {
   type ApiStatus,
   type ApiStatusKind,
@@ -80,7 +81,8 @@ export const ApiStatusNotice: React.FC<ApiStatusNoticeProps> = ({
   if (!status || status.kind === 'ok') return null;
 
   const meta = KIND_META[status.kind];
-  const copy = describeApiStatus(status, moduleName);
+  const copy = describeApiStatus(status, moduleName, IS_SHOWCASE);
+  const canRetry = onRetry && !(IS_SHOWCASE && status.kind === 'not-deployed');
 
   if (compact) {
     return (
@@ -106,7 +108,7 @@ export const ApiStatusNotice: React.FC<ApiStatusNoticeProps> = ({
           <code style={{ fontSize: 11, opacity: 0.85 }}>{status.endpoint}</code>
         )}
         {extra && <span style={{ opacity: 0.85 }}>{extra}</span>}
-        {onRetry && (
+        {canRetry && (
           <Button size="small" type="text" icon={<ReloadOutlined />} onClick={onRetry} style={{ marginLeft: 'auto' }}>
             重试
           </Button>
@@ -136,7 +138,7 @@ export const ApiStatusNotice: React.FC<ApiStatusNoticeProps> = ({
             </div>
           )}
           {extra && <div style={{ marginTop: 4 }}>{extra}</div>}
-          {onRetry && (
+          {canRetry && (
             <Space style={{ marginTop: 8 }}>
               <Button size="small" icon={<ReloadOutlined />} onClick={onRetry}>
                 重试
@@ -192,6 +194,24 @@ export const NotDeployedBanner: React.FC = () => {
   }, [location.pathname]);
 
   if (entries.length === 0) return null;
+
+  if (IS_SHOWCASE) {
+    return (
+      <Alert
+        data-testid="not-deployed-banner"
+        type="info"
+        showIcon
+        style={{ margin: '12px 16px 0', borderRadius: 10 }}
+        message="静态展示站未接入数据服务"
+        description={
+          <details style={{ fontSize: 12.5, overflowWrap: 'anywhere' }}>
+            <summary style={{ cursor: 'pointer' }}>查看需要完整后端的接口（{entries.length}）</summary>
+            {entries.map(({ endpoint }) => <div key={endpoint}><code>{endpoint}</code></div>)}
+          </details>
+        }
+      />
+    );
+  }
 
   return (
     <Alert
