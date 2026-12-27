@@ -86,8 +86,13 @@ jobs:
           node-version: 20
           cache: npm
           cache-dependency-path: |
+            package-lock.json
             backend/package-lock.json
             frontend/package-lock.json
+
+      # M2 管道脚本从仓库根解析 decimal.js 等生产依赖，按根锁安装。
+      - name: Root - install production dependencies
+        run: npm ci --omit=dev
 
       - name: Backend - install & test
         working-directory: backend
@@ -235,20 +240,9 @@ jobs:
   pg-integration:
     name: PostgreSQL contract tests
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:15
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: ci_postgres_password
-          POSTGRES_DB: postgres
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
+    # Node 与临时 PG 共用回环。宿主机端口映射不能保证服务端看到回环地址。
+    container: postgres:15-bookworm
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
@@ -258,10 +252,99 @@ jobs:
           cache: npm
           cache-dependency-path: backend/package-lock.json
 
-      - name: Backend - install & run PG contract tests
+      - name: Backend - install dependencies
         working-directory: backend
-        env:
-          CLAIR_AUTH_PG_TEST_URL: postgresql://postgres:ci_postgres_password@127.0.0.1:5432/postgres
+        run: npm ci
+
+      - name: Backend - run required PG contracts
+        working-directory: backend
+        shell: bash
         run: |
-          npm ci
-          npx vitest run src/__tests__/authSessionPersistence.pg.test.ts src/__tests__/m1CloudPgAndSecurity.pg.test.ts
+          set -euo pipefail
+          umask 077
+          root=$(mktemp -d "${TMPDIR:-/tmp}/clair-pg.XXXXXXXX")
+          root=$(cd "$root" && pwd -P)
+          export PGDATA="$root/data"
+          pg=(env)
+          cleanup() {
+            if [[ -f "$PGDATA/postmaster.pid" ]]; then
+              "${pg[@]}" pg_ctl -D "$PGDATA" -m fast -w stop >/dev/null || exit 1
+            fi
+            rm -rf -- "$root"
+          }
+          trap cleanup EXIT
+
+          node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex"))' > "$root/password"
+          if (( EUID == 0 )); then
+            chown postgres "$root" "$root/password"
+            pg=(gosu postgres)
+          fi
+          "${pg[@]}" initdb -D "$PGDATA" -U postgres --no-locale -E UTF8 \
+            --auth=scram-sha-256 --pwfile="$root/password" >/dev/null
+          port=$(node -e 'const s = require("node:net").createServer()
+            s.listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close() })')
+          "${pg[@]}" pg_ctl -D "$PGDATA" -l "$root/server.log" -w start \
+            -o "-h 127.0.0.1 -p $port -c unix_socket_directories=''" >/dev/null
+
+          PGPORT="$port" node --input-type=module <<'NODE'
+          import { spawnSync } from 'node:child_process'
+          import { readFileSync } from 'node:fs'
+          import { dirname, resolve } from 'node:path'
+          import pg from 'pg'
+
+          const root = dirname(process.env.PGDATA)
+          const password = readFileSync(resolve(root, 'password'), 'utf8')
+          const url = `postgresql://postgres:${password}@127.0.0.1:${process.env.PGPORT}/postgres`
+          const client = new pg.Client({ connectionString: url, connectionTimeoutMillis: 5000 })
+          let stage = 'Node 20 check'
+          try {
+            if (process.versions.node.split('.')[0] !== '20') throw Error()
+            stage = 'PostgreSQL preflight'
+            await client.connect()
+            const { rows: [server] } = await client.query(`
+              SELECT host(inet_server_addr()) AS address,
+                     current_setting('listen_addresses') AS listeners,
+                     current_setting('server_version_num')::int / 10000 AS major,
+                     current_setting('data_directory') = $1 AS owned`, [process.env.PGDATA])
+            stage = 'PostgreSQL loopback check'
+            if (server.address !== '127.0.0.1' || server.listeners !== '127.0.0.1') throw Error()
+            stage = 'PostgreSQL 15 cluster check'
+            if (server.major !== 15 || server.owned !== true) throw Error()
+            console.log('Node 20, PostgreSQL 15, endpoint=IPv4-loopback')
+
+            stage = 'Vitest PG contracts'
+            const required = {
+              'src/__tests__/authSessionPersistence.pg.test.ts': 5,
+              'src/__tests__/m1CloudPgAndSecurity.pg.test.ts': 11,
+            }
+            const file = resolve(root, 'report.json')
+            const result = spawnSync('./node_modules/.bin/vitest',
+              ['run', ...Object.keys(required), '--reporter=json', '--outputFile', file],
+              { env: { ...process.env, CLAIR_AUTH_PG_TEST_URL: url } })
+            if (result.status !== 0) throw Error()
+
+            // Vitest 1.x 汇总可能将整套 skipped 算作通过，必须核对每份报告的逐项状态。
+            stage = 'Vitest report'
+            const report = JSON.parse(readFileSync(file, 'utf8'))
+            if (report.success !== true || report.testResults.length !== Object.keys(required).length) throw Error()
+            for (const [name, minimum] of Object.entries(required)) {
+              const suite = report.testResults.find(s => s.name === resolve(name))
+              const cases = suite?.assertionResults ?? []
+              const passed = cases.filter(t => t.status === 'passed').length
+              console.log(`${name}: ${passed}/${cases.length} passed (minimum ${minimum})`)
+              if (suite?.status !== 'passed' || passed !== cases.length ||
+                  new Set(cases.map(t => t.fullName)).size < minimum) throw Error()
+            }
+
+            stage = 'PostgreSQL cleanup check'
+            const { rows: [rest] } = await client.query(`
+              SELECT EXISTS (SELECT FROM pg_database WHERE NOT datistemplate AND datname <> current_database()) AS databases,
+                     EXISTS (SELECT FROM pg_stat_activity WHERE backend_type = 'client backend' AND pid <> pg_backend_pid()) AS clients`)
+            if (rest.databases || rest.clients) throw Error()
+          } catch {
+            console.error(`::error::${stage} failed`)
+            process.exitCode = 1
+          } finally {
+            await client.end()
+          }
+          NODE
