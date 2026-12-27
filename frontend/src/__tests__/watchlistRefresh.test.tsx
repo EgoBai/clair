@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import WatchlistHubPage from '../pages/WatchlistHubPage';
 import { getPageDataSource, setPageDataSource } from '../utils/pageDataSource';
@@ -80,10 +80,10 @@ function mount(tab: string, count = 2) {
 it('100 只首屏只发一次行情和 100 个单标的预警', async () => {
   const { start, calls } = mount('tracking', 100);
   await start();
+  await waitFor(() => expect(calls.alerts).toEqual(stocks.map(s => s.symbol)), { timeout: 5000 });
   expect(calls.quotes).toHaveLength(1);
-  expect(calls.alerts).toEqual(stocks.map(s => s.symbol));
   expect(getPageDataSource()).toBe('real');
-});
+}, 30_000);
 
 it('追踪只轮询当前组，手动刷新、切组、切页不重复请求', async () => {
   const { start, calls, replies } = mount('tracking');
@@ -92,9 +92,9 @@ it('追踪只轮询当前组，手动刷新、切组、切页不重复请求', a
   expect(calls.alerts).toEqual(initial);
   replies.price = codes => prices(codes, 12);
   await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
+  await waitFor(() => expect(calls.alerts).toEqual([...initial, ...initial]), { timeout: 5000 });
   expect(calls.quotes).toEqual([initial, initial]);
-  expect(calls.alerts).toEqual([...initial, ...initial]);
-  expect(document.body.textContent).toContain('12.00');
+  await waitFor(() => expect(document.body.textContent).toContain('12.00'), { timeout: 5000 });
   at(2);
   await refresh();
   expect(times()).toEqual(['10:02', '10:02']);

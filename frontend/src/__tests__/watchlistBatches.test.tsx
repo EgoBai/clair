@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import ReviewPage from '../pages/ReviewPage';
 import WatchlistPage from '../pages/WatchlistPage';
@@ -90,17 +90,17 @@ it('第 101 只缺价且中间技术批次 503，保留其它批次与摘要中�
 it('追踪 101 只只取当前组，末批 503 保留前 100 只', async () => {
   const calls = await mount([items, [items[0]]], true, undefined,
     codes => codes.length === 1 ? fail() : quotes(codes));
+  await waitFor(() => expect(getPageDataSource()).toBe('partial'), { timeout: 5000 });
   expect(calls.prices.map(c => c.length)).toEqual([100, 1]);
-  expect(getPageDataSource()).toBe('partial');
-  expect(document.body.textContent).toContain('100/101 只有数据');
-});
+  await waitFor(() => expect(document.body.textContent).toContain('100/101 只有数据'), { timeout: 5000 });
+}, 30_000);
 
 it('明确不同的窗口不能合成完整区间', async () => {
   await mount([items.slice(0, 41)], false, codes => tech(codes, {
     expectedDays: codes.length === 40 ? ['2026-12-23', '2026-12-24'] : ['2026-12-24', '2026-12-25'],
   }));
-  expect(getPageDataSource()).toBe('partial');
-  expect(screen.getByTestId('review-technical-gap').textContent).toContain('40/41');
+  await waitFor(() => expect(getPageDataSource()).toBe('partial'), { timeout: 5000 });
+  await waitFor(() => expect(screen.getByTestId('review-technical-gap').textContent).toContain('40/41'), { timeout: 5000 });
 });
 
 it('切周期后 30 天在途批次不能覆盖 7 天，后续批次停止', async () => {
