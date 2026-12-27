@@ -42,7 +42,7 @@
  * 绝不用随机行业填充，故本页不渲染该模块。
  */
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Table, Tag, Space, Typography, Button, Tooltip, Progress, Spin,
@@ -112,6 +112,42 @@ const WARN = '#f59e0b';
 
 const PAGE_SIZE = 20;
 
+type BlockTradesState =
+  | { kind: 'loading'; page: number; recovering?: boolean }
+  | { kind: 'failed'; status: ApiStatus }
+  | { kind: 'unavailable'; message?: string }
+  | { kind: 'inconsistent' }
+  | { kind: 'ready'; data: BlockTradesResp };
+
+// 页内明细和全日汇总口径不同。只有来源、笔数和明细一致时，空页才可能表示全日为零。
+function checkPage(data: BlockTradesResp, page: number): 'ready' | 'out-of-range' | 'inconsistent' {
+  const { pagination, summary, trades } = data;
+  const total = pagination?.total;
+  if (data.dataSource !== 'realtime' || !Array.isArray(trades) || !pagination || !summary ||
+      !Number.isSafeInteger(total) || total < 0 || summary.tradeCount !== total ||
+      pagination.page !== page || pagination.pageSize !== PAGE_SIZE ||
+      pagination.totalPages !== Math.ceil(total / PAGE_SIZE)) {
+    return 'inconsistent';
+  }
+
+  if (total === 0) {
+    const contradictory = [summary.premiumCount, summary.discountCount, summary.totalAmount, summary.totalVolume, summary.avgDiscount]
+      .some(value => value != null && value !== 0);
+    return trades.length === 0 && !contradictory ? 'ready' : 'inconsistent';
+  }
+  if (!data.date) return 'inconsistent';
+  if (page > pagination.totalPages) return trades.length === 0 ? 'out-of-range' : 'inconsistent';
+  // 后端定长切页，末页应恰好返回当天剩余的笔数。
+  const expectedRows = Math.min(PAGE_SIZE, total - (page - 1) * PAGE_SIZE);
+  if (trades.length !== expectedRows ||
+      trades.some(row => row.tradeDate !== data.date ||
+        ![row.price, row.closePrice, row.volume, row.amount, row.discount].every(Number.isFinite))) return 'inconsistent';
+  if (![summary.totalAmount, summary.totalVolume, summary.avgDiscount].every(Number.isFinite) ||
+      ![summary.premiumCount, summary.discountCount].every(n => Number.isSafeInteger(n) && n >= 0) ||
+      summary.premiumCount + summary.discountCount > total) return 'inconsistent';
+  return 'ready';
+}
+
 const formatAmount = (val: number): string => {
   if (val >= 1e8) return `${(val / 1e8).toFixed(2)} 亿`;
   if (val >= 1e4) return `${(val / 1e4).toFixed(2)} 万`;
@@ -132,9 +168,9 @@ const cardStyle: React.CSSProperties = {
 };
 
 /** 诚实契约提示条：dataDateNote（休市说明）/ message（降级原因） */
-const NoticeBar: React.FC<{ tone: 'info' | 'warn'; children: React.ReactNode }> = ({ tone, children }) => (
+const NoticeBar: React.FC<{ tone: 'info' | 'warn' | 'empty'; children: React.ReactNode }> = ({ tone, children }) => (
   <div
-    data-testid={tone === 'warn' ? 'block-trades-degraded' : 'block-trades-datanote'}
+    data-testid={tone === 'warn' ? 'block-trades-degraded' : tone === 'empty' ? 'block-trades-empty' : 'block-trades-datanote'}
     style={{
       display: 'flex', alignItems: 'flex-start', gap: 8,
       padding: '10px 14px', marginBottom: 16,
@@ -153,50 +189,54 @@ const NoticeBar: React.FC<{ tone: 'info' | 'warn'; children: React.ReactNode }> 
 );
 
 const BlockTradesPage: React.FC = () => {
-  const [resp, setResp] = useState<BlockTradesResp | null>(null);
-  /** 网络/请求异常（非「上游不可用」）—— 与 dataSource='unavailable' 是不同事实，分开呈现 */
-  const [fetchError, setFetchError] = useState<string | null>(null);
-  /**
-   * 上述异常的**形态判别**。
-   *
-   * 线上接 Cloudflare Worker 时 `/api/block-trades` 不在其路由表里，返回
-   * `404 + {"success":false,"error":"Not found"}`。若照旧渲染「大宗交易接口请求失败」，
-   * 用户会以为数据源炸了；真相是演示环境没挂这条路由。两者必须区分呈现。
-   */
-  const [fetchStatus, setFetchStatus] = useState<ApiStatus | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [page, setPage] = useState(1);
+  const [state, setState] = useState<BlockTradesState>({ kind: 'loading', page: 1 });
+  const request = useRef<symbol | null>(null);
 
-  const fetchData = useCallback(async () => {
-    setLoading(true);
-    setFetchError(null);
-    setFetchStatus(null);
+  const fetchPage = useCallback(async (page: number) => {
+    const id = Symbol();
+    request.current = id;
+    setState({ kind: 'loading', page });
+    // 不传今天的日期，休市时由后端给出最近有成交的交易日。
+    const read = async (n: number) => {
+      const response = await apiService.get<BlockTradesResp>('/block-trades', { page: n, pageSize: PAGE_SIZE });
+      if (!response.success || !response.data) throw new Error('大宗交易接口未返回有效结果');
+      return response.data;
+    };
     try {
-      // 关键：**不传 date**，由后端回退到最近一个有成交的交易日（休市日传今天必然空）。
-      const res = await apiService.get<BlockTradesResp>('/block-trades', {
-        page,
-        pageSize: PAGE_SIZE,
-      });
-      setResp(res.data);
+      let data = await read(page);
+      if (request.current !== id) return;
+      let result = checkPage(data, page);
+      if (result === 'out-of-range') {
+        // 日切后原页可能超界。只回首页一次，两个响应的交易日和全日笔数必须吻合。
+        const { date, pagination } = data;
+        setState({ kind: 'loading', page: 1, recovering: true });
+        data = await read(1);
+        if (request.current !== id) return;
+        result = data.date === date && data.pagination?.total === pagination.total
+          ? checkPage(data, 1) : 'inconsistent';
+      }
+      if (data.dataSource === 'unavailable') {
+        setState({ kind: 'unavailable', message: data.message });
+      } else {
+        setState(result === 'ready' ? { kind: 'ready', data } : { kind: 'inconsistent' });
+      }
     } catch (err) {
+      if (request.current !== id) return;
       logger.error('加载大宗交易失败:', err);
-      setResp(null);
-      setFetchError(err instanceof Error ? err.message : '未知错误');
-      setFetchStatus(statusFromFailure(err, '/api/block-trades'));
-    } finally {
-      setLoading(false);
+      setState({ kind: 'failed', status: statusFromFailure(err, '/api/block-trades') });
     }
-  }, [page]);
+  }, []);
 
-  useEffect(() => { fetchData(); }, [fetchData]);
+  useEffect(() => {
+    void fetchPage(1);
+    return () => { request.current = null; };
+  }, [fetchPage]);
 
-  const summary = resp?.summary ?? null;
-  const pagination = resp?.pagination ?? null;
-  const trades = resp?.trades ?? [];
-
-  /** dataSource='unavailable' → 上游真实源不可达，这是「拿不到数据」，必须出文案而非空表 */
-  const isUnavailable = resp?.dataSource === 'unavailable';
-  const isEmptyButReal = !isUnavailable && trades.length === 0;
+  const resp = state.kind === 'ready' ? state.data : null;
+  const summary = resp?.summary;
+  const page = resp?.pagination.page ?? 1;
+  const refresh = () => { void fetchPage(page); };
+  const fetchStatus = state.kind === 'failed' ? state.status : null;
 
   const columns: ColumnsType<BlockTrade> = [
     {
@@ -319,19 +359,21 @@ const BlockTradesPage: React.FC = () => {
   ) : null;
 
   return (
-    <div style={{ background: BG, minHeight: '100vh', color: TEXT, padding: 24 }}>
+    <div style={{
+      background: BG, color: TEXT, padding: 'clamp(12px, 4vw, 24px)',
+      // 翻页时给将要出现的明细留位置。短提示按内容收起，避免刷新按钮留在固定顶栏后面。
+      minHeight: state.kind === 'loading' ? '75vh' : undefined,
+    }}>
       <div style={{ maxWidth: 1400, margin: '0 auto' }}>
-        {/* Header */}
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, flexWrap: 'wrap', gap: 12 }}>
-          <div>
-            <Typography.Title level={3} style={{ color: TEXT, margin: 0 }}>
-              <SwapOutlined /> 大宗交易
-            </Typography.Title>
-            <div style={{ color: TEXT_SEC, fontSize: 12, marginTop: 4 }}>
-              真实源：东方财富大宗交易接口 · 默认展示最近一个有成交的交易日
-            </div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', alignItems: 'center', marginBottom: 16, gap: '4px 12px' }}>
+          <Typography.Title level={3} style={{ color: TEXT, margin: 0 }}>
+            <SwapOutlined /> 大宗交易
+          </Typography.Title>
+          <Button icon={<ReloadOutlined />} onClick={refresh}
+            loading={state.kind === 'loading' && state.page === 1 && !state.recovering}>刷新</Button>
+          <div style={{ gridColumn: '1 / -1', color: TEXT_SEC, fontSize: 12 }}>
+            真实源：东方财富大宗交易接口 · 默认展示最近一个有成交的交易日
           </div>
-          <Button icon={<ReloadOutlined />} onClick={fetchData} loading={loading}>刷新</Button>
         </div>
 
         {/* ---- 诚实契约消费区 ---- */}
@@ -344,7 +386,7 @@ const BlockTradesPage: React.FC = () => {
             <ApiStatusNotice
               status={fetchStatus}
               moduleName="大宗交易"
-              onRetry={fetchData}
+              onRetry={refresh}
               style={{ marginBottom: 12 }}
               extra={
                 fetchStatus.kind === 'failed'
@@ -355,37 +397,34 @@ const BlockTradesPage: React.FC = () => {
           </div>
         )}
 
-        {/* (b) dataSource='unavailable' —— 上游真实源不可达 */}
-        {isUnavailable && (
+        {state.kind === 'loading' && (
+          <div role="status" style={{ ...cardStyle, color: TEXT_SEC }}>
+            <Space><Spin size="small" />
+              {state.recovering ? '成交笔数已变化，正在返回第一页…' : '正在加载大宗交易…'}
+            </Space>
+          </div>
+        )}
+
+        {state.kind === 'unavailable' && (
           <NoticeBar tone="warn">
             上游大宗交易数据源暂不可用
-            {resp?.message ? `：${resp.message}` : '。'}
-            <br />
-            下方不展示交易表格——空表会被误读为「当天零成交」。
+            {state.message ? `：${state.message}` : '。'}
           </NoticeBar>
         )}
 
-        {/* (c) dataDateNote —— 休市日/当日无成交时，明确告知数据截至哪天 */}
-        {!isUnavailable && resp?.dataDateNote && (
-          <NoticeBar tone="info">{resp.dataDateNote}</NoticeBar>
-        )}
-
-        {/* (d) 源可达但当日无成交（realtime + message）：与 unavailable 语义不同 */}
-        {isEmptyButReal && (
-          <NoticeBar tone="info">
-            {resp?.message || '真实源在最近交易日无大宗交易记录。'}
-          </NoticeBar>
+        {state.kind === 'inconsistent' && (
+          <NoticeBar tone="warn">成交日期、笔数或明细无法核对，请刷新后重试。</NoticeBar>
         )}
 
         {/* 统计卡：仅在真实拿到数据时展示 */}
-        {!isUnavailable && statCards}
+        {statCards}
 
         {/* 溢价/折价分布 */}
-        {!isUnavailable && summary && summary.tradeCount > 0 && (
+        {summary && summary.tradeCount > 0 && (
           <div style={{ ...cardStyle, marginBottom: 16 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
               <span style={{ color: TEXT_SEC, fontSize: 13, whiteSpace: 'nowrap' }}>溢价/折价分布</span>
-              <div style={{ flex: 1, minWidth: 240 }}>
+              <div style={{ flex: 1, minWidth: 'min(240px, 100%)' }}>
                 <Progress
                   percent={Math.round((summary.premiumCount / summary.tradeCount) * 100)}
                   success={{ percent: Math.round((summary.discountCount / summary.tradeCount) * 100) }}
@@ -397,28 +436,36 @@ const BlockTradesPage: React.FC = () => {
           </div>
         )}
 
-        {/* 交易表格：unavailable 时不渲染 */}
-        {!fetchError && !isUnavailable && (
+        {/* 日期说明紧邻明细，窄屏查看首笔时也能核对交易日。 */}
+        {resp?.dataDateNote && (
+          <NoticeBar tone="info">{resp.dataDateNote}</NoticeBar>
+        )}
+
+        {resp?.pagination.total === 0 && (
+          <NoticeBar tone="empty">
+            {resp.message || '真实源在最近交易日无大宗交易记录。'}
+          </NoticeBar>
+        )}
+
+        {resp && (
           <div style={{ ...cardStyle, padding: 0, overflow: 'hidden' }}>
-            <Spin spinning={loading}>
-              <Table<BlockTrade>
-                columns={columns}
-                dataSource={trades}
-                rowKey="id"
-                size="small"
-                pagination={{
-                  current: page,
-                  pageSize: PAGE_SIZE,
-                  total: pagination?.total ?? 0,
-                  onChange: setPage,
-                  showSizeChanger: false,
-                  showTotal: (t) => `共 ${t} 笔`,
-                  style: { background: CARD_BG },
-                }}
-                scroll={{ x: 1200 }}
-                locale={{ emptyText: '暂无真实大宗交易记录' }}
-              />
-            </Spin>
+            <Table<BlockTrade>
+              columns={columns}
+              dataSource={resp.trades}
+              rowKey="id"
+              size="small"
+              pagination={{
+                current: page,
+                pageSize: PAGE_SIZE,
+                total: resp.pagination.total,
+                onChange: (next) => { void fetchPage(next); },
+                showSizeChanger: false,
+                showTotal: (t) => `共 ${t} 笔`,
+                style: { background: CARD_BG },
+              }}
+              scroll={{ x: 1200 }}
+              locale={{ emptyText: '暂无真实大宗交易记录' }}
+            />
           </div>
         )}
       </div>
