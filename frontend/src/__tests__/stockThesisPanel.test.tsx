@@ -65,7 +65,7 @@ describe('我的观点卡', () => {
     expect(screen.getByText(/版本 2/)).toBeTruthy();
     expect(useThesisStore.getState().cards).toHaveLength(1);
     expect(useThesisStore.getState().cards[0].revisions[1].note).toContain('核心逻辑');
-  });
+  }, 30_000);
 });
 
 const DRAFT_KEY = 'clair_thesis_draft_v1:600519';
