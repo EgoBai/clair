@@ -788,8 +788,42 @@ router.get('/ai/market-insight', asyncHandler(async (_req: Request, res: Respons
 // 自选股追踪总结（WatchlistPage 专用）
 // ============================================================
 
+function formatSummaryPrice(value: unknown): string {
+  const n = quoteNumber(value);
+  if (n === null || n <= 0) return '不可用';
+  return n.toFixed(2);
+}
+
+function formatSummaryPercent(value: unknown, signed: boolean): string {
+  const n = quoteNumber(value);
+  if (n === null) return '不可用';
+  const normalized = n === 0 ? 0 : n;
+  const sign = signed && normalized > 0 ? '+' : '';
+  return `${sign}${normalized.toFixed(2)}%`;
+}
+
+function formatSummaryTurnover(value: unknown): string {
+  const n = quoteNumber(value);
+  if (n === null || n < 0) return '不可用';
+  const normalized = n === 0 ? 0 : n;
+  return `${normalized.toFixed(2)}%`;
+}
+
+function resolveSummaryPeriodTag(body: Record<string, unknown>): string | null {
+  if (typeof body.periodLabel === 'string') {
+    const clean = body.periodLabel.replace(/[\r\n\t]+/g, ' ').trim().slice(0, 32);
+    if (clean) return clean;
+  }
+  const days = quoteNumber(body.rangeDays);
+  if (days !== null && Number.isInteger(days) && days >= 1 && days <= 3650) {
+    return `近${days}天`;
+  }
+  return null;
+}
+
 router.post('/ai/watchlist-summary', asyncHandler(async (req: Request, res: Response) => {
-  const { symbols, quotes } = req.body;
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  const { symbols, quotes } = body;
 
   if (!symbols || !Array.isArray(symbols) || symbols.length === 0) {
     res.status(400).json({ error: '请提供自选股列表' });
@@ -797,20 +831,42 @@ router.post('/ai/watchlist-summary', asyncHandler(async (req: Request, res: Resp
   }
 
   try {
-    // 构建股票数据摘要
-    // 【诚实红线 · P0-REALCLAIM 同族】原写 `q.changePercent || 0` / `q.turnoverRate || 0`：
-    // 缺字段时 prompt 里就成了「涨跌幅0%」，LLM 会据此写「该股平盘」这类结论。
-    // 缺就是缺，写「不可用」。
-    const stockSummary = symbols.map((sym: string, i: number) => {
-      const q = quotes?.[i] || {};
-      const num = (v: unknown) => (v == null ? '不可用' : String(v));
-      return `- ${sym}: 价格${q.price ?? '不可用'}, 涨跌幅${num(q.changePercent)}%, 换手率${num(q.turnoverRate)}%`;
+    // 构建股票数据摘要：区分当日涨跌幅与区间涨跌幅，缺失/非有限值写「不可用」（不拼 %、不补 0），保留合法 0。
+    const safeQuotes = Array.isArray(quotes) ? quotes : [];
+    const periodTag = resolveSummaryPeriodTag(body);
+    const hasRangePayload = periodTag !== null || safeQuotes.some(
+      (q) => q && typeof q === 'object' && Object.prototype.hasOwnProperty.call(q, 'rangeChangePct'),
+    );
+    const rangeLabel = periodTag ? `区间涨跌幅（${periodTag}）` : '区间涨跌幅';
+
+    const stockSummary = symbols.map((sym: unknown, i: number) => {
+      const raw = safeQuotes[i];
+      const q = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
+      const parts = [
+        `价格${formatSummaryPrice(q.price)}`,
+        `当日涨跌幅${formatSummaryPercent(q.changePercent, true)}`,
+      ];
+      if (hasRangePayload) {
+        parts.push(`${rangeLabel}${formatSummaryPercent(q.rangeChangePct, true)}`);
+      }
+      parts.push(`换手率${formatSummaryTurnover(q.turnoverRate)}`);
+      return `- ${String(sym)}: ${parts.join(', ')}`;
     }).join('\n');
 
-    const prompt = `请为以下自选股组合生成追踪总结报告。
+    const intro = periodTag
+      ? `请为以下自选股组合生成${periodTag}区间复盘追踪总结报告。`
+      : '请为以下自选股组合生成追踪总结报告。';
+    const dataHeading = periodTag ? `## 自选股数据（复盘周期：${periodTag}）` : '## 自选股数据';
 
-## 自选股数据
+    const rangeConstraint = hasRangePayload ? '严禁把区间涨跌幅当作当日涨跌幅，也严禁把当日涨跌幅当作区间涨跌幅。' : '';
+
+    const prompt = `${intro}
+
+${dataHeading}
 ${stockSummary}
+
+## 约束
+仅依据上方已提供的数值作答；标注为「不可用」的字段表示数据缺失，不得推测、补零、称作平盘或编造数据。${rangeConstraint}
 
 ## 输出要求
 1. 整体表现概述（1-2句话）

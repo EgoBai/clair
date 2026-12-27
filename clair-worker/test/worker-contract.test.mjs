@@ -3176,6 +3176,117 @@ await test('报价上游失败时保留请求行，非 200 的正文不能冒充
 });
 
 
+console.log('\nPOST /api/ai/watchlist-summary（诚实缺值与区间口径）');
+
+async function callWatchlistSummary(payload, env = { DEEPSEEK_API_KEY: 'test-key' }) {
+  const captured = [];
+  globalThis.fetch = async (input, init = {}) => {
+    const url = String(input?.url ?? input);
+    if (url === 'https://api.deepseek.com/chat/completions') {
+      captured.push(JSON.parse(String(init.body)));
+      return new Response(JSON.stringify({
+        choices: [{ message: { content: '合成总结结果。' } }],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    throw new Error(`Unexpected fetch in watchlist-summary test: ${url}`);
+  };
+  const req = new Request('https://clair.local/api/ai/watchlist-summary', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const res = await worker.fetch(req, env);
+  return { status: res.status, body: await res.json(), captured };
+}
+
+await test('watchlist-summary 缺失/非有限/异常值写「不可用」，绝不伪造成 0%、不可用% 或 NaN', async () => {
+  const { status, body, captured } = await callWatchlistSummary({
+    symbols: ['600519.SH', '000001.SZ', '300750.SZ'],
+    quotes: [
+      { price: null, changePercent: null, turnoverRate: null },
+      { price: 0, changePercent: '76x', turnoverRate: -1 },
+      { price: -5, changePercent: ' ', turnoverRate: false },
+    ],
+  });
+  assert.equal(status, 200);
+  assert.equal(body.success, true);
+  assert.equal(body.dataSource, 'real');
+  assert.equal(captured.length, 1);
+  const sys = captured[0].messages[0].content;
+  const usr = captured[0].messages[1].content;
+  assert.match(sys, /不可用/);
+  assert.match(sys, /严禁把区间涨跌幅当作当日涨跌幅/);
+  assert.ok(usr.includes('- 600519.SH: 价格不可用, 当日涨跌幅不可用, 换手率不可用'), usr);
+  assert.ok(usr.includes('- 000001.SZ: 价格不可用, 当日涨跌幅不可用, 换手率不可用'), usr);
+  assert.ok(usr.includes('- 300750.SZ: 价格不可用, 当日涨跌幅不可用, 换手率不可用'), usr);
+  assert.doesNotMatch(usr, /0%|0\.00%|不可用%|NaN|N\/A|Infinity|undefined|null/);
+  assert.ok(!usr.includes('区间涨跌幅'), usr);
+});
+
+await test('watchlist-summary 保留合法 0 并兼容 WatchlistPage 旧载荷', async () => {
+  const { status, body, captured } = await callWatchlistSummary({
+    symbols: ['600519.SH', '000001.SZ'],
+    quotes: [
+      { price: 1500, changePercent: 0, turnoverRate: 0 },
+      { price: '12.5', changePercent: '1.5', turnoverRate: '2.3' },
+    ],
+  });
+  assert.equal(status, 200);
+  assert.equal(body.dataSource, 'real');
+  const usr = captured[0].messages[1].content;
+  assert.ok(usr.includes('- 600519.SH: 价格1500.00, 当日涨跌幅0.00%, 换手率0.00%'), usr);
+  assert.ok(usr.includes('- 000001.SZ: 价格12.50, 当日涨跌幅+1.50%, 换手率2.30%'), usr);
+  assert.ok(!usr.includes('区间涨跌幅'), usr);
+  assert.doesNotMatch(usr, /不可用%|NaN/);
+});
+
+await test('watchlist-summary 区分当日涨跌幅与区间涨跌幅，不混用口径', async () => {
+  const { status, body, captured } = await callWatchlistSummary({
+    symbols: ['600519.SH', '000001.SZ', '300750.SZ'],
+    periodLabel: '近30天',
+    rangeDays: 30,
+    quotes: [
+      { price: 1500, changePercent: null, rangeChangePct: -3.5, turnoverRate: null },
+      { price: 10, changePercent: 2.5, rangeChangePct: 0, turnoverRate: null },
+      { price: 20, rangeChangePct: null },
+    ],
+  });
+  assert.equal(status, 200);
+  assert.equal(body.dataSource, 'real');
+  const usr = captured[0].messages[1].content;
+  assert.ok(usr.includes('复盘周期：近30天'), usr);
+  assert.ok(usr.includes('- 600519.SH: 价格1500.00, 当日涨跌幅不可用, 区间涨跌幅（近30天）-3.50%, 换手率不可用'), usr);
+  assert.ok(usr.includes('- 000001.SZ: 价格10.00, 当日涨跌幅+2.50%, 区间涨跌幅（近30天）0.00%, 换手率不可用'), usr);
+  assert.ok(usr.includes('- 300750.SZ: 价格20.00, 当日涨跌幅不可用, 区间涨跌幅（近30天）不可用, 换手率不可用'), usr);
+  assert.ok(!usr.includes('涨跌幅-3.50%'), usr);
+  assert.ok(!usr.includes('当日涨跌幅-3.50%'), usr);
+  assert.doesNotMatch(usr, /不可用%|NaN/);
+});
+
+await test('watchlist-summary 缺 DEEPSEEK_API_KEY 或空 symbols 诚实降级且不外呼', async () => {
+  const noKey = await callWatchlistSummary({ symbols: ['600519.SH'], quotes: [] }, {});
+  assert.equal(noKey.status, 200);
+  assert.equal(noKey.body.success, false);
+  assert.equal(noKey.body.dataSource, 'unavailable');
+  assert.equal(noKey.body.code, 'UPSTREAM_UNAVAILABLE');
+  assert.equal(noKey.captured.length, 0);
+
+  const empty = await callWatchlistSummary({ symbols: [], quotes: [] });
+  assert.equal(empty.status, 200);
+  assert.equal(empty.body.success, false);
+  assert.equal(empty.body.dataSource, 'unavailable');
+  assert.equal(empty.body.code, 'NO_SYMBOLS');
+  assert.equal(empty.captured.length, 0);
+});
+
+await test('watchlist-summary 仅传 rangeDays 且缺 quotes 数组时安全标不可用', async () => {
+  const { status, captured } = await callWatchlistSummary({ symbols: ['600519.SH'], rangeDays: 7 });
+  assert.equal(status, 200);
+  const usr = captured[0].messages[1].content;
+  assert.ok(usr.includes('- 600519.SH: 价格不可用, 当日涨跌幅不可用, 区间涨跌幅（近7天）不可用, 换手率不可用'), usr);
+  assert.doesNotMatch(usr, /0%|0\.00%|不可用%|NaN/);
+});
+
 console.log('\n部署入口一致性');
 
 await test('deploy-worker.yml 必须从 worker.js 生成 _worker.js（唯一真源）', async () => {
