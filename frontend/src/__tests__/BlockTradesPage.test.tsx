@@ -11,7 +11,7 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import React from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
 // mock 服务层：页面用 apiService.get('/block-trades')，不是裸 fetch
@@ -68,6 +68,45 @@ const UNAVAILABLE_RESP = {
   },
 };
 
+const emptyMessage = /真实源在最近交易日无大宗交易记录|真实源无大宗交易记录|暂无真实大宗交易记录/;
+
+function expectNoEmptyClaim() {
+  expect(screen.queryAllByText(emptyMessage)).toHaveLength(0);
+  expect(screen.queryByTestId('block-trades-empty')).toBeNull();
+}
+
+function deferred() {
+  let resolve!: (value: unknown) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<unknown>((ok, fail) => { resolve = ok; reject = fail; });
+  return { promise, resolve, reject };
+}
+
+function pageOf(date: string, page: number, total: number) {
+  const offset = (page - 1) * 20;
+  const trades = Array.from({ length: Math.min(20, Math.max(0, total - offset)) }, (_, i) => ({
+    ...REALTIME_RESP.data.trades[0],
+    id: `case-${date}-${offset + i}`,
+    name: `样本 ${date} 第${offset + i + 1}笔`,
+    tradeDate: date,
+    discount: 0,
+  }));
+  return { success: true, data: {
+    dataSource: 'realtime', date, dataDateNote: `数据截至 ${date}`, trades,
+    pagination: { page, pageSize: 20, total, totalPages: Math.ceil(total / 20) },
+    summary: { ...UNAVAILABLE_RESP.data.summary, totalAmount: total * 47400000, totalVolume: total * 1200000, tradeCount: total },
+  } };
+}
+
+const firstDay = '2026-09-30';
+const nextDay = '2026-10-09';
+
+async function goToSecondPage() {
+  await screen.findByText(`样本 ${firstDay} 第1笔`);
+  fireEvent.click(screen.getByTitle('2'));
+  expect(mockGet).toHaveBeenNthCalledWith(2, '/block-trades', { page: 2, pageSize: 20 });
+}
+
 const renderPage = () =>
   render(<MemoryRouter><BlockTradesPage /></MemoryRouter>);
 
@@ -105,9 +144,10 @@ describe('BlockTradesPage', () => {
       mockGet.mockResolvedValue(REALTIME_RESP);
       renderPage();
 
-      await waitFor(() => expect(screen.getByTestId('block-trades-datanote')).toBeTruthy());
+      await waitFor(() => expect(screen.getByTestId('block-trades-datanote').textContent).toContain('数据截至 2026-09-30'));
       expect(screen.getByText(/数据截至 2026-09-30/)).toBeTruthy();
       expect(screen.getByText(/休市日或当日无大宗交易/)).toBeTruthy();
+      expect(screen.getByText('中国神华')).toBeTruthy();
     });
   });
 
@@ -123,6 +163,7 @@ describe('BlockTradesPage', () => {
       // 关键：空表会被误读成「当天零成交」，因此不能出现
       expect(screen.queryByRole('table')).toBeNull();
       expect(screen.queryByText('中国神华')).toBeNull();
+      expectNoEmptyClaim();
     });
   });
 
@@ -138,6 +179,7 @@ describe('BlockTradesPage', () => {
       // 形态必须是「真失败」，不能误报成「未挂载」或「暂无数据」
       expect(screen.getByTestId('api-status-notice').getAttribute('data-status')).toBe('failed');
       expect(screen.queryByRole('table')).toBeNull();
+      expectNoEmptyClaim();
     });
 
     /**
@@ -156,6 +198,7 @@ describe('BlockTradesPage', () => {
       expect(notice.textContent).toContain('需要连接完整后端');
       expect(notice.textContent).not.toContain('接口请求失败');
       expect(screen.queryByRole('table')).toBeNull();
+      expectNoEmptyClaim();
       clearNotDeployed();
     });
 
@@ -175,6 +218,175 @@ describe('BlockTradesPage', () => {
       await waitFor(() => expect(screen.getByText(/真实源无大宗交易记录/)).toBeTruthy());
       // 与 unavailable 不同：这里仍渲染表格（空表 + 明确说明，语义是「真的没有」）
       expect(screen.queryByTestId('block-trades-degraded')).toBeNull();
+      expect(screen.getByRole('table')).toBeTruthy();
+      expect(screen.getByText('暂无真实大宗交易记录')).toBeTruthy();
+    });
+  });
+
+  describe('请求归属与全日笔数', () => {
+    it('请求未返时没有空表或零成交提示，回包后展示同一天的日期、休市说明和明细', async () => {
+      const request = deferred();
+      mockGet.mockReturnValueOnce(request.promise);
+      renderPage();
+      expect(mockGet).toHaveBeenCalledTimes(1);
+      expectNoEmptyClaim();
+      expect(screen.queryByRole('table')).toBeNull();
+      expect(screen.queryByTestId('block-trades-datanote')).toBeNull();
+      await act(async () => request.resolve(REALTIME_RESP));
+      expect(screen.getByText(/数据截至 2026-09-30/)).toBeTruthy();
+      expect(screen.getByText(/休市日或当日无大宗交易/)).toBeTruthy();
+      expect(screen.getByText('中国神华')).toBeTruthy();
+      expectNoEmptyClaim();
+    });
+
+    it('没有日期说明的非空响应不能造日期，合法零折溢价保留', async () => {
+      const response = pageOf(firstDay, 1, 1);
+      mockGet.mockResolvedValueOnce({ success: true, data: { ...response.data, dataDateNote: undefined } });
+      renderPage();
+      await screen.findByText(`样本 ${firstDay} 第1笔`);
+      expect(screen.queryByTestId('block-trades-datanote')).toBeNull();
+      expect(screen.queryByText(/数据截至|休市日/)).toBeNull();
+      expect(screen.getAllByText('0.00%').length).toBeGreaterThan(0);
+      expectNoEmptyClaim();
+    });
+
+    it.each([
+      ['缺总数', undefined, 0],
+      ['缺汇总', 0, undefined],
+      ['双空', null, null],
+      ['总数为零但有汇总', 0, 7],
+      ['总数为七但汇总为零', 7, 0],
+      ['字符串零', '0', '0'],
+      ['负笔数', -1, -1],
+      ['小数笔数', 0.5, 0.5],
+    ])('缺失或冲突的计数不能证明全日为空 · %s', async (_, total, tradeCount) => {
+      const { data } = pageOf(nextDay, 1, 0);
+      mockGet.mockResolvedValueOnce({ success: true, data: {
+        ...data, pagination: { ...data.pagination, total }, summary: { ...data.summary, tradeCount },
+      } });
+      renderPage();
+      await screen.findByTestId('block-trades-degraded');
+      expectNoEmptyClaim();
+      expect(screen.queryByRole('table')).toBeNull();
+      expect(screen.queryByText('成交笔数')).toBeNull();
+      expect(mockGet).toHaveBeenCalledTimes(1);
+    });
+
+    it('有日期的真实零笔同时展示日期、空态说明和表格空文案', async () => {
+      mockGet.mockResolvedValueOnce(pageOf(nextDay, 1, 0));
+      renderPage();
+      await screen.findByText('数据截至 ' + nextDay);
+      expect(screen.getByTestId('block-trades-empty').textContent).toContain('无大宗交易记录');
+      expect(screen.getByText('暂无真实大宗交易记录')).toBeTruthy();
+      expect(screen.queryByText('成交笔数')).toBeNull();
+    });
+
+    it.each([
+      ['请求未成功', { ...pageOf(nextDay, 1, 0), success: false }],
+      ['来源未知', { success: true, data: { ...pageOf(nextDay, 1, 0).data, dataSource: 'unknown' } }],
+      ['总数为零却有明细', { success: true, data: { ...pageOf(nextDay, 1, 0).data, trades: pageOf(nextDay, 1, 1).data.trades } }],
+      ['非空却无日期', { success: true, data: { ...pageOf(nextDay, 1, 1).data, date: undefined } }],
+      ['混入旧日明细', { success: true, data: { ...pageOf(nextDay, 1, 1).data, trades: pageOf(firstDay, 1, 1).data.trades } }],
+    ])('%s时不报全日为零，也不渲染明细', async (_, response) => {
+      mockGet.mockResolvedValueOnce(response);
+      renderPage();
+      await screen.findByTestId('block-trades-degraded');
+      expectNoEmptyClaim();
+      expect(screen.queryByRole('table')).toBeNull();
+      expect(screen.queryByTestId('block-trades-datanote')).toBeNull();
+    });
+
+    it('全日有成交却缺当前有效页的明细时停止，不循环回首页', async () => {
+      const { data } = pageOf(nextDay, 1, 7);
+      mockGet.mockResolvedValue({ success: true, data: { ...data, trades: [] } });
+      renderPage();
+      await screen.findByTestId('block-trades-degraded');
+      expectNoEmptyClaim();
+      expect(mockGet).toHaveBeenCalledTimes(1);
+    });
+
+    it('页二遇到日切 21→7，只回首页一次，日期、明细和统计一起更新', async () => {
+      const second = deferred();
+      const current = deferred();
+      mockGet.mockResolvedValueOnce(pageOf(firstDay, 1, 21))
+        .mockReturnValueOnce(second.promise).mockReturnValueOnce(current.promise);
+      renderPage();
+      await goToSecondPage();
+      expect(screen.queryByText('数据截至 ' + firstDay)).toBeNull();
+      expectNoEmptyClaim();
+      await act(async () => second.resolve(pageOf(nextDay, 2, 7)));
+      expect(mockGet).toHaveBeenNthCalledWith(3, '/block-trades', { page: 1, pageSize: 20 });
+      expectNoEmptyClaim();
+      expect(screen.queryByText('成交笔数')).toBeNull();
+      await act(async () => current.resolve(pageOf(nextDay, 1, 7)));
+      expect(screen.getByText('数据截至 ' + nextDay)).toBeTruthy();
+      expect(screen.getAllByText(/^样本 2026-10-09 第/)).toHaveLength(7);
+      expect(screen.getByText('成交笔数').parentElement?.textContent).toBe('成交笔数7');
+      expect(screen.queryByText(/2026-09-30/)).toBeNull();
+      expectNoEmptyClaim();
+      expect(mockGet).toHaveBeenCalledTimes(3);
+    });
+
+    it.each([
+      ['返回旧日', pageOf(firstDay, 1, 7)],
+      ['同日汇总矛盾', pageOf(nextDay, 1, 0)],
+      ['同日仍缺明细', { success: true, data: { ...pageOf(nextDay, 1, 7).data, trades: [] } }],
+    ])('越界返回首页后%s，停止自动查找并提示核对', async (_, recovery) => {
+      mockGet.mockResolvedValueOnce(pageOf(firstDay, 1, 21))
+        .mockResolvedValueOnce(pageOf(nextDay, 2, 7)).mockResolvedValueOnce(recovery);
+      renderPage();
+      await goToSecondPage();
+      await screen.findByTestId('block-trades-degraded');
+      expect(screen.queryByRole('table')).toBeNull();
+      expect(screen.queryByText('成交笔数')).toBeNull();
+      expectNoEmptyClaim();
+      expect(mockGet.mock.calls.map(call => call[1].page)).toEqual([1, 2, 1]);
+    });
+
+    it('回首页的旧请求不能覆盖主动刷新得到的新日期', async () => {
+      const recovery = deferred();
+      mockGet.mockResolvedValueOnce(pageOf(firstDay, 1, 21)).mockResolvedValueOnce(pageOf(firstDay, 2, 7))
+        .mockReturnValueOnce(recovery.promise).mockResolvedValueOnce(pageOf(nextDay, 1, 1));
+      renderPage();
+      await goToSecondPage();
+      await screen.findByText(/正在返回第一页/);
+      fireEvent.click(screen.getByRole('button', { name: /刷\s*新/ }));
+      await screen.findByText('数据截至 ' + nextDay);
+      await act(async () => recovery.resolve(pageOf(firstDay, 1, 7)));
+      expect(screen.getByText('数据截至 ' + nextDay)).toBeTruthy();
+      expect(screen.queryByText(/2026-09-30/)).toBeNull();
+      expect(screen.getByText('成交笔数').parentElement?.textContent).toBe('成交笔数1');
+      expect(mockGet.mock.calls.map(call => call[1].page)).toEqual([1, 2, 1, 1]);
+    });
+
+    it('有效的第二页照常展示，刷新仍请求当前页', async () => {
+      mockGet.mockResolvedValueOnce(pageOf(firstDay, 1, 21)).mockResolvedValue(pageOf(firstDay, 2, 21));
+      renderPage();
+      await goToSecondPage();
+      await screen.findByText(`样本 ${firstDay} 第21笔`);
+      fireEvent.click(screen.getByRole('button', { name: /刷\s*新/ }));
+      await screen.findByText(`样本 ${firstDay} 第21笔`);
+      expect(mockGet.mock.calls.map(call => call[1].page)).toEqual([1, 2, 2]);
+      expectNoEmptyClaim();
+    });
+
+    it.each(['旧页', '旧日空页', '旧请求失败'])('刷新先完成时忽略迟到的%s', async (late) => {
+      const second = deferred();
+      mockGet.mockResolvedValueOnce(pageOf(firstDay, 1, 21)).mockReturnValueOnce(second.promise)
+        .mockResolvedValueOnce(pageOf(nextDay, 1, 7));
+      renderPage();
+      await goToSecondPage();
+      fireEvent.click(screen.getByRole('button', { name: /刷\s*新/ }));
+      await screen.findByText(`样本 ${nextDay} 第7笔`);
+      await act(async () => {
+        if (late === '旧请求失败') second.reject(new Error('late'));
+        else second.resolve(pageOf(firstDay, 2, late === '旧页' ? 21 : 7));
+      });
+      expect(screen.getAllByText(/^样本 2026-10-09 第/)).toHaveLength(7);
+      expect(screen.queryByText(/2026-09-30/)).toBeNull();
+      expect(screen.queryByTestId('block-trades-degraded')).toBeNull();
+      expectNoEmptyClaim();
+      expect(mockGet.mock.calls.map(call => call[1].page)).toEqual([1, 2, 1]);
     });
   });
 });
