@@ -186,6 +186,9 @@ function calcMACD(
 
 // ==================== 策略信号生成 ====================
 
+/** 仅用于可以向用户说明的输入问题，不能将系统异常包装为此类型。 */
+export class BacktestInputError extends Error {}
+
 interface Signal {
   type: 'buy' | 'sell' | 'hold';
   strength: number; // 0-1
@@ -303,7 +306,107 @@ function generateSignalMACD(
   return { type: 'hold', strength: 0, reason: '无交叉信号' };
 }
 
+// 与 clair-worker/worker.js 的 breakout 一致。交易判断保留原始精度，
+// 不使用展示用的四位小数。每根 K 线只用截至当日的收盘价。
+function bollingerSignals(closes: number[], period: number, multiplier: number): Signal[] {
+  if (!Number.isInteger(period) || period < 2 || !Number.isFinite(multiplier) || multiplier <= 0) {
+    throw new BacktestInputError('布林带周期须为不小于 2 的整数，标准差倍数须为正数');
+  }
+  if (closes.length <= period) {
+    throw new BacktestInputError(`布林带突破至少需要 ${period + 1} 条 K 线才能比较相邻窗口，请扩大区间`);
+  }
+  const middle = calcMA(closes, period);
+  let previousUpper: number | null = null;
+  return closes.map((close, i) => {
+    const mid = middle[i];
+    if (mid === null) return { type: 'hold', strength: 0, reason: '数据不足' };
+    let varianceSum = 0;
+    for (let j = i - period + 1; j <= i; j++) varianceSum += (closes[j] - mid) ** 2;
+    const upper = mid + multiplier * Math.sqrt(varianceSum / period);
+    const prev = previousUpper;
+    previousUpper = upper;
+    if (prev === null) return { type: 'hold', strength: 0, reason: '数据不足' };
+    if (closes[i - 1] <= prev && close > upper) {
+      return { type: 'buy', strength: 1, reason: '收盘价突破布林带上轨' };
+    }
+    if (closes[i - 1] >= mid && close < mid) {
+      return { type: 'sell', strength: 1, reason: '收盘价跌破布林带中轨' };
+    }
+    return { type: 'hold', strength: 0, reason: '无突破信号' };
+  });
+}
+
+function prepareSignals(closes: number[], params: StrategyParams): (index: number) => Signal {
+  if (params.type === 'boll') {
+    const signals = bollingerSignals(closes, params.bollPeriod ?? 20, params.bollStdDev ?? 2);
+    return i => signals[i];
+  }
+  const cache = preComputeIndicators(closes, params);
+  switch (params.type) {
+    case 'ma_cross':
+      return i => generateSignalMA(cache, i, params.fastPeriod || 5, params.slowPeriod || 20);
+    case 'rsi':
+      return i => generateSignalRSI(cache, i, params.rsiOversold || 30, params.rsiOverbought || 70);
+    case 'macd':
+      return i => generateSignalMACD(cache, i);
+    default:
+      throw new BacktestInputError('不支持的回测策略');
+  }
+}
+
 // ==================== 回测引擎核心 ====================
+
+// 按传入数值的十进制表示结算，保留分以下的滑点和费用，兼容科学计数法。
+function decimal(value: number) {
+  const [mantissa, exponent = '0'] = value.toString().split('e');
+  const [integer, fraction = ''] = mantissa.split('.');
+  const scale = fraction.length - Number(exponent);
+  const units = BigInt(integer + fraction) * 10n ** BigInt(Math.max(0, -scale));
+  return { units, scale: Math.max(0, scale) };
+}
+
+function asNumber(units: bigint, scale: number) {
+  return Number(`${units}e-${scale}`);
+}
+
+function createTradingAccount(initialCapital: number, commission: number, slippage: number, stampDuty: number) {
+  const rates = [commission, slippage, stampDuty].map(decimal);
+  const rateScale = Math.max(...rates.map(rate => rate.scale));
+  const one = 10n ** BigInt(rateScale);
+  const [fee, slip, tax] = rates.map(rate => rate.units * 10n ** BigInt(rateScale - rate.scale));
+  let balance = decimal(initialCapital);
+  let cash = initialCapital; // 仅用于组合快照和最终报告，不参与下一次下单
+
+  function settle(close: number, order: { type: 'buy' } | { type: 'sell'; quantity: number }) {
+    const quote = decimal(close);
+    const price = quote.units * (order.type === 'buy' ? one + slip : one - slip);
+    const priceScale = quote.scale + rateScale;
+    const charges = order.type === 'buy' ? fee : fee + tax;
+    const net = price * (order.type === 'buy' ? one + charges : one - charges);
+    const netScale = priceScale + rateScale;
+
+    // 只向更细的单位对齐。整手数、扣款与卖出回款都用同一笔含费单价。
+    const scale = Math.max(balance.scale, netScale);
+    const available = balance.units * 10n ** BigInt(scale - balance.scale);
+    const perShare = net * 10n ** BigInt(scale - netScale);
+    const shares = order.type === 'buy' ? available / (100n * perShare) * 100n : BigInt(order.quantity);
+    if (shares > BigInt(Number.MAX_SAFE_INTEGER)) {
+      throw new BacktestInputError('价格或资金超出可计算的交易数量范围');
+    }
+    const delta = perShare * shares;
+    balance = { units: order.type === 'buy' ? available - delta : available + delta, scale };
+    cash = asNumber(balance.units, scale);
+    const amount = price * shares;
+    return {
+      price: asNumber(price, priceScale),
+      quantity: Number(shares),
+      amount: asNumber(amount, priceScale),
+      commission: asNumber(amount * charges, netScale), // 卖出时印花税并入手续费
+    };
+  }
+
+  return { settle, get cash() { return cash; } };
+}
 
 export function runBacktest(
   klineData: KLineData[],
@@ -314,91 +417,73 @@ export function runBacktest(
   }
 
   const strategy = params.type;
-  const initialCapital = params.initialCapital || 1000000;
-  const commission = params.commission || 0.0003;
-  const slippage = params.slippage || 0.001;
+  const initialCapital = params.initialCapital ?? 1000000;
+  const commission = params.commission ?? 0.0003;
+  const slippage = params.slippage ?? 0.001;
+  const stampDuty = 0.001; // A股印花税 0.1% (卖出时收取)
+  if (!Number.isFinite(initialCapital) || initialCapital <= 0) {
+    throw new BacktestInputError('初始资金须为正数');
+  }
+  if (!Number.isFinite(commission) || commission < 0 || commission + stampDuty >= 1
+    || !Number.isFinite(slippage) || slippage < 0 || slippage >= 1) {
+    throw new BacktestInputError('佣金和滑点须为非负数，含税费率与滑点均须低于 100%');
+  }
 
   const closes = klineData.map((d) => d.close);
+  if (closes.some(close => !Number.isFinite(close) || close <= 0)) {
+    throw new BacktestInputError('回测区间存在无效收盘价，无法计算交易和基准收益');
+  }
   const startDate = klineData[0].tradeDate;
   const endDate = klineData[klineData.length - 1].tradeDate;
 
-  // Pre-compute all indicators ONCE - O(n) instead of O(n²)
-  const indicatorCache = preComputeIndicators(closes, params);
+  const signalAt = prepareSignals(closes, params);
 
   // 模拟交易
-  let cash = initialCapital;
+  const account = createTradingAccount(initialCapital, commission, slippage, stampDuty);
   let position = 0; // 持有股数
   const trades: Trade[] = [];
   const dailyPortfolio: DailyPortfolio[] = [];
   let prevTotalValue = initialCapital;
   let lastBuyDate = ''; // A股T+1: 记录买入日期
   let capitalInsufficient = false; // 资金不足以买入1手（100股）
-  const stampDuty = 0.001; // A股印花税 0.1% (卖出时收取)
 
   for (let i = 0; i < klineData.length; i++) {
     const bar = klineData[i];
     const price = bar.close;
-    let signal: Signal;
-
-    // 生成信号 (using pre-computed cache - O(1) per bar)
-    switch (strategy) {
-      case 'ma_cross':
-        signal = generateSignalMA(indicatorCache, i, params.fastPeriod || 5, params.slowPeriod || 20);
-        break;
-      case 'rsi':
-        signal = generateSignalRSI(indicatorCache, i, params.rsiOversold || 30, params.rsiOverbought || 70);
-        break;
-      case 'macd':
-        signal = generateSignalMACD(indicatorCache, i);
-        break;
-      default:
-        signal = { type: 'hold', strength: 0, reason: '未知策略' };
-    }
+    const signal = signalAt(i);
 
     // 执行交易（A股T+1 + 印花税 + 100股整数倍）
     if (signal.type === 'buy' && position === 0) {
-      const buyPrice = price * (1 + slippage); // 滑点
-      const buyAmount = Math.floor(cash / (buyPrice * 100)) * 100; // A股100股整数倍
-      if (buyAmount >= 100) {
-        const cost = buyAmount * buyPrice;
-        const comm = cost * commission;
-        position = buyAmount;
-        cash -= (cost + comm);
+      const order = account.settle(price, { type: 'buy' });
+      if (order.quantity > 0) {
+        position = order.quantity;
         lastBuyDate = bar.tradeDate;
         trades.push({
           date: bar.tradeDate,
           type: 'buy',
-          price: buyPrice,
-          quantity: buyAmount,
-          amount: cost,
-          commission: comm,
+          ...order,
           reason: signal.reason,
           signal: `${strategy}:${signal.type}`,
         });
       } else {
         capitalInsufficient = true; // 资金不足以买入1手（100股）
       }
-    } else if (signal.type === 'sell' && position > 0 && bar.tradeDate !== lastBuyDate) {
-      // T+1: 不允许当天买入后当天卖出
-      const sellPrice = price * (1 - slippage);
-      const revenue = position * sellPrice;
-      const comm = revenue * commission;
-      const tax = revenue * stampDuty; // A股印花税
-      cash += (revenue - comm - tax);
+    } else if (position > 0 && bar.tradeDate !== lastBuyDate
+      && (signal.type === 'sell' || i === klineData.length - 1)) {
+      // 末日优先执行策略卖点。强平同样受 T+1 限制，且须在记录当日资产前结算。
+      const forced = signal.type !== 'sell';
       trades.push({
         date: bar.tradeDate,
         type: 'sell',
-        price: sellPrice,
-        quantity: position,
-        amount: revenue,
-        commission: comm + tax, // 印花税并入手续费
-        reason: signal.reason,
-        signal: `${strategy}:${signal.type}`,
+        ...account.settle(price, { type: 'sell', quantity: position }),
+        reason: forced ? '回测结束强制平仓' : signal.reason,
+        signal: `${strategy}:${forced ? 'force_sell' : 'sell'}`,
       });
       position = 0;
     }
 
     // 记录每日组合状态
+    const cash = account.cash;
     const positionValue = position * price;
     const totalValue = cash + positionValue;
     const dailyReturns = prevTotalValue > 0 ? (totalValue - prevTotalValue) / prevTotalValue : 0;
@@ -417,38 +502,21 @@ export function runBacktest(
     prevTotalValue = totalValue;
   }
 
-  // 如果最后还持仓，平仓
-  const lastPrice = closes[closes.length - 1];
-  if (position > 0) {
-    const sellPrice = lastPrice * (1 - slippage);
-    const revenue = position * sellPrice;
-    const comm = revenue * commission;
-    const tax = revenue * stampDuty;
-    cash += (revenue - comm - tax);
-    trades.push({
-      date: endDate,
-      type: 'sell',
-      price: sellPrice,
-      quantity: position,
-      amount: revenue,
-      commission: comm + tax,
-      reason: '回测结束强制平仓',
-      signal: `${strategy}:force_sell`,
-    });
-    position = 0;
-  }
-
-  const finalValue = cash;
-  const totalReturn = (finalValue - initialCapital) / initialCapital * 100;
+  const end = dailyPortfolio[dailyPortfolio.length - 1];
+  const finalValue = end.totalValue;
+  const totalReturn = end.returns * 100;
   const annualizedReturn = calculateAnnualizedReturn(initialCapital, finalValue, startDate, endDate);
 
-  // 资金不足告警
   const warnings: string[] = [];
+  if (end.position > 0) {
+    warnings.push(`受 T+1 限制，末日买入的 ${end.position} 股未平仓。期末持仓按当日收盘价计值，未扣卖出费用，未计入已平仓交易统计。`);
+  }
   if (capitalInsufficient) {
-    warnings.push('策略产生了买入信号，但初始资金不足以买入1手（100股）。请提高 initialCapital 后重试。');
+    warnings.push('策略产生了买入信号，但当时的可用现金不足以支付 1 手（100 股）的成交金额和佣金。');
   }
 
   // 基准收益（买入持有）
+  const lastPrice = closes[closes.length - 1];
   const benchmarkReturn = (lastPrice - closes[0]) / closes[0] * 100;
 
   // 计算风险指标
@@ -468,7 +536,9 @@ export function runBacktest(
 
   return {
     strategy,
-    params,
+    params: strategy === 'boll'
+      ? { ...params, bollPeriod: params.bollPeriod ?? 20, bollStdDev: params.bollStdDev ?? 2 }
+      : params,
     symbol: klineData[0] ? 'STOCK' : '',
     startDate,
     endDate,

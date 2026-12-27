@@ -3,15 +3,16 @@
  * 多指标雷达图 + 横向对比表格 + 柱状图
  */
 
-import { useState, useEffect, useCallback } from 'react';
-import logger from '../utils/logger';
+import { useState, useEffect } from 'react';
+import { toStockSymbol } from '../utils/symbolCode';
+import { shanghaiDateKey } from '../utils/thesisCheck';
 import { apiService } from '../services/api';
-import { Card, Select, Table, Tag, Row, Col, Button, Tabs, Statistic } from 'antd';
+import { Alert, Card, Select, Table, Tag, Row, Col, Button, Tabs, Statistic } from 'antd';
 import { LoadingStateDetail, EmptyState } from '../components/Common/StateComponents';
 import { ApiStatusNotice } from '../components/Common/ApiStatusNotice';
 import { type ApiStatus, readDataSource } from '../utils/apiStatus';
 import { statusFromFailure } from '../services/apiGateway';
-import { statusToDataSource, useSyncPageDataSource } from '../utils/pageDataSource';
+import { useSyncPageDataSource } from '../utils/pageDataSource';
 import { DeleteOutlined } from '@ant-design/icons';
 import {
   RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis, Radar, Legend,
@@ -20,14 +21,29 @@ import {
 
 interface CompareStock {
   symbol: string;
-  name: string;
-  /** 指标值可能为 null：银行/保险无营业成本 → 毛利率不适用（后端诚实给 null，不用 0 顶替） */
+  name: string | null;
+  hasQuote?: boolean;
+  quoteDate?: string | null;
+  price: number | null;
+  changePercent: number | null;
   metrics: Record<string, number | null>;
-  radarScores: Record<string, number | null>;
-  price: number;
-  changePercent: number;
-  marketCap: number;
-  volume: number;
+  metricsDataSource?: Record<string, string>;
+}
+
+interface RadarStock {
+  symbol: string;
+  scores: Record<string, number | null>;
+  scoredDimensions?: number;
+  totalDimensions?: number;
+}
+
+interface Comparison {
+  stocks: CompareStock[];
+  metrics: MetricDef[];
+  radarStocks: CompareStock[];
+  radarData: Record<string, string | number | null>[];
+  warnings: string[];
+  status?: ApiStatus;
 }
 
 interface MetricDef {
@@ -55,79 +71,133 @@ const STOCK_OPTIONS = [
 const COLORS = ['#1890ff', '#52c41a', '#faad14', '#ff4d4f', '#722ed1'];
 
 
+// 两个端点独立返回，顺序和名称都不能用来关联，同一代码返回多条也无法确认归属。
+function match<T extends { symbol: string }>(rows: T[], symbol: string) {
+  const matches = rows.filter(row => typeof row?.symbol === 'string' && toStockSymbol(row.symbol) === toStockSymbol(symbol));
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+const finite = (value: number | null) => Number.isFinite(value) ? value : null;
+
+// /compare 返回 YYYY-MM-DD 日历日。undefined 表示未提供，null 表示日期无效。
+// 只用上海当日排除未来报价，不用系统时间、年报期或披露日填补。
+function readQuoteDate(value: unknown, today: string): string | null | undefined {
+  if (value == null || value === '') return undefined;
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value > today) return null;
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) && date.toISOString().startsWith(value) ? value : null;
+}
+
+function unavailable(status: ApiStatus): Comparison {
+  return { stocks: [], metrics: [], radarStocks: [], radarData: [], warnings: [], status };
+}
+
+async function loadComparison(selected: string[]): Promise<Comparison> {
+  const symbols = selected.join(',');
+  const [compare, radar] = await Promise.allSettled([
+    apiService.get<{ stocks: CompareStock[]; metrics: MetricDef[] }>('/compare', { symbols }),
+    apiService.get<{ indicators: { label: string; fullMark: number; key: string }[]; stocks: RadarStock[] }>('/compare/radar', { symbols }),
+  ]);
+  if (compare.status === 'rejected') return unavailable(statusFromFailure(compare.reason, '/api/compare'));
+  const response = compare.value;
+  const source = readDataSource(response);
+  if (source === 'unavailable') return unavailable({ kind: 'unavailable', reason: '对比行情不可用' });
+  if (!response.success) return unavailable({ kind: 'failed', reason: response.error || '对比请求失败' });
+
+  const rows = response.data?.stocks ?? [];
+  const metrics = response.data?.metrics ?? [];
+  const warnings: string[] = [];
+  const stocks: CompareStock[] = [];
+  const today = shanghaiDateKey();
+  for (const symbol of selected) {
+    const row = match(rows, symbol);
+    if (!row) {
+      warnings.push(symbol + ' 未返回唯一匹配的股票数据');
+      continue;
+    }
+    const price = row.hasQuote === false ? null : finite(row.price);
+    const changePercent = row.hasQuote === false ? null : finite(row.changePercent);
+    if (price === null || changePercent === null) warnings.push(symbol + ' 行情缺失');
+    const values = Object.fromEntries(metrics.map(({ key }) => [
+      key, row.metricsDataSource?.[key] === 'unavailable' ? null : finite(row.metrics?.[key]),
+    ]));
+    const name = row.name?.trim();
+    const duplicateName = name && rows.some(other => other !== row && other?.name?.trim() === name);
+    stocks.push({
+      symbol, name: duplicateName ? name + '（' + symbol + '）' : name || symbol,
+      quoteDate: readQuoteDate(row.quoteDate, today), price, changePercent, metrics: values,
+    });
+  }
+  if (!stocks.some(stock => stock.price !== null)) {
+    return unavailable({ kind: 'unavailable', reason: '所选股票均无可核对的价格' });
+  }
+  const dates = stocks.flatMap(stock => stock.quoteDate ? [stock.quoteDate] : []);
+  if (new Set(dates).size > 1) {
+    warnings.push('各股报价日不一致，不能按同日行情比较');
+  } else if (dates.length !== stocks.length) {
+    warnings.push('报价日缺失或无效，无法确认各股行情是否来自同一天');
+  }
+  if (source !== 'real' || rows.length !== selected.length) warnings.push('对比接口返回的数据不完整');
+  if (!metrics.length || stocks.some(stock => Object.values(stock.metrics).includes(null))) {
+    warnings.push('部分指标缺失或不适用，详表用 — 标示，柱状图仅展示可共同对比的指标');
+  }
+
+  const radarResponse = radar.status === 'fulfilled' ? radar.value : undefined;
+  const radarSource = readDataSource(radarResponse);
+  const radarRows = radarResponse?.data?.stocks ?? [];
+  const indicators = radarResponse?.data?.indicators ?? [];
+  const radarStocks: CompareStock[] = [];
+  const radarData: Comparison['radarData'] = indicators.map(ind => ({ metric: ind.label, fullMark: ind.fullMark }));
+  if (!radarResponse?.success || radarSource === 'unavailable' || !indicators.length) {
+    warnings.push(!radarResponse?.success ? '雷达评分请求失败' : '雷达评分不可用');
+  } else {
+    if (radarSource !== 'real' || radarRows.length !== selected.length) warnings.push('雷达评分返回不完整');
+    for (const stock of stocks) {
+      const row = match(radarRows, stock.symbol);
+      // Recharts 会将缺失半径画在中心。缺维度时跳过整条序列，保留其它股票的真实零分。
+      if (!row || (row.scoredDimensions != null && row.scoredDimensions < (row.totalDimensions ?? indicators.length))
+        || !indicators.every(ind => Number.isFinite(row.scores?.[ind.key]))) {
+        warnings.push(stock.symbol + ' 雷达评分缺失，未绘制该股');
+        continue;
+      }
+      radarStocks.push(stock);
+      indicators.forEach((ind, i) => { radarData[i][stock.symbol] = row.scores[ind.key]; });
+    }
+  }
+  return { stocks, metrics, radarStocks, radarData, warnings };
+}
+
 export default function StockComparePage() {
   const [selectedSymbols, setSelectedSymbols] = useState<string[]>(['600519', '000858', '000001']);
-  const [stocks, setStocks] = useState<CompareStock[]>([]);
-  const [metrics, setMetrics] = useState<MetricDef[]>([]);
-  const [radarData, setRadarData] = useState<any[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [loadStatus, setLoadStatus] = useState<ApiStatus | null>(null);
-  useSyncPageDataSource(loading ? null : statusToDataSource(loadStatus));
-
-  const fetchCompare = useCallback(async () => {
-    if (selectedSymbols.length < 2) return;
-    setLoading(true);
-    setLoadStatus(null);
-    try {
-      const symbols = selectedSymbols.join(',');
-      const [compareRes, radarRes] = await Promise.all([
-        apiService.get<{ stocks: CompareStock[]; metrics: MetricDef[] }>('/compare', { symbols }),
-        apiService.get<{ indicators: { label: string; fullMark: number; key: string }[]; stocks: { name: string; scores: Record<string, number> }[] }>('/compare/radar', { symbols }),
-      ]);
-
-      // 后端无 /compare 接口（success 为 false 会进入下方 catch），此处仅处理成功且非空的情况
-      const compareDs = readDataSource(compareRes);
-      if (compareDs === 'unavailable') {
-        setStocks([]);
-        setMetrics([]);
-        setRadarData([]);
-        setLoadStatus({ kind: 'unavailable', reason: '对比接口真实数据源暂不可用' });
-        return;
-      }
-      if (compareRes.success && compareRes.data?.stocks?.length) {
-        setStocks(compareRes.data.stocks);
-        setMetrics(compareRes.data.metrics);
-        setLoadStatus({ kind: 'ok' });
-      } else {
-        // 接口返回成功但无数据，同样降级
-        throw new Error('对比接口返回空数据');
-      }
-
-      if (radarRes.success) {
-        const indicators = radarRes.data.indicators;
-        const radar = indicators.map((ind) => {
-          const row: Record<string, string | number> = { metric: ind.label, fullMark: ind.fullMark };
-          radarRes.data.stocks.forEach((s) => {
-            row[s.name] = s.scores[ind.key];
-          });
-          return row;
-        });
-        setRadarData(radar);
-      }
-    } catch (error) {
-      // 诚实数据红线：真实接口不可用（不存在/网络错误/返回空）时如实置空，绝不回填演示数据
-      logger.warn('获取对比数据失败，已如实置空:', error);
-      setStocks([]);
-      setMetrics([]);
-      setRadarData([]);
-      setLoadStatus(statusFromFailure(error, '/api/compare'));
-    } finally {
-      setLoading(false);
-    }
-  }, [selectedSymbols]);
-
+  const [refresh, setRefresh] = useState(0);
+  const [result, setResult] = useState<Comparison | null>(null);
+  const fetchCompare = () => {
+    setResult(null);
+    setRefresh(n => n + 1);
+  };
   useEffect(() => {
-    fetchCompare();
-  }, [fetchCompare]);
+    let active = true;
+    loadComparison(selectedSymbols).then(
+      next => { if (active) setResult(next); },
+      error => { if (active) setResult(unavailable(statusFromFailure(error, '/api/compare'))); },
+    );
+    return () => { active = false; };
+  }, [selectedSymbols, refresh]);
+
+  const loading = !result;
+  const { stocks = [], metrics = [], radarData = [], radarStocks = [], warnings = [], status: loadStatus } = result ?? {};
+  useSyncPageDataSource(loading || loadStatus ? 'unavailable' : warnings.length ? 'partial' : 'real');
 
   const addStock = (symbol: string) => {
     if (selectedSymbols.length < 5 && !selectedSymbols.includes(symbol)) {
+      setResult(null);
       setSelectedSymbols([...selectedSymbols, symbol]);
     }
   };
 
   const removeStock = (symbol: string) => {
     if (selectedSymbols.length > 2) {
+      setResult(null);
       setSelectedSymbols(selectedSymbols.filter(s => s !== symbol));
     }
   };
@@ -141,7 +211,7 @@ export default function StockComparePage() {
       width: 140,
       fixed: true,
     },
-    ...stocks.map((stock, i) => ({
+    ...stocks.map(stock => ({
       title: (
         <span>
           {stock.name}
@@ -161,7 +231,7 @@ export default function StockComparePage() {
         // null = 该标的无此口径（例：银行/保险的毛利率）。
         // 渲染「—」而不是 0/空：{null} 只会输出单位，表格里会出现一个孤零零的「%」，
         // 且视觉上与"取不到"无法区分；也绝不能落成「0.0%」冒充真实值。
-        if (v === null || v === undefined || !Number.isFinite(Number(v))) {
+        if (v === null || v === undefined || !Number.isFinite(v)) {
           return <span style={{ color: '#bfbfbf' }}>—</span>;
         }
         const isPositive = def?.higher === 'better' ? v > 0 : def?.higher === 'worse' ? v < 0 : null;
@@ -183,10 +253,10 @@ export default function StockComparePage() {
   });
 
   // 柱状图数据
-  const barData = metrics.slice(0, 8).map(m => {
+  const barData = metrics.slice(0, 8).filter(m => stocks.every(s => s.metrics[m.key] !== null)).map(m => {
     const row: Record<string, string | number | null> = { metric: m.label.replace(/[()]/g, '') };
     stocks.forEach(s => {
-      row[s.name] = s.metrics[m.key];
+      row[s.symbol] = s.metrics[m.key];
     });
     return row;
   });
@@ -222,28 +292,36 @@ export default function StockComparePage() {
 
       {loading ? (
         <LoadingStateDetail />
-      ) : stocks.length < 2 ? (
+      ) : !stocks.length ? (
         <>
           <ApiStatusNotice status={loadStatus} moduleName="个股对比" onRetry={fetchCompare} style={{ marginBottom: 12 }} />
-          <EmptyState title="暂无对比数据" description="后端接口未返回数据或不可达" />
+          <EmptyState title="暂无对比数据" description="请确认所选股票及行情可用性" />
         </>
       ) : (
         <>
+          {warnings.length > 0 && (
+            <Alert type="warning" showIcon message="对比数据提示" description={warnings.join('。')} style={{ marginBottom: 12 }} />
+          )}
           {/* 价格速览 */}
           <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
             {stocks.map((stock, i) => (
-              <Col key={stock.symbol} xs={24 / stocks.length} style={{ minWidth: 180 }}>
+              <Col key={stock.symbol} flex="1 1 180px">
                 <Card size="small" style={{ borderLeft: `3px solid ${COLORS[i]}` }}>
                   <Statistic
                     title={stock.name}
-                    value={stock.price}
+                    value={stock.price ?? '—'}
                     precision={2}
-                    suffix={
+                    suffix={stock.changePercent !== null && (
                       <Tag color={stock.changePercent >= 0 ? 'red' : 'green'}>
                         {stock.changePercent >= 0 ? '+' : ''}{stock.changePercent}%
                       </Tag>
-                    }
+                    )}
                   />
+                  <div style={{ fontSize: 13, color: 'var(--text-secondary, #64748b)' }}>
+                    报价日 {stock.quoteDate
+                      ? <time dateTime={stock.quoteDate}>{stock.quoteDate}</time>
+                      : stock.quoteDate === null ? '无效' : '未提供'}
+                  </div>
                 </Card>
               </Col>
             ))}
@@ -256,18 +334,21 @@ export default function StockComparePage() {
                 label: '雷达图对比',
                 children: (
                   <Card size="small">
-                    <ResponsiveContainer width="100%" height={400}>
-                      <RadarChart data={radarData}>
-                        <PolarGrid />
-                        <PolarAngleAxis dataKey="metric" tick={{ fontSize: 12 }} />
-                        <PolarRadiusAxis />
-                        {stocks.map((stock, i) => (
-                          <Radar key={stock.symbol} name={stock.name} dataKey={stock.name}
-                            stroke={COLORS[i]} fill={COLORS[i]} fillOpacity={0.15} strokeWidth={2} />
-                        ))}
-                        <Legend />
-                      </RadarChart>
-                    </ResponsiveContainer>
+                    {radarStocks.length < 2 ? <EmptyState title="完整评分不足两只，无法绘制雷达对比" /> : (
+                      <ResponsiveContainer width="100%" height={400}>
+                        <RadarChart data={radarData}>
+                          <PolarGrid />
+                          <PolarAngleAxis dataKey="metric" tick={{ fontSize: 12 }} />
+                          <PolarRadiusAxis />
+                          {radarStocks.map(stock => {
+                            const color = COLORS[stocks.indexOf(stock)];
+                            return <Radar key={stock.symbol} name={stock.name ?? stock.symbol} dataKey={stock.symbol}
+                              stroke={color} fill={color} fillOpacity={0.15} strokeWidth={2} />;
+                          })}
+                          <Legend />
+                        </RadarChart>
+                      </ResponsiveContainer>
+                    )}
                   </Card>
                 ),
               },
@@ -276,18 +357,20 @@ export default function StockComparePage() {
                 label: '柱状图对比',
                 children: (
                   <Card size="small">
-                    <ResponsiveContainer width="100%" height={400}>
-                      <BarChart data={barData}>
-                        <CartesianGrid strokeDasharray="3 3" />
-                        <XAxis dataKey="metric" tick={{ fontSize: 10 }} angle={-30} textAnchor="end" height={60} />
-                        <YAxis />
-                        <Tooltip />
-                        <Legend />
-                        {stocks.map((stock, i) => (
-                          <Bar key={stock.symbol} dataKey={stock.name} fill={COLORS[i]} />
-                        ))}
-                      </BarChart>
-                    </ResponsiveContainer>
+                    {stocks.length < 2 || !barData.length ? <EmptyState title="暂无可共同对比的指标" /> : (
+                      <ResponsiveContainer width="100%" height={400}>
+                        <BarChart data={barData}>
+                          <CartesianGrid strokeDasharray="3 3" />
+                          <XAxis dataKey="metric" tick={{ fontSize: 10 }} angle={-30} textAnchor="end" height={60} />
+                          <YAxis />
+                          <Tooltip />
+                          <Legend />
+                          {stocks.map((stock, i) => (
+                            <Bar key={stock.symbol} dataKey={stock.symbol} name={stock.name ?? stock.symbol} fill={COLORS[i]} />
+                          ))}
+                        </BarChart>
+                      </ResponsiveContainer>
+                    )}
                   </Card>
                 ),
               },
