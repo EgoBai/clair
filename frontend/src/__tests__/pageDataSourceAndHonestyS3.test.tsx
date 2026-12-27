@@ -120,8 +120,8 @@ describe('S3 · 业务页诚实提示与 H7 广播', () => {
       data: { holdings: [{ ticker: '600519.SH', name: '样本股', holdMarketCap: 0 }] },
       message: '本次未取得沪深股通成交额',
     },
-  ])('$path 有数据但 partial 时，AI 请求只注入一次部分可用约束，离页清空', async ({ path, Page, data, message }) => {
-    const requests: Array<{ context: Array<{ role: string; content: string }> }> = [];
+  ])('$path 有数据但 partial 时，聊天只传部分可用状态，不带系统提示，离页清空', async ({ path, Page, data, message }) => {
+    const requests: Array<{ pageAvailability?: string; context: Array<{ role: string; content: string }> }> = [];
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
       if (url === `/api${path}/overview`) {
         return Response.json({ success: true, dataSource: 'partial', data, message });
@@ -148,10 +148,10 @@ describe('S3 · 业务页诚实提示与 H7 广播', () => {
     fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' });
     await screen.findByText('本地拦截验证');
     expect(requests).toHaveLength(1);
-    const system = requests[0].context.filter(m => m.role === 'system').map(m => m.content).join('\n');
     expect.soft(getPageDataSource()).toBe('partial');
-    expect.soft(system.match(/dataSource=partial/g) ?? []).toHaveLength(1);
-    expect.soft(system).toContain('禁止推测或补零');
+    expect.soft(requests[0].pageAvailability).toBe('partial');
+    // 首次提问无历史。固定的缺口说明由服务端生成，浏览器不发送系统提示或笔记。
+    expect.soft(requests[0].context).toEqual([]);
     expect.soft(screen.queryByText(message)).toBeTruthy();
     unmount();
     expect(getPageDataSource()).toBeNull();
