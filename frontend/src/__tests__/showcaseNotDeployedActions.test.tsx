@@ -53,6 +53,14 @@ function backtestSent(index = 0) {
   return JSON.parse(String(fetchMock.mock.calls[index][1]?.body));
 }
 
+// antd Button 的 loading 状态经 effect 同步到内部状态；错误态 DOM 出现后按钮可能仍带 ant-btn-loading，
+// 此时点击会被按钮吞掉。等待按钮可点后再触发（慢机/并发下必要）。
+async function clickReady(target: HTMLElement) {
+  const button = target.closest('button') ?? target;
+  await waitFor(() => expect(button.classList.contains('ant-btn-loading')).toBe(false));
+  fireEvent.click(target);
+}
+
 beforeEach(() => {
   get.mockReset();
   fetchMock.mockReset();
@@ -76,10 +84,10 @@ it('展示站对比端点未部署：首次失败后说明原因，点击刷新�
 
   const refresh = screen.getByRole('button', { name: /刷新对比/ });
   expect(refresh.hasAttribute('disabled')).toBe(false);
-  fireEvent.click(refresh);
+  await clickReady(refresh);
   expect(get).toHaveBeenCalledTimes(2);
   // 再次点击仍被拦住
-  fireEvent.click(refresh);
+  await clickReady(refresh);
   expect(get).toHaveBeenCalledTimes(2);
 });
 
@@ -107,7 +115,7 @@ it('普通部署或 503 时刷新对比仍可重新发送', async () => {
   await screen.findByTestId('api-status-notice');
   expect(screen.queryByTestId('compare-not-deployed-blocked')).toBeNull();
   get.mockRejectedValueOnce(notDeployed('/api/compare')).mockRejectedValueOnce(notDeployed('/api/compare/radar'));
-  fireEvent.click(screen.getByRole('button', { name: /刷新对比/ }));
+  await clickReady(screen.getByRole('button', { name: /刷新对比/ }));
   await waitFor(() => expect(get).toHaveBeenCalledTimes(4));
 });
 
@@ -121,7 +129,7 @@ it('展示站对比为临时失败（failed/503）时不拦重试', async () => 
   expect(screen.queryByTestId('compare-not-deployed-blocked')).toBeNull();
   const pair = compareFixture();
   get.mockResolvedValueOnce(pair.compare).mockResolvedValueOnce(pair.radar);
-  fireEvent.click(screen.getByRole('button', { name: /刷新对比/ }));
+  await clickReady(screen.getByRole('button', { name: /刷新对比/ }));
   await waitFor(() => expect(get).toHaveBeenCalledTimes(4));
 });
 
@@ -139,14 +147,14 @@ it('展示站回测端点未部署：点击或回车不再重发同参请求，�
   expect(backtestSent(0).symbol).toBe('600519');
 
   // 再次点击与回车都命中同一参数门禁
-  fireEvent.click(screen.getByText('开始回测'));
+  await clickReady(screen.getByText('开始回测'));
   fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' });
   expect(fetchMock).toHaveBeenCalledTimes(1);
 
   // 新输入撤销旧结果与门禁，允许重新尝试一次
   fireEvent.change(input, { target: { value: '000001' } });
   expect(screen.queryByTestId('backtest-not-deployed-blocked')).toBeNull();
-  fireEvent.click(screen.getByText('开始回测'));
+  await clickReady(screen.getByText('开始回测'));
   await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
   expect(backtestSent(1).symbol).toBe('000001');
   await screen.findByTestId('backtest-not-deployed-blocked');
@@ -160,7 +168,7 @@ it('展示站回测遇到 503 临时失败时仍可重试', async () => {
   await screen.findByTestId('api-status-notice');
   expect(screen.queryByTestId('backtest-not-deployed-blocked')).toBeNull();
   fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ success: false, error: '服务暂不可用' }), { status: 503 }));
-  fireEvent.click(screen.getByText('开始回测'));
+  await clickReady(screen.getByText('开始回测'));
   await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
 });
 
@@ -173,6 +181,6 @@ it('非展示站回测遇到 404 仍保留页面操作重试', async () => {
   await screen.findByTestId('api-status-notice');
   expect(screen.queryByTestId('backtest-not-deployed-blocked')).toBeNull();
   fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ success: false, error: 'Not found' }), { status: 404 }));
-  fireEvent.click(screen.getByText('开始回测'));
+  await clickReady(screen.getByText('开始回测'));
   await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
 });
