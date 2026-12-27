@@ -44,6 +44,10 @@ import MarketBreadthSection from '../components/Market/MarketBreadthSection';
 const EChartsWrapper = React.lazy(() => import('../components/Charts/EChartsWrapper'));
 import { THEME } from '../styles/theme-constants';
 import { CHART_COLORS } from '../styles/chart-theme';
+import {
+  keepSectorFocusVisible, rememberSector, restoreSectorFocus, useSectorPosition, type SectorPosition,
+} from './discoverSectorReturn';
+import styles from './DiscoverSector.module.css';
 const BG = THEME.bg;
 const CARD_BG = THEME.cardBg;
 const BORDER = THEME.border;
@@ -142,6 +146,25 @@ interface MultidimData {
 }
 
 interface StockData { symbol: string; name: string; price: number | null; changePercent: number | null; turnoverRate?: number; peRatio?: number; market: string; }
+
+interface MemberQuote {
+  symbol: string;
+  name?: string;
+  market?: string;
+  latestQuote?: { closePrice: number; changePercent: number; turnoverRate?: number; peRatio?: number } | null;
+}
+
+function sectorRows(items: MemberQuote[]): StockData[] {
+  return items.map(({ symbol, name, market, latestQuote: q }) => ({
+    symbol, name: name || symbol, market: market || '',
+    price: q?.closePrice ?? null, changePercent: q?.changePercent ?? null,
+    turnoverRate: q?.turnoverRate, peRatio: q?.peRatio,
+  })).sort((a, b) => (b.changePercent ?? -Infinity) - (a.changePercent ?? -Infinity));
+}
+
+function onSectorFocus(event: React.FocusEvent<HTMLElement>) {
+  if (event.target.matches(':focus-visible')) keepSectorFocusVisible(event.target);
+}
 
 /**
  * 市场温度仪表盘的**诚实渲染契约**（P0-TEMPGAUGE）。
@@ -413,7 +436,17 @@ const DiscoverPage: React.FC = () => {
   const [sectorStocks, setSectorStocks] = useState<StockData[]>([]);
   /** 板块内个股是否为演示数据（展示模式降级），为 true 时必须渲染「演示数据」标识 */
   const [sectorStocksDemo, setSectorStocksDemo] = useState(false);
-  const [view, setView] = useState<'market' | 'sector'>('market');
+  const { key: homeKey, initial } = useSectorPosition();
+  const [sector, setSector] = useState<{ industry: string; restore?: SectorPosition } | null>(
+    initial ? { industry: initial.industry, restore: initial } : null,
+  );
+  const restore = sector?.restore;
+  const [membersLoading, setMembersLoading] = useState(true);
+  const [membersError, setMembersError] = useState<string>();
+  const backButton = React.useRef<HTMLButtonElement>(null);
+  const originalLink = React.useRef<HTMLAnchorElement>(null);
+  const activeSort = React.useRef<HTMLDivElement>(null);
+  const pendingFocus = React.useRef(!!initial);
   const [loading, setLoading] = useState(true);
   const [insight, setInsight] = useState<any>(null);
   const [insightLoading, setInsightLoading] = useState(false);
@@ -442,8 +475,8 @@ const DiscoverPage: React.FC = () => {
       stale,
     };
   }, [thesisCards]);
-  const [sectorType, setSectorType] = useState<'industry' | 'concept'>('industry');
-  const [industryLevel, setIndustryLevel] = useState<1 | 2>(1);
+  const [sectorType, setSectorType] = useState<SectorPosition['sectorType']>(initial?.sectorType ?? 'industry');
+  const [industryLevel, setIndustryLevel] = useState<1 | 2>(initial?.industryLevel ?? 1);
   const [l2Industries, setL2Industries] = useState<Array<{parent?: string; name: string; stock_count: number; avg_change: string; avg_turnover: string; total_cap: string}>>([]);
   const [news, setNews] = useState<DiscoverNewsItem[]>([]);
   // 资讯请求失败/来源不可用：必须显式提示，不能整块消失冒充「今天没有资讯」
@@ -462,9 +495,9 @@ const DiscoverPage: React.FC = () => {
   const [reloadKey, setReloadKey] = useState(0);
   const [retrying, setRetrying] = useState(false);
   // 列表 / 热力图 视图切换（热力图作为独立可切换区块）
-  const [displayMode, setDisplayMode] = useState<'list' | 'heatmap'>('list');
+  const [displayMode, setDisplayMode] = useState<SectorPosition['displayMode']>(initial?.displayMode ?? 'list');
   // 列表排序维度：综合评分(默认) / 景气度 / 交易拥挤度 / 涨跌幅（列表与热力图共用此唯一排序源）
-  const [sortBy, setSortBy] = useState<'default' | 'boom' | 'crowding' | 'change'>('default');
+  const [sortBy, setSortBy] = useState<SectorPosition['sortBy']>(initial?.sortBy ?? 'default');
   const [isMobileHeatmap, setIsMobileHeatmap] = useState(window.innerWidth < 768);
   useEffect(() => {
     const handler = () => setIsMobileHeatmap(window.innerWidth < 768);
@@ -731,46 +764,81 @@ const DiscoverPage: React.FC = () => {
   }, [sectorType, industryLevel, reloadKey]);
 
   // Load sector stocks
-  const openSector = useCallback(async (s: SectorScore) => {
-    setSelectedSector(s);
-    setView('sector');
-    try {
-      const r = await fetch(`/api/sectors/${encodeURIComponent(s.industry)}/stocks?pageSize=50`);
-      const d = await r.json();
-      const rawStocks = d.data?.items || d.data?.stocks || [];
-      setSectorStocks(rawStocks.map((st: any) => {
-        const q = st.latestQuote ?? null;
-        return {
-          symbol: st.symbol || '', name: st.name || st.symbol,
-          price: q ? q.closePrice : null,
-          changePercent: q ? q.changePercent : null,
-          turnoverRate: q ? q.turnoverRate : undefined,
-          peRatio: q ? q.peRatio : undefined,
-          market: st.market || '',
-        };
-      }).sort((a: StockData, b: StockData) => (b.changePercent ?? -Infinity) - (a.changePercent ?? -Infinity)));
-      setSectorStocksDemo(false);
-    } catch {
-      if (isShowcaseBuild()) {
-        // 展示模式：板块内个股降级为演示数据（带「演示数据」标识）
-        setSectorStocks(DEMO_STOCKS.map((st) => {
-          const q = st.latestQuote;
-          return {
-            symbol: st.symbol,
-            name: st.name,
-            price: q ? q.closePrice : null,
-            changePercent: q ? q.changePercent : null,
-            turnoverRate: q ? q.turnoverRate : undefined,
-            peRatio: q ? q.peRatio : undefined,
-            market: st.market || '',
-          };
-        }).sort((a, b) => (b.changePercent ?? -Infinity) - (a.changePercent ?? -Infinity)));
-        setSectorStocksDemo(true);
-        return;
-      }
-      setSectorStocks([]);
-    }
+  const openSector = useCallback((s: SectorScore, keyboard = false) => {
+    // 重选同一板块也会发起新请求；用户改选时放弃之前的返回定位。
+    pendingFocus.current = keyboard;
+    setSector({ industry: s.industry });
   }, []);
+
+  // 只按板块标识回读当次列表，使用新的评分和行情。切板块、离页、换号时撤销旧请求。
+  React.useLayoutEffect(() => {
+    if (loading || !sector) return;
+    const fresh = scores.find(s => s.industry === sector.industry);
+    setSectorStocks([]);
+    setSectorStocksDemo(false);
+    if (!fresh || sectorSource.kind === 'unavailable') {
+      setSelectedSector(null);
+      setMembersError('当前板块不可用，无法恢复原位置');
+      setMembersLoading(false);
+      return;
+    }
+    setSelectedSector(fresh);
+    setMembersError(undefined);
+    setMembersLoading(true);
+    const ac = new AbortController();
+    (async () => {
+      try {
+        const r = await fetch(`/api/sectors/${encodeURIComponent(sector.industry)}/stocks?pageSize=50`, { signal: ac.signal });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const d = await r.json();
+        if (ac.signal.aborted) return;
+        const items = d.data?.items ?? d.data?.stocks;
+        const source = d.dataSource ?? d.data?.dataSource ?? d.meta?.source ?? d.data?.meta?.source;
+        if (d.success === false || source === 'unavailable' || !Array.isArray(items)) {
+          setMembersError('板块内个股暂不可用');
+          return;
+        }
+        setSectorStocks(sectorRows(items));
+      } catch {
+        if (ac.signal.aborted) return;
+        if (isShowcaseBuild()) {
+          setSectorStocks(sectorRows(DEMO_STOCKS));
+          setSectorStocksDemo(true);
+          if (sector.restore) setMembersError('板块内个股加载失败，演示数据无法确认原位置');
+        } else {
+          setMembersError('板块内个股加载失败');
+        }
+      } finally {
+        if (!ac.signal.aborted) setMembersLoading(false);
+      }
+    })();
+    return () => ac.abort();
+  }, [loading, sector, scores, sectorSource.kind]);
+
+  const sectorNotice = membersError ?? (restore && !membersLoading && !sectorStocks.some(s => s.symbol === restore.symbol)
+    ? `当前板块列表未找到 ${restore.symbol}，请重新选择个股` : null);
+
+  React.useLayoutEffect(() => {
+    if (!pendingFocus.current || loading) return;
+    if (!sector) {
+      if (activeSort.current) restoreSectorFocus(activeSort.current);
+    } else if (!restore || sectorNotice) {
+      if (backButton.current) restoreSectorFocus(backButton.current);
+    } else {
+      if (!originalLink.current) return;
+      restoreSectorFocus(originalLink.current, restore?.top);
+    }
+    pendingFocus.current = false;
+  }, [loading, sector, sectorNotice, membersLoading, restore]);
+
+  const stockState = { sectorFrom: homeKey };
+  function rememberMember(symbol: string, link: HTMLElement) {
+    if (!sector) return;
+    rememberSector(homeKey, {
+      industry: sector.industry, symbol, top: link.getBoundingClientRect().top,
+      sectorType, industryLevel, displayMode, sortBy,
+    });
+  }
 
   const formatBig = (n: number) => n >= 1e8 ? (n / 1e8).toFixed(1) + '亿' : n >= 1e4 ? (n / 1e4).toFixed(1) + '万' : String(n);
 
@@ -1658,6 +1726,35 @@ const DiscoverPage: React.FC = () => {
           </div>
         </div>
 
+        {/* 同一组排序控件在板块展开前后保持可见，Tab 顺序与阅读顺序一致。 */}
+        <div className={styles.toolbar}>
+          <span id="sector-order">板块列表排序</span>
+          <div role="group" aria-labelledby="sector-order" className={styles.sort} onFocus={onSectorFocus}>
+            {([['default', '综合评分'], ['boom', '景气度'], ['crowding', '交易拥挤度'], ['change', '涨跌幅']] as const).map(([k, label]) => {
+              const disabled = isL2 && (k === 'boom' || k === 'crowding');
+              const active = sortBy === k;
+              return (
+                <Tooltip key={k} title={disabled ? '二级行业暂无多因子数据，仅支持按涨跌幅排序' : ''}>
+                  <div className={styles.control} ref={active ? activeSort : undefined}
+                    role="button" aria-pressed={active} aria-disabled={disabled} tabIndex={disabled ? -1 : 0}
+                    onClick={() => !disabled && setSortBy(k)}
+                    onKeyDown={e => {
+                      if (!disabled && (e.key === 'Enter' || e.key === ' ')) {
+                        e.preventDefault();
+                        setSortBy(k);
+                      }
+                    }}
+                    style={{
+                      padding: '3px 10px', borderRadius: 6, cursor: disabled ? 'not-allowed' : 'pointer',
+                      fontWeight: active ? 700 : 400,
+                      color: disabled ? 'var(--text-disabled, #475569)' : (active ? TEXT : TEXT_SEC),
+                      background: active ? 'var(--border)' : 'transparent', opacity: disabled ? 0.5 : 1,
+                    }}>{label}</div>
+                </Tooltip>
+              );
+            })}
+          </div>
+        </div>
         {/* 领涨/领跌面板 */}
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 20 }}>
           <div style={{ background: CARD_BG, border: `1px solid ${BORDER}`, borderRadius: 12, padding: "12px 16px" }}>
@@ -1666,7 +1763,8 @@ const DiscoverPage: React.FC = () => {
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
               {topGainers.slice(0, 5).map(s => (
-                <div key={s.industry} onClick={() => openSector(s)} style={{
+                <button key={s.industry} type="button" className={styles.control}
+                  onFocus={onSectorFocus} onClick={e => openSector(s, e.detail === 0)} style={{
                   display: "flex", justifyContent: "space-between", alignItems: "center",
                   padding: "6px 8px", borderRadius: 6, cursor: "pointer",
                   background: "var(--bg-primary)", transition: "all .15s",
@@ -1675,7 +1773,7 @@ const DiscoverPage: React.FC = () => {
                   <span style={{ fontFamily: "monospace", fontSize: 12, fontWeight: 700, color: COLOR_UP }}>
                     +{Number(s.avg_change_percent || s.avgChange || 0).toFixed(1)}%
                   </span>
-                </div>
+                </button>
               ))}
             </div>
           </div>
@@ -1685,7 +1783,8 @@ const DiscoverPage: React.FC = () => {
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
               {topLosers.slice(0, 3).map(s => (
-                <div key={s.industry} onClick={() => openSector(s)} style={{
+                <button key={s.industry} type="button" className={styles.control}
+                  onFocus={onSectorFocus} onClick={e => openSector(s, e.detail === 0)} style={{
                   display: "flex", justifyContent: "space-between", alignItems: "center",
                   padding: "6px 8px", borderRadius: 6, cursor: "pointer",
                   background: "var(--bg-primary)", transition: "all .15s",
@@ -1694,13 +1793,13 @@ const DiscoverPage: React.FC = () => {
                   <span style={{ fontFamily: "monospace", fontSize: 12, fontWeight: 700, color: COLOR_DOWN }}>
                     {Number(s.avg_change_percent || s.avgChange || 0).toFixed(1)}%
                   </span>
-                </div>
+                </button>
               ))}
             </div>
           </div>
         </div>
         {/* ====== 板块景气度主区域 ====== */}
-        {view === 'market' ? (
+        {!sector ? (
           <>
             {/* Section Header + Tabs */}
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
@@ -1747,26 +1846,6 @@ const DiscoverPage: React.FC = () => {
                     ))}
                   </div>
                 )}
-                {/* 排序维度（列表与热力图共用唯一排序源） */}
-                <div style={{ display: 'flex', gap: 4, background: 'var(--bg-surface)', borderRadius: 8, padding: 2 }}>
-                  {([['default', '综合评分'], ['boom', '景气度'], ['crowding', '交易拥挤度'], ['change', '涨跌幅']] as const).map(([k, label]) => {
-                    // 二级行业无多因子数据，景气度/拥挤度排序不可用
-                    const disabled = isL2 && (k === 'boom' || k === 'crowding');
-                    return (
-                      <Tooltip key={k} title={disabled ? '二级行业暂无多因子数据，仅支持按涨跌幅排序' : ''}>
-                        <div onClick={() => !disabled && setSortBy(k)} style={{
-                          padding: '3px 10px', borderRadius: 6, fontSize: 12,
-                          cursor: disabled ? 'not-allowed' : 'pointer',
-                          fontWeight: sortBy === k ? 700 : 400,
-                          color: disabled ? 'var(--text-disabled, #475569)' : (sortBy === k ? TEXT : TEXT_SEC),
-                          background: sortBy === k ? 'var(--border)' : 'transparent',
-                          opacity: disabled ? 0.5 : 1,
-                          transition: 'all .15s',
-                        }}>{label}</div>
-                      </Tooltip>
-                    );
-                  })}
-                </div>
                 {/* 列表 / 热力图 切换（热力图作为独立可切换区块） */}
                 <div style={{ display: 'flex', gap: 4, background: 'var(--bg-surface)', borderRadius: 8, padding: 2 }}>
                   {([['list', '列表'], ['heatmap', '热力图']] as const).map(([k, label]) => (
@@ -1835,7 +1914,17 @@ const DiscoverPage: React.FC = () => {
           </>
         ) : (
           /* Sector Detail View */
-          <div>
+          <div onFocus={onSectorFocus}>
+            <div className={styles.toolbar}>
+              <button type="button" className={styles.control} ref={backButton}
+                aria-describedby={sectorNotice ? 'sector-notice' : undefined}
+                onClick={() => {
+                  pendingFocus.current = true;
+                  setSector(null);
+                }}>返回板块列表</button>
+              <strong>{sector.industry}</strong>
+            </div>
+            {sectorNotice && <p id="sector-notice" role="status">{sectorNotice}</p>}
             {selectedSector && (
               <div style={{ marginBottom: 20, background: CARD_BG, borderRadius: 12, border: `1px solid ${BORDER}`, padding: '16px 20px' }}>
                 <div className="sector-detail-stats" style={{ display: 'flex', gap: 24, flexWrap: 'wrap' }}>
@@ -1884,13 +1973,18 @@ const DiscoverPage: React.FC = () => {
             <div style={{ background: CARD_BG, borderRadius: 10, border: `1px solid ${BORDER}`, overflow: 'hidden' }}>
               <Table dataSource={sectorStocks} rowKey="symbol" size="middle" pagination={false} scroll={{ x: "max-content" }}
                 className="dark-table"
-                locale={{ emptyText: <Empty description="暂无数据" /> }}
+                locale={{ emptyText: membersLoading ? '正在加载板块内个股…' : <Empty description="暂无数据" /> }}
                 columns={[
                   { title: '#', width: 45, render: (_: any, __: any, i: number) => (
                     <span style={{ color: i < 3 ? WARN : TEXT_SEC, fontWeight: 700 }}>{i + 1}</span>
                   )},
-                  { title: '代码', dataIndex: 'symbol', width: 95, render: (v: string) => (
-                    <a onClick={() => navigate(`/stocks/${v}`)} style={{ color: ACCENT, fontWeight: 600, fontFamily: 'monospace', cursor: 'pointer' }}>{v.replace(/\.(SH|SZ)$/, '')}</a>
+                  { title: '代码', dataIndex: 'symbol', width: 95, render: (v: string, r: StockData) => (
+                    <Link aria-label={`查看 ${r.name} ${v}`} to={`/stocks/${v}`} state={stockState} className={styles.code}
+                      ref={v === restore?.symbol ? originalLink : undefined}
+                      onClick={e => {
+                        e.stopPropagation();
+                        if (!e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) rememberMember(v, e.currentTarget);
+                      }}>{v.replace(/\.(SH|SZ)$/, '')}</Link>
                   )},
                   { title: '名称', dataIndex: 'name', ellipsis: true, render: (v: string) => <span style={{ color: TEXT }}>{v}</span> },
                   { title: '最新价', dataIndex: 'price', align: 'right' as const, width: 85, render: (v: number | null) => <span style={{ fontFamily: 'monospace', fontWeight: 600, color: v != null ? TEXT : TEXT_SEC }}>{v != null ? v.toFixed(2) : '—'}</span> },
@@ -1901,7 +1995,7 @@ const DiscoverPage: React.FC = () => {
                   { title: '换手率', dataIndex: 'turnoverRate', align: 'right' as const, width: 75, render: (v?: number) => <span style={{ color: TEXT_SEC, fontSize: 12 }}>{v?.toFixed(2) ?? '-'}%</span> },
                   { title: 'PE', dataIndex: 'peRatio', align: 'right' as const, width: 65, render: (v?: number) => <span style={{ color: TEXT_SEC, fontSize: 12 }}>{v?.toFixed(1) ?? '-'}</span> },
                   { title: '', width: 40, render: (_: any, r: StockData) => (
-                    <StarOutlined style={{ color: WARN, cursor: 'pointer', fontSize: 15, background: 'var(--color-warning-bg)', borderRadius: 4, padding: '2px 3px' }}
+                    <button type="button" aria-label={`${r.name} 加入自选`} className={styles.star}
                       onClick={e => {
                         e.stopPropagation();
                         try {
@@ -1917,10 +2011,16 @@ const DiscoverPage: React.FC = () => {
                           saveGroups(KEY, groups, saved);
                           message.success(`已将 ${r.name} 添加到自选股`);
                         } catch { message.error('添加失败'); }
-                      }} />
+                      }}><StarOutlined /></button>
                   )},
                 ]}
-                onRow={r => ({ onClick: () => navigate(`/stocks/${r.symbol}`), style: { cursor: 'pointer' } })} />
+                onRow={r => ({
+                  onClick: e => {
+                    rememberMember(r.symbol, e.currentTarget.querySelector('a') ?? e.currentTarget);
+                    navigate(`/stocks/${r.symbol}`, { state: stockState });
+                  },
+                  style: { cursor: 'pointer' },
+                })} />
             </div>
           </div>
         )}
