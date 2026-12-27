@@ -12,6 +12,7 @@ import { LoadingStateDetail, EmptyState } from '../components/Common/StateCompon
 import { ApiStatusNotice } from '../components/Common/ApiStatusNotice';
 import { type ApiStatus, readDataSource } from '../utils/apiStatus';
 import { statusFromFailure } from '../services/apiGateway';
+import { isShowcaseBuild } from '../utils/showcase';
 import { useSyncPageDataSource } from '../utils/pageDataSource';
 import { DeleteOutlined } from '@ant-design/icons';
 import {
@@ -172,6 +173,8 @@ export default function StockComparePage() {
   const [refresh, setRefresh] = useState(0);
   const [result, setResult] = useState<Comparison | null>(null);
   const fetchCompare = () => {
+    // 静态展示站已确认对比端点未部署时，不再重复发送相同选股请求；改选股票后重新尝试。
+    if (isShowcaseBuild() && result?.status?.kind === 'not-deployed') return;
     setResult(null);
     setRefresh(n => n + 1);
   };
@@ -186,6 +189,7 @@ export default function StockComparePage() {
 
   const loading = !result;
   const { stocks = [], metrics = [], radarData = [], radarStocks = [], warnings = [], status: loadStatus } = result ?? {};
+  const blockedByShowcase = isShowcaseBuild() && loadStatus?.kind === 'not-deployed';
   useSyncPageDataSource(loading || loadStatus ? 'unavailable' : warnings.length ? 'partial' : 'real');
 
   const addStock = (symbol: string) => {
@@ -289,6 +293,16 @@ export default function StockComparePage() {
           </Col>
         </Row>
       </Card>
+
+      {blockedByShowcase && (
+        <Alert
+          data-testid="compare-not-deployed-blocked"
+          type="info"
+          showIcon
+          message="当前为静态展示站，对比服务未接入；相同选股不会重复发送请求。添加或移除股票后可重新尝试。"
+          style={{ marginBottom: 12 }}
+        />
+      )}
 
       {loading ? (
         <LoadingStateDetail />

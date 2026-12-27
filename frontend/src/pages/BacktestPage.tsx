@@ -17,6 +17,7 @@ import {
 } from '@ant-design/icons';
 import { toStockSymbol } from '../utils/symbolCode';
 import { statusFromFailure } from '../services/apiGateway';
+import { isShowcaseBuild } from '../utils/showcase';
 import { classifyApiResponse, type ApiStatus } from '../utils/apiStatus';
 import { ApiStatusNotice } from '../components/Common/ApiStatusNotice';
 import { useSyncPageDataSource } from '../utils/pageDataSource';
@@ -284,6 +285,8 @@ const BacktestPage: React.FC = () => {
 
   // 区间是否合法（用于禁用「开始回测」并给出即时提示）
   const rangeError = validateRange(dateRange);
+  // 静态展示站已确认回测端点未部署时，相同参数不再重复发送；修改表单（invalidateRun）后恢复可提交。
+  const blockedByShowcase = isShowcaseBuild() && run?.kind === 'error' && run.status.kind === 'not-deployed';
 
   const runBacktest = async () => {
     if (!symbol.trim()) {
@@ -294,6 +297,7 @@ const BacktestPage: React.FC = () => {
       message.warning(rangeError || '请输入初始本金');
       return;
     }
+    if (blockedByShowcase) return;
 
     // 参数相同的重试也必须区分先后，改选或离开页面立即撤销旧请求的更新资格。
     const id = ++version.current;
@@ -466,6 +470,15 @@ const BacktestPage: React.FC = () => {
               </Text>
             )}
           </div>
+          {blockedByShowcase && (
+            <Alert
+              data-testid="backtest-not-deployed-blocked"
+              type="info"
+              showIcon
+              message="当前为静态展示站，回测服务未接入；相同参数不会重复发送请求。修改股票代码、策略、区间或本金后可重新尝试。"
+              style={{ marginTop: 10, background: 'transparent', border: `1px solid ${BORDER}` }}
+            />
+          )}
         </Card>
 
         {/* 加载状态 */}
