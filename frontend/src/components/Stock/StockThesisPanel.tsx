@@ -27,6 +27,7 @@ const { Text, Paragraph } = Typography;
 const { TextArea } = Input;
 
 interface StockThesisPanelProps {
+  quoteLoading?: boolean;
   symbol: string;
   name: string;
 }
@@ -43,6 +44,32 @@ interface ThesisFormValues {
   buy?: number | null;
   fair?: number | null;
   sell?: number | null;
+}
+
+type StockProof = FundamentalEvidence & { symbol: string };
+
+// 无后缀入口可能由服务端补全市场。指定市场时必须精确匹配。
+async function readProof(symbol: string, version?: string | null, signal?: AbortSignal): Promise<StockProof | null> {
+  try {
+    const query = version ? '?version=' + encodeURIComponent(version) : '';
+    const response = await apiFetch('/api/screener/evidence/' + encodeURIComponent(symbol) + query, { cache: 'no-store', signal });
+    const { success, dataSource, data } = await response.json();
+    const stock = data?.symbol;
+    const evidence = data?.evidence;
+    if (success !== true || (dataSource != null && !['real', 'partial'].includes(dataSource))
+      || typeof stock !== 'string' || (stock !== symbol && !(symbol === stock.split('.')[0] && /\.(SH|SZ|BJ)$/.test(stock)))
+      || (evidence?.symbol != null && evidence.symbol !== stock)
+      || typeof evidence?.id !== 'string' || !evidence.id || !evidence.values
+      || (version && evidence.id !== version)) return null;
+    return { ...evidence, symbol: stock };
+  } catch {
+    return null;
+  }
+}
+
+function matchesCurrent(proof: StockProof, current: StockProof | null | undefined) {
+  return current?.symbol === proof.symbol && current.id === proof.id && current.tradeDate === proof.tradeDate
+    && fundamentalKeys.every(key => current.values[key] === proof.values[key]);
 }
 
 const stanceTagStyle = (stance: ThesisStance): React.CSSProperties => ({
@@ -161,7 +188,7 @@ const ThesisField: React.FC<{ label: string; value: string }> = ({ label, value 
  * 个股页的「我的观点」卡。
  * 本地保存，一只股票一张；冲突时保留用户自己的结论，不替用户判断。
  */
-const StockThesisPanel: React.FC<StockThesisPanelProps> = ({ symbol, name }) => {
+const StockThesisPanel: React.FC<StockThesisPanelProps> = ({ symbol, name, quoteLoading }) => {
   const card = useThesisStore((state) => state.cards.find((item) => item.symbol === symbol));
   const owner = accountId();
   const upsert = useThesisStore((state) => state.upsert);
@@ -170,56 +197,76 @@ const StockThesisPanel: React.FC<StockThesisPanelProps> = ({ symbol, name }) => 
 
   const [params]=useSearchParams();
   const version=params.get('evidence');
-  const [proof,setProof]=useState<FundamentalEvidence|null>(null);
+  const [proof,setProof]=useState<StockProof|null>(null);
   const [pending,setPending]=useState(false);
   const [draftAt,setDraftAt]=useState<number|null>(null);
   const [compare,setCompare]=useState<ThesisRevision|null>(null);
-  const [historyVersion,setHistoryVersion]=useState<string|null>(null);
-  // 历史版本只用于对照：若用户在异步确认新版本前已选中字段，确认后立即清掉避免随保存带出。
-  React.useEffect(()=>{
-    if (historyVersion && open) form.setFieldsValue({field:undefined});
-  },[historyVersion,open,form]);
-  React.useEffect(()=>{
+  // undefined 表示核对中，null 表示未能核实。只有确认同一股票有其他版本才提示历史。
+  const [latest, setLatest] = useState<StockProof | null>();
+  const [checkingSave, setCheckingSave] = useState(false);
+  const saving = React.useRef<AbortController | null>(null);
+  const recheckOnOpen = React.useRef(false);
+  const historyVersion = version && latest && latest.id !== version ? version : null;
+  const canCite = !!proof && (!version || matchesCurrent(proof, latest));
+
+  React.useEffect(() => {
     setOpen(false);
     setProof(null);
     setCompare(null);
-    if (version) document.getElementById('stock-thesis')?.scrollIntoView?.({block:'start'});
-  },[version,symbol]);
-  // URL 指定了证据版本时，额外核对当前最新快照：仅当确认不是最新版本才提示「历史版本」。
-  React.useEffect(()=>{
-    setHistoryVersion(null);
-    if (!version) return;
-    let active=true;
-    apiFetch('/api/screener/evidence/'+encodeURIComponent(symbol))
-      .then(r=>r.json())
-      .then(body=>{
-        const latest=body?.data?.evidence;
-        if (active && latest?.id && latest.id!==version) setHistoryVersion(version);
-      })
-      .catch(()=>{/* 无法确认是否最新快照时，不冒充「历史版本」 */});
-    return ()=>{active=false;};
-  },[symbol,version]);
-  React.useEffect(()=>{
+    recheckOnOpen.current = false;
+  }, [version, symbol]);
+
+  React.useLayoutEffect(() => {
+    // 行情返回后锚点前才会插入关键指标，等待这次布局完成再定位。
+    if (!version || quoteLoading) return;
+    const panel = document.getElementById('stock-thesis');
+    if (!panel) return;
+    // 窄屏搜索栏分成两行，按实际高度（含安全区）给观点入口留出焦点边距。
+    const header = document.querySelector('header.global-search-header');
+    if (header) panel.style.scrollMarginTop = Math.ceil(header.getBoundingClientRect().height) + 12 + 'px';
+    panel.scrollIntoView?.({ block: 'start', inline: 'nearest' });
+  }, [version, symbol, quoteLoading]);
+
+  React.useEffect(() => {
+    let active = true;
+    setLatest(undefined);
+    if (version) void readProof(symbol).then(current => { if (active) setLatest(current); });
+    return () => { active = false; };
+  }, [symbol, version]);
+
+  React.useEffect(() => {
     if (!open) return;
-    let active=true;
+    let active = true;
     setPending(true);
     setProof(null);
-    // 快照不可用时不能保留失效的字段引用（否则禁用的下拉会挡住保存）。
-    const dropStaleField=()=>{
-      if (form.getFieldValue('field')!=null) form.setFieldsValue({field:undefined});
-    };
-    const path='/api/screener/evidence/'+encodeURIComponent(symbol)+(version?'?version='+encodeURIComponent(version):'');
-    apiFetch(path).then(r=>r.json()).then(body=>{
-      const e=body?.data?.evidence;
+    if (version && recheckOnOpen.current) {
+      void readProof(symbol).then(current => {
+        if (!active) return;
+        recheckOnOpen.current = false;
+        setLatest(current);
+      });
+    }
+    void readProof(symbol, version).then(snapshot => {
       if (!active) return;
-      if (e?.id && e?.values && (!version || version===e.id)) setProof(e);
-      else { setProof(null); dropStaleField(); }
-    }).catch(()=>{if(active){setProof(null);dropStaleField();}}).finally(()=>{if(active)setPending(false);});
-    return ()=>{active=false;};
-  },[symbol,version,open,form]);
+      setProof(snapshot);
+      setPending(false);
+    });
+    return () => {
+      active = false;
+      saving.current?.abort();
+    };
+  }, [symbol, version, open]);
+
+  React.useEffect(() => {
+    if (open && !pending && !canCite && (!version || latest !== undefined)) {
+      form.setFieldsValue({ field: undefined });
+    }
+  }, [open, pending, canCite, version, latest, form]);
 
   const openEditor = useCallback(() => {
     setProof(null);
+    setPending(true);
+    setCheckingSave(false);
     const base=cardFormValues(card);
     const draft=readThesisDraft(symbol);
     if (draft) {
@@ -245,21 +292,51 @@ const StockThesisPanel: React.FC<StockThesisPanelProps> = ({ symbol, name }) => 
     setDraftAt(null);
   }, [card, form, symbol]);
 
+  const cancelEditor = () => {
+    saving.current?.abort();
+    if (checkingSave && accountId() === owner) {
+      // 只撤下本次未核实的选择。保留文字、估值等草稿和已保存的引用。
+      const draft = readThesisDraft(symbol);
+      if (draft?.values.field) writeThesisDraft(symbol, { ...draft.values, field: undefined });
+      if (version) {
+        setLatest(undefined);
+        recheckOnOpen.current = true;
+      }
+    }
+    setOpen(false);
+  };
+
   const handleSave = useCallback(async () => {
+    saving.current?.abort();
+    const request = new AbortController();
+    saving.current = request;
     let values: ThesisFormValues;
     try {
       values = await form.validateFields();
     } catch {
-      message.warning('请先修正表单提示，草稿已保留');
+      if (!request.signal.aborted) message.warning('请先修正表单提示，草稿已保留');
       return;
     }
+    if (request.signal.aborted) return;
     let evidence:ThesisEvidence[]=[...(card?.evidence || [])];
-    const k=values.field;
-    if (k) {
-      if (historyVersion) { message.warning('历史证据版本仅供对照，不可引用'); return; }
-      const n=proof?.values[k];
-      if (n==null || !proof || (version && proof.id!==version)) {
+    // 未核实的草稿字段不随文字写入。已保存的引用不受影响。
+    const k = canCite ? values.field : undefined;
+    if (k && proof) {
+      const n = proof.values[k];
+      if (n == null || !Number.isFinite(n)) {
         message.warning('证据已变化，请重新选择'); return;
+      }
+      // 选择与保存之间也可能换版。再次读当前版，失败时保留草稿，允许只保存文字。
+      setCheckingSave(true);
+      const current = await readProof(symbol, null, request.signal);
+      if (request.signal.aborted) return;
+      setCheckingSave(false);
+      if (!matchesCurrent(proof, current)) {
+        if (version) setLatest(current);
+        else setProof(null);
+        form.setFieldsValue({ field: undefined });
+        message.warning('本次未新增引用，草稿已保留。可再次保存个人判断。');
+        return;
       }
       const [title,unit,,,source]=fundamentals[k];
       const nextItem:ThesisEvidence={
@@ -292,7 +369,9 @@ const StockThesisPanel: React.FC<StockThesisPanelProps> = ({ symbol, name }) => 
       evidence,
       reviewOn:values.reviewOn || undefined,
     };
-    const result = await withLocalWrite(owner, () => upsert(input)).catch(() => null);
+    // withLocalWrite 可能仍在等待其他标签页释放锁，实际落盘前再判断一次。
+    const result = await withLocalWrite(owner, () => request.signal.aborted ? null : upsert(input)).catch(() => null);
+    if (request.signal.aborted) return;
     if (!result) {
       // 保存失败不丢输入：草稿保留，刷新后仍可恢复。
       message.warning('观点有其他版本或本机写入失败，请先复制草稿再刷新比较（本次输入已留作草稿）');
@@ -302,7 +381,7 @@ const StockThesisPanel: React.FC<StockThesisPanelProps> = ({ symbol, name }) => 
     setDraftAt(null);
     setOpen(false);
     message.success(result.created ? '观点卡已创建' : '观点卡已更新，并记录了本次变化');
-  }, [form, name, symbol, upsert, owner, card, proof, version, historyVersion]);
+  }, [form, name, symbol, upsert, owner, card, proof, version, canCite]);
 
   const valuation = card?.valuation;
   const hasValuation = !!valuation && [valuation.buy, valuation.fair, valuation.sell].some((v) => typeof v === 'number');
@@ -425,15 +504,16 @@ const StockThesisPanel: React.FC<StockThesisPanelProps> = ({ symbol, name }) => 
       <Modal
         title={card ? `更新观点 · ${name}` : `写观点卡 · ${name}`}
         open={open}
-        onCancel={() => setOpen(false)}
+        onCancel={cancelEditor}
         onOk={handleSave}
+        okButtonProps={{ loading: checkingSave }}
         okText="保存观点"
         cancelText="取消"
         width={680}
         destroyOnHidden
         styles={{ body: { maxHeight: '68vh', overflowY: 'auto', paddingRight: 8 } }}
       >
-        <Form form={form} layout="vertical" initialValues={{ stance: 'watch', confidence: 'medium' }} onValuesChange={handleValuesChange}>
+        <Form form={form} disabled={checkingSave} layout="vertical" initialValues={{ stance: 'watch', confidence: 'medium' }} onValuesChange={handleValuesChange}>
           {draftAt !== null && (
             <div data-testid="thesis-draft-hint" style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 8, padding: '4px 8px', borderRadius: 6, border: '1px dashed var(--color-warning)' }}>
               <Text type="warning" style={{ fontSize: 12 }}>已恢复未保存草稿（{formatTime(new Date(draftAt).toISOString())}）</Text>
@@ -462,10 +542,12 @@ const StockThesisPanel: React.FC<StockThesisPanelProps> = ({ symbol, name }) => 
             </Form.Item>
           </div>
           <Form.Item name="field" label="引用基本面字段" extra={historyVersion
-            ? '历史证据版本仅供对照，不可引用；请在最新快照页更新引用。' : pending?'正在核对快照':proof ?
+            ? '历史证据版本仅供对照，不可引用；请在最新快照页更新引用。' : pending ? '正在核对快照' :
+            version && proof && !canCite ?
+              `版本 ${version.slice(0,12)} · ${latest === undefined ? '正在核对当前版本' : '当前版本未核实'}，暂不可引用。仍可保存个人判断。` : proof ?
             `行情日 ${proof.tradeDate} · 版本 ${proof.id.slice(0,12)}。空值不可引用。` : '快照不可用，仍可保存自己的判断。'}>
-            <Select allowClear placeholder="可选，保留原有证据" disabled={!proof || !!historyVersion} options={proof?fundamentalKeys.map(k=>({
-              value:k,disabled:proof.values[k]==null,label:fundamentals[k][0]+' '+(proof.values[k]==null?
+            <Select allowClear placeholder="可选，保留原有证据" disabled={checkingSave || !canCite} options={proof?fundamentalKeys.map(k=>({
+              value:k,disabled:!Number.isFinite(proof.values[k]),label:fundamentals[k][0]+' '+(proof.values[k]==null?
                 '— '+proof.missing[k]:proof.values[k]+fundamentals[k][1]),
             })):[]}/>
           </Form.Item>

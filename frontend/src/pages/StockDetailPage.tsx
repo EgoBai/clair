@@ -529,10 +529,10 @@ const StockDetailPage: React.FC = () => {
                   : 0;
 
                 return (
-                  <div style={{ marginTop: 6, fontSize: 12, color: TEXT_SECONDARY }}>
-                    数据截至 {tdStr || '未知日期'}
+                  <div style={{ marginTop: 6, fontSize: 12, color: TEXT_SECONDARY, display: 'flex', flexWrap: 'wrap', gap: '4px 8px' }}>
+                    <span>数据截至 {tdStr || '未知日期'}</span>
                     {isStale && (
-                      <Tag color="warning" style={{ marginLeft: 8, fontSize: 11, borderRadius: 4 }}>
+                      <Tag color="warning" style={{ margin: 0, whiteSpace: 'normal', maxWidth: '100%', fontSize: 11, borderRadius: 4 }}>
                         非最新行情，已 {staleTradingDays} 个交易日未更新（可能已退市或长期停牌）
                       </Tag>
                     )}
@@ -592,7 +592,7 @@ const StockDetailPage: React.FC = () => {
 
         {/* ===== 我的观点（本地观点卡，一只股票一张）===== */}
         {symbol && (
-          <StockThesisPanel symbol={symbol} name={stockInfo?.name ?? symbol} />
+          <StockThesisPanel quoteLoading={loading} symbol={symbol} name={stockInfo?.name ?? symbol} />
         )}
 
         {/* ===== 资金流向（CapitalFlowPanel，上游不可用时整体隐藏）===== */}

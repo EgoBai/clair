@@ -2783,6 +2783,399 @@ await test('stream:true（有 key + 无个股行情）：终止帧只能 partial
   }, { quoteMode: 'missing' });
 });
 
+console.log('\nPOST /api/tech/batch');
+
+// 固定合成日历，不能用被测接口返回的窗口或 K 线根数推导预期。
+// 截止 12/25，T、T-5、T-20、T-30 收盘分别为 76、61、44、14，T-4、T-19 刻意取 64、47。
+const techDates = [
+  '11-09', '11-10', '11-11', '11-12', '11-13', '11-16', '11-17', '11-18', '11-19', '11-20',
+  '11-23', '11-24', '11-25', '11-26', '11-27', '11-30', '12-01', '12-02', '12-03', '12-04',
+  '12-07', '12-08', '12-09', '12-10', '12-11', '12-14', '12-15', '12-16', '12-17', '12-18',
+  '12-21', '12-22', '12-23', '12-24', '12-25',
+].map(d => '2026-' + d);
+const techPrices = [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 25, 30, 35, 44, 47, 53, 54, 55, 57,
+  60, 64, 54, 64, 54, 64, 59, 60, 60, 61, 64, 67, 70, 73, 76];
+const techBars = techDates.map((day, i) => [day, '10', String(techPrices[i]), '80', '9', '100']);
+const techSymbol = '000001.SZ';
+const techFields = ['change5d', 'change20d', 'changeRange', 'ma20', 'maDeviation', 'rsi14', 'volatility20d'];
+
+async function techBatch(bars, options = {}, now = '2026-12-25T11:00:00Z') {
+  const originalNow = Date.now;
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  Date.now = () => Date.parse(now);
+  globalThis.fetch = async input => {
+    const url = new URL(input.url ?? input);
+    const param = url.searchParams.get('param')?.split(',');
+    calls.push({ host: url.host, param });
+    const key = param?.[0];
+    return typeof bars === 'function' ? bars(key) : Response.json({ code: 0, data: { [key]: { day: bars } } });
+  };
+  try {
+    const { status, body } = await callWorker('https://worker.invalid/api/tech/batch', {
+      method: 'POST', body: JSON.stringify({ symbols: [techSymbol], ...options }),
+    });
+    assert.equal(status, 200);
+    assert.equal(body.success, true);
+    assert.equal(body.dataSource, body.data.dataSource);
+    return { body, row: body.data[techSymbol], calls };
+  } finally {
+    globalThis.fetch = originalFetch;
+    Date.now = originalNow;
+  }
+}
+
+function assertNoTech(row) {
+  assert.equal(row.dataSource, 'unavailable');
+  assert.ok(row.unavailableReason);
+  for (const field of techFields) assert.equal(row[field], null, field);
+}
+
+await test('同一截止日按 T-5 和 T-20 取价，乱序不影响窗口及全部七项', async () => {
+  for (const bars of [techBars, [...techBars].reverse()]) {
+    const { body, row, calls } = await techBatch(bars);
+    assert.deepEqual(techFields.map(k => row[k]), [24.59, 72.73, 442.86, 60.8, 25, 62, 137.35]);
+    assert.equal(body.dataSource, 'real');
+    assert.equal(row.dataSource, 'real');
+    assert.deepEqual(body.data.expectedDays, techDates.slice(-31));
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].host, 'web.ifzq.gtimg.cn');
+    assert.equal(calls[0].param[0], 'sz000001');
+    assert.equal(calls[0].param[5], '', '仅取不复权日线');
+  }
+});
+
+await test('历史截止日及上海 19 时前不使用之后的收盘，周末沿用最近应到日', async () => {
+  const bars = [...techBars, ['2026-12-28', '10', '5000'], ['2026-12-29', '10', '1']];
+  for (const [pin, now] of [
+    [{ asOf: '2026-12-25' }, '2026-12-29T11:00:00Z'],
+    [{ endDate: '2026-12-25' }, '2026-12-29T11:00:00Z'],
+    [{}, '2026-12-28T10:59:59Z'], [{}, '2026-12-27T12:00:00Z'],
+  ]) {
+    const { row, body } = await techBatch(bars, pin, now);
+    assert.deepEqual([row.change5d, row.change20d], [24.59, 72.73]);
+    assert.deepEqual(body.data.expectedDays, techDates.slice(-31));
+  }
+});
+
+await test('五个重叠窗口覆盖 Express 已确认的 485 个交易日，不能混入休市日', async () => {
+  // 6c36ed03 与 8e929ab7 上分别用 tradingDaysBetween('2025-01-01', '2026-12-31')
+  // 生成 JSON.stringify 结果并核对。日历应独立于个股，空报价不能改变预期窗口。
+  const { createHash } = await import('node:crypto');
+  const sessions = new Set();
+  for (const asOf of ['2025-07-04', '2025-12-29', '2026-07-02', '2026-12-25', '2026-12-31']) {
+    const { body, row } = await techBatch([], { asOf, days: 120 }, '2026-12-31T11:00:00Z');
+    assertNoTech(row);
+    const days = body.data.expectedDays;
+    assert.equal(days.length, 121);
+    assert.equal(days.at(-1), asOf);
+    assert.deepEqual(days, [...new Set(days)].sort());
+    days.forEach(d => sessions.add(d));
+  }
+  assert.equal(sessions.size, 485);
+  assert.equal(createHash('sha256').update(JSON.stringify([...sessions])).digest('hex'),
+    '844c22d0eb73fd2aaf8308e16d30ec4f8255502094ca8d091cfa5bc541dd59c8');
+});
+
+await test('横盘 RSI 为 50，真实零涨幅和零波动均保留', async () => {
+  const { row, body } = await techBatch(techBars.map(([d]) => [d, '12', '12']), { days: 5 });
+  assert.equal(body.dataSource, 'real');
+  assert.deepEqual(body.data.expectedDays, techDates.slice(-21));
+  assert.deepEqual(techFields.map(k => row[k]), [0, 0, 0, 12, 0, 50, 0]);
+});
+
+for (const [name, bars] of [
+  ['缺日', techBars.filter((_, i) => i !== 27)],
+  ['缺 T-5', techBars.filter((_, i) => i !== 29)],
+  ['缺 T-20', techBars.filter((_, i) => i !== 14)],
+  ['缺区间起点', techBars.filter((_, i) => i !== 4)],
+  ['重复日', [...techBars, techBars[27]]],
+  ['重复日混合日期格式', [...techBars, ['20261216', '10', '60']]],
+  ['好坏重复', [...techBars, [techDates[27], '10', '0']]],
+  ['额外休市行', [...techBars, ['2026-12-20', '10', '11']]],
+  ['非法日期', [...techBars, ['2026-11-31', '10', '11']]],
+  ['滞后', techBars.slice(0, -1)],
+  ['短样本', techBars.slice(-20)],
+  ...['0', '-1', '', '64x', null, true, 'Infinity'].map(value =>
+    ['无效收盘 ' + JSON.stringify(value), techBars.map((r, i) => i === 27 ? [r[0], '10', value] : r)]),
+]) {
+  await test('不跨缺口计算七项指标 · ' + name, async () => {
+    const { body, row } = await techBatch(bars);
+    assert.equal(body.dataSource, 'unavailable');
+    assert.ok(body.unavailableReason);
+    assertNoTech(row);
+  });
+}
+
+await test('T-20 至少 21 根，短区间仍执行全窗口门控', async () => {
+  for (const n of [5, 6, 20]) assertNoTech((await techBatch(techBars.slice(-n), { days: 5 })).row);
+  const { row } = await techBatch(techBars.slice(-21), { days: 5 });
+  assert.deepEqual([row.changeRange, row.change5d, row.change20d], [24.59, 24.59, 72.73]);
+});
+
+await test('错股、复权、上游未成功或无来源不能给数', async () => {
+  for (const reply of [
+    () => Response.json({ code: 0, data: { sh000001: { day: techBars } } }),
+    () => Response.json({ code: 0, data: { sz000001: { day: techBars, qt: { sz000001: ['1', '错股', '000002'] } } } }),
+    () => Response.json({ code: 0, data: { sz000001: { qfqday: techBars } } }),
+    () => Response.json({ code: 1, data: { sz000001: { day: techBars } } }),
+    () => Response.json({ code: 0, data: { sz000001: { day: techBars } } }, { status: 503 }),
+    () => { throw Error('offline'); },
+  ]) assertNoTech((await techBatch(reply)).row);
+});
+
+await test('同号不同市场不能互借，原请求键和合法零收益保留', async () => {
+  const bars = techBars.map((bar, i) => i === 29 ? [bar[0], '10', '76'] : bar);
+  const { body, row, calls } = await techBatch(bars, { symbols: [techSymbol, '000001.SH', techSymbol] });
+  assert.equal(calls.length, 1);
+  assert.equal(body.dataSource, 'partial');
+  assert.equal(row.symbol, techSymbol);
+  assert.equal(row.change5d, 0);
+  assert.equal(row.change20d, 72.73);
+  assertNoTech(body.data['000001.SH']);
+});
+
+await test('同一股票的标准代码和裸码都只读本市场，最多处理前 40 项', async () => {
+  const symbols = ['000001', 'sz.000001', '000001.SZ', ...Array(37).fill('000001'), '600519.SH'];
+  const { body, calls } = await techBatch(key => Response.json({
+    code: 0, data: { [key]: { day: techBars, qt: { [key]: ['1', '样本', '000001'] } } },
+  }), { symbols });
+  assert.equal(body.dataSource, 'real');
+  assert.equal(body.data['600519.SH'], undefined);
+  assert.deepEqual(calls.map(c => c.param[0]), ['sz000001']);
+  for (const key of symbols.slice(0, 3)) {
+    assert.equal(body.data[key].symbol, key);
+    assert.equal(body.data[key].change5d, 24.59);
+  }
+});
+
+await test('不同标的单独降级，健康行与缺失原因同时可见', async () => {
+  const { body, row } = await techBatch(key => Response.json({
+    code: 0, data: { [key]: { day: key === 'sz000001' ? techBars : techBars.slice(0, -1) } },
+  }), { symbols: [techSymbol, '600519.SH'] });
+  assert.equal(body.dataSource, 'partial');
+  assert.equal(row.change5d, 24.59);
+  assertNoTech(body.data['600519.SH']);
+  assert.match(body.data['600519.SH'].unavailableReason, /2026-12-25/);
+});
+
+await test('截止日不可信或缺正式日历时拒算，不能拿客户端日期凑交易日', async () => {
+  for (const [args, time] of [
+    [{ asOf: '2026-10-06' }], [{ asOf: '2026-12-26' }], [{ asOf: '2026-02-30' }],
+    [{ asOf: '2026-12-28' }], [{ asOf: null }], [{ asOf: '2026-12-25', endDate: '2026-12-24' }],
+    [{ expectedDays: [] }], [{ expectedDays: techDates.slice(-32, -1) }],
+    [{ expectedDays: [...techDates.slice(-31, -2), '2026-12-20', '2026-12-25'] }],
+    [{}, '2027-01-05T11:00:00Z'], [{ expectedDays: techDates.slice(-31) }, '2027-01-05T11:00:00Z'],
+    [{ asOf: '2025-01-06' }], [{ asOf: '2026-12-25' }, '2026-12-25T10:59:59Z'],
+  ]) {
+    const { body, calls } = await techBatch(techBars, args, time);
+    assert.equal(body.dataSource, 'unavailable');
+    assert.ok(body.unavailableReason);
+    assert.equal(body.data.expectedDays, null);
+    assert.equal(calls.length, 0);
+  }
+});
+
+console.log('\nPOST /api/stocks/batch/quotes');
+
+const quoteSZ = '000001.SZ', quoteSH = '000001.SH', otherSH = '600519.SH';
+const quoteTicks = {
+  sz000001: { name: 'SZ-synthetic-76', price: '76', change: '2', volume: '0', turnover: '0', turnoverRate: '0' },
+  sh000001: { name: 'SH-synthetic-4100', price: '4100', change: '-2' },
+  sh600519: { name: 'SH-synthetic-1800', price: '1800', change: '3' },
+};
+
+function batchQuoteTick(key, fields = {}) {
+  const tick = { ...quoteTicks[key], ...fields };
+  const parts = Array(50).fill('');
+  parts[0] = key.startsWith('sz') ? '51' : '1';
+  parts[1] = tick.name ?? '';
+  parts[2] = tick.code ?? key.slice(2);
+  parts[3] = tick.price ?? '';
+  parts[6] = tick.volume ?? '';
+  parts[30] = '20261225150000';
+  parts[32] = tick.change ?? '';
+  parts[37] = tick.turnover ?? '';
+  parts[38] = tick.turnoverRate ?? '';
+  parts[39] = tick.peRatio ?? '';
+  return 'v_' + key + '="' + parts.join('~') + '";';
+}
+
+async function stockQuoteBatch(symbols, reply = keys => keys.toReversed().map(key => batchQuoteTick(key)).join('\n')) {
+  const original = globalThis.fetch;
+  const calls = [];
+  let unexpected;
+  globalThis.fetch = async input => {
+    const url = new URL(input.url ?? input);
+    if (url.origin !== 'https://qt.gtimg.cn' || !url.pathname.startsWith('/q=')) {
+      unexpected ??= new Error('unexpected quote request: ' + url.href);
+      throw unexpected;
+    }
+    const keys = url.pathname.slice(3).split(',');
+    calls.push(keys);
+    const response = reply(keys);
+    return typeof response === 'string' ? new Response(response) : response;
+  };
+  try {
+    const { status, body } = await callWorker('https://worker.invalid/api/stocks/batch/quotes', {
+      method: 'POST', body: JSON.stringify({ symbols }),
+    });
+    if (unexpected) throw unexpected;
+    assert.equal(status, 200);
+    assert.equal(body.success, true);
+    assert(Array.isArray(body.data));
+    assert.deepEqual(body.data.map(row => row.requested), symbols);
+    return { body, calls };
+  } finally {
+    globalThis.fetch = original;
+  }
+}
+
+function assertMissingQuote(row, reason) {
+  assert.equal(row.latestQuote, null);
+  assert.equal(row.dataSource, 'unavailable');
+  assert.match(row.unavailableReason, reason);
+}
+
+for (const [name, symbols] of [
+  ['深圳单股', [quoteSZ]], ['上海同号单股', [quoteSH]],
+  ['沪深同号混排', [quoteSZ, quoteSH]], ['沪深同号反序', [quoteSH, quoteSZ]],
+]) {
+  await test('报价归属 · ' + name, async () => {
+    const { body, calls } = await stockQuoteBatch(symbols);
+    assert.equal(body.dataSource, symbols.length === 2 ? 'partial' : symbols[0] === quoteSZ ? 'real' : 'unavailable');
+    for (const quote of body.data) {
+      assert.equal(quote.symbol, quote.requested);
+      assert.equal(quote.code, '000001');
+      if (quote.requested === quoteSH) {
+        assert.equal(quote.market, null, '股票路由不能给上海同号指数套深圳市场');
+        assert.equal(quote.name, null);
+        assert.equal(quote.industry, null);
+        assertMissingQuote(quote, /股票身份/);
+      } else {
+        assert.equal(quote.market, 'SZ');
+        assert.equal(quote.name, 'SZ-synthetic-76');
+        assert.equal(quote.industry, '银行');
+        assert.equal(quote.latestQuote.closePrice, 76);
+        assert.equal(quote.dataSource, 'real');
+      }
+    }
+    assert.deepEqual(calls, symbols.includes(quoteSZ) ? [['sz000001']] : []);
+  });
+}
+
+await test('两只在册股票按回显键匹配，不能依位置换价或行业', async () => {
+  const { body, calls } = await stockQuoteBatch([quoteSZ, otherSH]);
+  assert.deepEqual(calls, [['sz000001','sh600519']]);
+  assert.equal(body.dataSource, 'real');
+  assert.deepEqual(body.data.map(q => [q.symbol,q.market,q.industry,q.latestQuote.closePrice]),
+    [[quoteSZ,'SZ','银行',76],[otherSH,'SH','食品饮料',1800]]);
+});
+
+await test('股票别名共享取价，裸码仅在清单唯一时解析，指数不能借股票报价', async () => {
+  const symbols = ['000001', 'sz.000001', 'SZ000001', quoteSZ, 'sh000001', '000001.BJ', '999999'];
+  const { body, calls } = await stockQuoteBatch(symbols);
+  assert.deepEqual(calls, [['sz000001']]);
+  assert.equal(body.dataSource, 'partial');
+  for (const r of body.data.slice(0,4)) {
+    assert.equal(r.symbol, quoteSZ);
+    assert.equal(r.latestQuote.closePrice, 76);
+  }
+  for (const r of body.data.slice(4)) {
+    assert.equal(r.market, null);
+    assert.equal(r.industry, null);
+    assertMissingQuote(r, /股票身份/);
+  }
+});
+
+await test('非六位代码或未知交易所不建立证券键，健康行照常返回', async () => {
+  const { body, calls } = await stockQuoteBatch([quoteSZ, '1.SZ', 'SH00001', '000001.HK']);
+  assert.deepEqual(calls, [['sz000001']]);
+  assert.equal(body.data[0].latestQuote.closePrice, 76);
+  for (const row of body.data.slice(1)) {
+    assert.equal(row.symbol, null);
+    assert.equal(row.code, null);
+    assertMissingQuote(row, /股票身份/);
+  }
+});
+
+await test('回显市场不符与真正缺报价分别标明，保留同批可核实的上海股', async () => {
+  for (const { ticks, reason, industry } of [
+    { ticks: batchQuoteTick('sh000001'), reason: /交易所/, industry: null },
+    { ticks: '', reason: /未返回/, industry: '银行' },
+  ]) {
+    const { body } = await stockQuoteBatch([quoteSZ, otherSH],
+      () => [batchQuoteTick('sh600519'), ticks].join('\n'));
+    const [bad, good] = body.data;
+    assert.equal(body.dataSource, 'partial');
+    assertMissingQuote(bad, reason);
+    assert.equal(bad.industry, industry);
+    assert.equal(good.latestQuote.closePrice, 1800);
+    assert.equal(good.industry, '食品饮料');
+  }
+});
+
+await test('同市场回显键内证券代码冲突时不能使用价格、名称或行业', async () => {
+  const { body } = await stockQuoteBatch([quoteSZ, otherSH], () =>
+    [batchQuoteTick('sz000001', { code:'000002', price:'9999' }), batchQuoteTick('sh600519')].join('\n'));
+  assert.equal(body.dataSource, 'partial');
+  assertMissingQuote(body.data[0], /证券代码/);
+  assert.equal(body.data[0].name, null);
+  assert.equal(body.data[0].industry, null);
+  assert.equal(body.data[1].latestQuote.closePrice, 1800);
+});
+
+await test('重复报价两种顺序都拒用，不由最后一行覆盖', async () => {
+  const rows = [batchQuoteTick('sz000001'), batchQuoteTick('sz000001', { price:'7100' })];
+  for (const text of [rows.join('\n'), rows.toReversed().join('\n')]) {
+    const { body } = await stockQuoteBatch([quoteSZ], () => text);
+    assert.equal(body.dataSource, 'unavailable');
+    assertMissingQuote(body.data[0], /重复/);
+    assert.equal(body.data[0].industry, null);
+  }
+});
+
+await test('正常股票回包含未请求的同号市场时只认精确请求行', async () => {
+  const { body } = await stockQuoteBatch([quoteSZ], () =>
+    [batchQuoteTick('sz000001'), batchQuoteTick('sh000001')].join('\n'));
+  assert.equal(body.dataSource, 'real');
+  assert.equal(body.data[0].symbol, quoteSZ);
+  assert.equal(body.data[0].latestQuote.closePrice, 76);
+});
+
+await test('成交量、成交额、换手率和涨跌幅的真零与空值区分', async () => {
+  for (const value of ['0','']) {
+    const { body } = await stockQuoteBatch([quoteSZ], () =>
+      batchQuoteTick('sz000001',{ change:value, volume:value, turnover:value, turnoverRate:value }));
+    const actual = body.data[0].latestQuote;
+    const expected = value === '0' ? 0 : null;
+    assert.equal(actual.closePrice, 76);
+    for (const field of ['changePercent','volume','turnover','turnoverRate']) assert.equal(actual[field], expected, field);
+    assert.equal(actual.peRatio, null);
+  }
+});
+
+await test('不接受零、空白、乱码或部分可解析的当前价格', async () => {
+  for (const price of ['0', '', '-1', '76x', 'Infinity', '0x50']) {
+    const { body } = await stockQuoteBatch([quoteSZ], () => batchQuoteTick('sz000001',{ price }));
+    assert.equal(body.dataSource, 'unavailable');
+    assertMissingQuote(body.data[0], /价格无效/);
+  }
+});
+
+await test('报价上游失败时保留请求行，非 200 的正文不能冒充有效报价', async () => {
+  for (const reply of [
+    () => new Response(batchQuoteTick('sz000001'), { status:503 }),
+    () => { throw new Error('offline fixture'); },
+  ]) {
+    const { body } = await stockQuoteBatch([quoteSZ], reply);
+    assert.equal(body.dataSource, 'unavailable');
+    assertMissingQuote(body.data[0], /报价来源不可用/);
+    assert.equal(body.data[0].symbol, quoteSZ);
+  }
+});
+
+
 console.log('\n部署入口一致性');
 
 await test('deploy-worker.yml 必须从 worker.js 生成 _worker.js（唯一真源）', async () => {

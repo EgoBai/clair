@@ -651,14 +651,16 @@ function looksLikeRetiredQuote(q) {
  * 字段索引: 1=name, 2=symbol, 3=price, 4=prevClose, 5=open, 6=volume,
  *   32=changePercent, 33=high, 34=low, 37=turnover, 38=turnoverRate, 39=peRatio
  */
-async function fetchTencentQuotes(tencentSymbols) {
+async function fetchTencentQuotes(tencentSymbols, { stockBatch = false } = {}) {
   const url = `https://qt.gtimg.cn/q=${tencentSymbols.join(',')}`;
   const resp = await fetch(url, {
     headers: {
       'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
       'Referer': 'https://finance.qq.com',
     },
+    ...(stockBatch ? { redirect: 'error' } : {}),
   });
+  if (stockBatch && !resp.ok) throw new Error('批量报价来源不可用');
 
   const buffer = await resp.arrayBuffer();
   // GBK → UTF-8 解码
@@ -668,9 +670,16 @@ async function fetchTencentQuotes(tencentSymbols) {
   const results = [];
   const lines = text.split('\n').filter(l => l.trim());
   for (const line of lines) {
-    const m = line.match(/v_(\w+)="(.+)"/);
+    const m = stockBatch
+      ? line.trim().match(/^v_((?:sh|sz|bj)\d{6})="([^"]*)";?$/i)
+      : line.match(/v_(\w+)="(.+)"/);
     if (!m) continue;
     const parts = m[2].split('~');
+    if (stockBatch) {
+      // 批量股票报价在核对身份之后解析原始字段，保留缺值与真实 0 的区别。
+      results.push({ tencentSymbol: m[1].toLowerCase(), parts });
+      continue;
+    }
     if (parts.length < 40) continue;
     const v = (i) => { const n = parseFloat(parts[i]); return isFinite(n) ? n : 0; };
     // m[1] 是腾讯返回变量名 = 带市场前缀的完整代码 (sh000001 / sz000001 / bj899050)
@@ -1487,78 +1496,122 @@ function toTencentKey(raw) {
   return null;
 }
 
-// 批量行情: POST /api/stocks/batch/quotes  body: { symbols: ['000001.SZ', ...] }
-// 按请求的 symbols 直接实时拉腾讯行情（不经 getAllQuotes 的 800 只预拉缓存 QUOTE_LIMIT），
-// 解决排名 800 之后的热门股（如平安银行 000001.SZ）查不到行情、latestQuote 为 null 的问题。
-// 用「市场+代码」联合 key（tencentSymbol）匹配，避免纯代码 000001 撞号。
+// POST /api/stocks/batch/quotes 保留原始 data 数组。只接受股票清单中可核实的交易所和证券代码。
 async function handleBatchQuotes(request) {
-  try {
-    const body = await request.json().catch(() => ({}));
-    const symbols = Array.isArray(body.symbols) ? body.symbols : [];
-    if (!symbols.length) return json({ data: [], success: true });
+  const body = await request.json().catch(() => null);
+  const symbols = Array.isArray(body?.symbols) ? body.symbols : [];
+  if (!symbols.length) return json({ data: [], success: true });
 
-    const stocks = await getStockList();
-    const stockMap = {};
-    for (const s of stocks) stockMap[s.symbol] = s;
-
-    // 1) 把请求的每个 symbol 解析成腾讯前缀 key（sz000001 / sh600519）。
-    //    优先用请求 symbol 自带的市场后缀拼前缀 key；缺市场信息时回退到 stockList 的 market。
-    //    绝不回退到纯代码匹配，避免引入 000001 撞号（宁可 null 也不返回错股行情）。
-    const keyByRaw = {};        // raw -> tencentKey | null
-    const uniqueKeys = new Set();
-    for (const raw of symbols) {
-      const pure = String(raw).replace(/\.(SH|SZ|BJ)$/i, '');
-      const stock = stockMap[pure];
-      const tencentKey = toTencentKey(raw)
-        || (stock && stock.market ? `${stock.market.toLowerCase()}${pure}` : null);
-      keyByRaw[raw] = tencentKey;
-      if (tencentKey) uniqueKeys.add(tencentKey);
-    }
-
-    // 2) 按需直接实时拉腾讯行情（不受 QUOTE_LIMIT 800 限制），复用 fetchTencentQuotes 的
-    //    GBK 解码/字段解析。腾讯单请求支持逗号分隔多只，按每批 200 只分批防 URL 过长；
-    //    自选/复盘通常几十只，1~2 个请求即可全覆盖无遗漏。
-    const allKeys = [...uniqueKeys];
-    const BATCH = 200;
-    const batches = [];
-    for (let i = 0; i < allKeys.length; i += BATCH) {
-      batches.push(allKeys.slice(i, i + BATCH));
-    }
-    const quoteByTencent = {};
-    const batchResults = await Promise.all(batches.map(b => fetchTencentQuotes(b)));
-    for (const results of batchResults) {
-      for (const q of results) {
-        if (q.tencentSymbol) quoteByTencent[q.tencentSymbol] = q;
-      }
-    }
-
-    // 3) 组装返回（格式不变：保留 requested + latestQuote）。
-    const items = symbols.map(raw => {
-      const pure = String(raw).replace(/\.(SH|SZ|BJ)$/i, '');
-      const stock = stockMap[pure];
-      const tencentKey = keyByRaw[raw];
-      const q = (tencentKey && quoteByTencent[tencentKey]) || null;
-      return {
-        symbol: pure,
-        requested: raw,
-        name: (q && q.name) || (stock && stock.name) || pure,
-        market: stock ? stock.market : undefined,
-        industry: stock ? normalizeIndustry(stock.industry) : undefined,
-        latestQuote: q ? {
-          closePrice: q.price,
-          changePercent: q.changePercent,
-          turnoverRate: q.turnoverRate,
-          peRatio: q.peRatio,
-          volume: q.volume,
-          turnover: q.turnover,
-        } : null,
-      };
-    });
-
-    return json({ data: items, success: true });
-  } catch (e) {
-    return error(e.message);
+  const stocksByKey = new Map();
+  const stockKeysByCode = new Map();
+  for (const [code, name, market, industry] of FULL_STOCK_LIST) {
+    const key = stockTencentKey({ symbol: code, market });
+    if (!key) continue;
+    stocksByKey.set(key, { code, name, market, industry });
+    // 裸码仅在股票清单唯一时可用。带市场的输入始终按该市场核对。
+    const previous = stockKeysByCode.get(code);
+    stockKeysByCode.set(code, previous === undefined || previous === key ? key : null);
   }
+  const entries = symbols.map(requested => {
+    const input = typeof requested === 'string' ? requested.trim() : '';
+    const qualified = toTencentKey(input.replace(/^(sh|sz|bj)\./i, '$1'));
+    const bare = /^\d{6}$/.test(input) ? input : null;
+    const key = qualified?.length === 8 ? qualified : stockKeysByCode.get(bare) ?? null;
+    const code = key?.slice(2) ?? bare;
+    const stock = stocksByKey.get(key);
+    return { requested, key, code, stock };
+  });
+
+  // 同一标的不同写法共享取价，行情响应只在发出该键的批次内认领。
+  const keys = [...new Set(entries.filter(r => r.stock).map(r => r.key))];
+  const batches = [];
+  for (let i = 0; i < keys.length; i += 200) batches.push(keys.slice(i, i + 200));
+  const verified = new Map();
+  await Promise.all(batches.map(async batch => {
+    const rows = await readStockQuoteBatch(batch);
+    for (const [key, row] of rows) verified.set(key, row);
+  }));
+
+  const items = entries.map(({ requested, key, code, stock }) => {
+    const row = stock ? verified.get(key) : {
+      reason: '无法核实该市场的股票身份，未提供报价与行业',
+    };
+    const identityConflict = row.identityConflict;
+    return {
+      requested,
+      symbol: key ? code + '.' + key.slice(0, 2).toUpperCase() : null,
+      code,
+      market: stock?.market ?? null,
+      name: identityConflict ? null : row.name ?? stock?.name ?? null,
+      industry: !identityConflict && stock?.industry ? normalizeIndustry(stock.industry) : null,
+      latestQuote: row.quote ?? null,
+      dataSource: row.quote ? 'real' : 'unavailable',
+      ...(row.reason ? { unavailableReason: row.reason } : {}),
+    };
+  });
+
+  const firstMissing = items.find(row => row.dataSource === 'unavailable');
+  const available = items.filter(row => row.latestQuote !== null).length;
+  const dataSource = available === items.length ? 'real' : available ? 'partial' : 'unavailable';
+  return json({
+    success: true, dataSource, data: items,
+    ...(firstMissing ? { unavailableReason: firstMissing.unavailableReason } : {}),
+  });
+}
+
+async function readStockQuoteBatch(keys) {
+  let upstream;
+  try {
+    upstream = await fetchTencentQuotes(keys, { stockBatch: true });
+  } catch {
+    return new Map(keys.map(key => [key, { reason: '报价来源不可用，无法核实该标的价格' }]));
+  }
+  const allowed = new Set(keys);
+  const exact = new Map();
+  const unrequestedCodes = new Set();
+  for (const { tencentSymbol, parts } of upstream) {
+    if (allowed.has(tencentSymbol)) {
+      exact.set(tencentSymbol, exact.has(tencentSymbol) ? null : parts);
+    } else {
+      unrequestedCodes.add(tencentSymbol.slice(2));
+    }
+  }
+  return new Map(keys.map(key => {
+    const parts = exact.get(key);
+    const code = key.slice(2);
+    if (parts === null) return [key, { identityConflict: true, reason: '该证券有重复报价，无法确认对应记录' }];
+    if (!parts) {
+      const identityConflict = unrequestedCodes.has(code);
+      const reason = identityConflict ? '报价回显交易所与请求不一致' : '上游未返回该证券的报价';
+      return [key, { identityConflict, reason }];
+    }
+    if (parts[2] !== code) return [key, { identityConflict: true, reason: '报价回显证券代码与请求不一致' }];
+    const name = parts[1]?.trim();
+    const closePrice = stockQuoteNumber(parts[3]);
+    if (parts.length < 40 || closePrice === null || closePrice <= 0) {
+      return [key, { reason: '该证券的报价字段不完整或价格无效' }];
+    }
+    const pe = stockQuoteNumber(parts[39]);
+    const turnover = stockQuoteNumber(parts[37]);
+    return [key, {
+      name: name && !name.includes('\uFFFD') ? name : null,
+      quote: {
+        closePrice,
+        changePercent: stockQuoteNumber(parts[32]),
+        turnoverRate: stockQuoteNumber(parts[38], 0),
+        peRatio: pe > 0 ? pe : null,
+        volume: stockQuoteNumber(parts[6], 0),
+        turnover: turnover !== null && turnover >= 0 && Number.isFinite(turnover * 10000) ? turnover * 10000 : null,
+      },
+    }];
+  }));
+}
+
+function stockQuoteNumber(field, min = -Infinity) {
+  const value = typeof field === 'string' ? field.trim() : '';
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(value)) return null;
+  const number = Number(value);
+  return Number.isFinite(number) && number >= min ? number : null;
 }
 
 async function handleStockDetail(symbol) {
@@ -9636,81 +9689,186 @@ async function handleBacktestPresets() {
   });
 }
 
+// 仅供 /tech/batch 兼容。单文件入口不能导入后端 TS。以下是从
+// backend/src/utils/tradingCalendar.ts 的 tradingDaysBetween 导出的已确认交易日，
+// 与 6c36ed03、8e929ab7 逐日一致。范围外不外推，不以报价或请求内容推定交易日。
+const TECH_SESSIONS = [
+  '2025-01 02 03 06 07 08 09 10 13 14 15 16 17 20 21 22 23 24 27',
+  '2025-02 05 06 07 10 11 12 13 14 17 18 19 20 21 24 25 26 27 28',
+  '2025-03 03 04 05 06 07 10 11 12 13 14 17 18 19 20 21 24 25 26 27 28 31',
+  '2025-04 01 02 03 07 08 09 10 11 14 15 16 17 18 21 22 23 24 25 28 29 30',
+  '2025-05 06 07 08 09 12 13 14 15 16 19 20 21 22 23 26 27 28 29 30',
+  '2025-06 03 04 05 06 09 10 11 12 13 16 17 18 19 20 23 24 25 26 27 30',
+  '2025-07 01 02 03 04 07 08 09 10 11 14 15 16 17 18 21 22 23 24 25 28 29 30 31',
+  '2025-08 01 04 05 06 07 08 11 12 13 14 15 18 19 20 21 22 25 26 27 28 29',
+  '2025-09 01 02 03 04 05 08 09 10 11 12 15 16 17 18 19 22 23 24 25 26 29 30',
+  '2025-10 09 10 13 14 15 16 17 20 21 22 23 24 27 28 29 30 31',
+  '2025-11 03 04 05 06 07 10 11 12 13 14 17 18 19 20 21 24 25 26 27 28',
+  '2025-12 01 02 03 04 05 08 09 10 11 12 15 16 17 18 19 22 23 24 25 26 29 30 31',
+  '2026-01 05 06 07 08 09 12 13 14 15 16 19 20 21 22 23 26 27 28 29 30',
+  '2026-02 02 03 04 05 06 09 10 11 12 13 24 25 26 27',
+  '2026-03 02 03 04 05 06 09 10 11 12 13 16 17 18 19 20 23 24 25 26 27 30 31',
+  '2026-04 01 02 03 07 08 09 10 13 14 15 16 17 20 21 22 23 24 27 28 29 30',
+  '2026-05 06 07 08 11 12 13 14 15 18 19 20 21 22 25 26 27 28 29',
+  '2026-06 01 02 03 04 05 08 09 10 11 12 15 16 17 18 22 23 24 25 26 29 30',
+  '2026-07 01 02 03 06 07 08 09 10 13 14 15 16 17 20 21 22 23 24 27 28 29 30 31',
+  '2026-08 03 04 05 06 07 10 11 12 13 14 17 18 19 20 21 24 25 26 27 28 31',
+  '2026-09 01 02 03 04 07 08 09 10 11 14 15 16 17 18 21 22 23 24 28 29 30',
+  '2026-10 08 09 12 13 14 15 16 19 20 21 22 23 26 27 28 29 30',
+  '2026-11 02 03 04 05 06 09 10 11 12 13 16 17 18 19 20 23 24 25 26 27 30',
+  '2026-12 01 02 03 04 07 08 09 10 11 14 15 16 17 18 21 22 23 24 25 28 29 30 31',
+].flatMap(line => {
+  const [month, ...days] = line.split(' ');
+  return days.map(day => month + '-' + day);
+});
+
+function technicalWindow(request, body, days) {
+  // 与 freshnessCalendar 同一上海 19:00 分界。一次请求只取一次时钟。
+  const clock = new Date(Date.now() + 8 * 3600_000);
+  if (clock.getUTCHours() < 19) clock.setUTCDate(clock.getUTCDate() - 1);
+  const closedThrough = clock.toISOString().slice(0, 10);
+  const params = new URL(request.url).searchParams;
+  const pins = ['asOf', 'endDate'].flatMap(key => [
+    ...(key in body ? [body[key]] : []), ...params.getAll(key),
+  ]);
+  const cutoff = pins.length ? pins[0] : closedThrough;
+  if (pins.some(day => day !== cutoff) || (pins.length && !TECH_SESSIONS.includes(cutoff)) ||
+      cutoff > closedThrough || cutoff > TECH_SESSIONS.at(-1)) return null;
+
+  const count = Math.max(21, days + 1);
+  const window = TECH_SESSIONS.filter(day => day <= cutoff).slice(-count);
+  if (window.length !== count) return null;
+  // 客户端带回的窗口只能用来发现冲突，不能替代应到日或覆盖截止日。
+  const supplied = body.expectedDays;
+  if (supplied !== undefined && (!Array.isArray(supplied) || supplied.length !== count ||
+      supplied.some((day, i) => day !== window[i]))) return null;
+  return window;
+}
+
+function missingTechnical(symbol, unavailableReason) {
+  return {
+    symbol, change5d: null, change20d: null, changeRange: null,
+    ma20: null, maDeviation: null, rsi14: null, volatility20d: null,
+    dataSource: 'unavailable', unavailableReason,
+  };
+}
+
+async function readTechnical(symbol, key, expectedDays, days) {
+  // 通用 fetchDailyKLine 会优先请求前复权、过滤坏行，并接受未回显代码的备源。
+  // 此处只认与本库同口径且按市场和代码回显的不复权 day，不能拼接、压缩或混用。
+  const first = expectedDays[0], last = expectedDays.at(-1);
+  const param = [key, 'day', first, last, expectedDays.length + 5, ''].join(',');
+  let data;
+  try {
+    const response = await fetch('https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=' + param, {
+      headers: { 'User-Agent': 'Mozilla/5.0', Referer: 'https://finance.qq.com' },
+      redirect: 'error',
+    });
+    if (response.ok) data = await response.json();
+  } catch {
+    return missingTechnical(symbol, '日线来源不可用，无法核实收盘价');
+  }
+  const quote = data?.data?.[key];
+  const bars = quote?.day;
+  if (data?.code !== 0 || !Array.isArray(bars) || !bars.length) {
+    return missingTechnical(symbol, '无法核实该标的的不复权日线来源');
+  }
+  if (quote.qt != null && quote.qt[key]?.[2] !== key.slice(2)) {
+    return missingTechnical(symbol, '日线附带的行情代码与请求标的不一致');
+  }
+
+  // Map 顺序由日历决定，空位、坏值、重复均不得用前一天的值顶替。
+  const prices = new Map(expectedDays.map(day => [day, null]));
+  for (const bar of bars) {
+    if (!Array.isArray(bar) || typeof bar[0] !== 'string') return missingTechnical(symbol, '日线日期格式无效');
+    const date = bar[0].replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return missingTechnical(symbol, '日线日期格式无效');
+    if (date < first || date > last) continue;
+    if (!prices.has(date)) return missingTechnical(symbol, date + ' 不是窗口内的交易日');
+    if (prices.get(date) !== null) return missingTechnical(symbol, date + ' 存在重复行情');
+    const close = bar[2];
+    // 对齐 daily_quotes 的价格精度，拒绝 parseFloat 会吞掉的尾缀和非数字类型。
+    const value = typeof close === 'number' || typeof close === 'string' ? String(close).trim() : '';
+    if (!/^\d+(?:\.\d{1,2}0*)?$/.test(value) || Number(value) <= 0 || Number(value) >= 1e8) {
+      return missingTechnical(symbol, date + ' 收盘价无效');
+    }
+    prices.set(date, Number(value));
+  }
+  const missing = expectedDays.find(day => prices.get(day) === null);
+  if (missing) return missingTechnical(symbol, '缺少交易日 ' + missing + ' 的收盘价，已停用多日指标');
+
+  const closes = [...prices.values()];
+  const latest = closes.at(-1);
+  const pct = start => Math.round(((latest - start) / start * 100) * 100) / 100;
+  const lookback20 = closes.slice(-20);
+  const ma20 = Math.round(lookback20.reduce((a, b) => a + b, 0) / 20 * 100) / 100;
+  const rsiCloses = closes.slice(-15);
+  let gains = 0, losses = 0;
+  for (let i = 1; i < rsiCloses.length; i++) {
+    const diff = rsiCloses[i] - rsiCloses[i - 1];
+    if (diff > 0) gains += diff; else losses -= diff;
+  }
+  const rsi14 = gains + losses === 0 ? 50 : Math.round(100 - 100 / (1 + (gains / 14) / (losses / 14)));
+  const rets = lookback20.slice(1).map((price, i) => Math.log(price / lookback20[i]));
+  const mean = rets.reduce((a, b) => a + b, 0) / rets.length;
+  const variance = rets.reduce((a, b) => a + (b - mean) ** 2, 0) / rets.length;
+  return {
+    symbol, dataSource: 'real',
+    change5d: pct(closes.at(-6)), change20d: pct(closes.at(-21)), changeRange: pct(closes.at(-1 - days)),
+    ma20, maDeviation: pct(ma20), rsi14,
+    volatility20d: Math.round(Math.sqrt(variance) * Math.sqrt(250) * 100 * 100) / 100,
+  };
+}
+
 export default {
   // ==================== 批量技术指标 ====================
 
   async handleTechBatch(request) {
-    try {
-      const body = await request.json().catch(() => ({}));
-      const symbols = (body.symbols || []).slice(0, 40);
-      const days = Math.min(body.days || 30, 120);
-      if (!symbols.length) return json({ data: {}, success: true });
-
-      const stocks = await getStockList();
-      const results = {};
-
-      const batchSize = 8;
-      for (let i = 0; i < symbols.length; i += batchSize) {
-        const batch = symbols.slice(i, i + batchSize);
-        const promises = batch.map(async (symbol) => {
-          try {
-            const pureSymbol = symbol.replace(/\.(SH|SZ|BJ)$/i, '');
-            // 「市场+代码」联合定位：用请求 symbol 自带市场后缀拼腾讯 key，避免纯代码 000001 撞号。
-            const tencentKey = toTencentKey(symbol); // sz000001 / sh600519 / null
-            const reqMarket = tencentKey ? tencentKey.slice(0, 2).toUpperCase() : null; // SZ/SH/BJ
-            const stock = reqMarket
-              ? stocks.find(s => s.symbol === pureSymbol && s.market === reqMarket)
-              : stocks.find(s => s.symbol === pureSymbol || s.symbol === symbol);
-            if (!stock) return { symbol };
-            // ts 优先用请求市场（权威）；缺失时回退 stockList 的 market。
-            const ts = tencentKey || `${tencentPrefix(stock.market)}${pureSymbol}`;
-            // 多源降级：与个股 K 线共用 fetchDailyKLine（腾讯→新浪→东财），WAF 封禁不再导致指标整体缺失
-            const kl = await fetchDailyKLine(ts, pureSymbol, reqMarket, days + 5);
-            const closes = (kl?.quotes || []).map(d => d.closePrice).filter(c => c > 0);
-            if (closes.length < 5) return { symbol };
-            const latest = closes[closes.length - 1];
-
-            const change5d = closes.length >= 5 ? Math.round(((latest - closes[closes.length - 5]) / closes[closes.length - 5] * 100) * 100) / 100 : null;
-            const change20d = closes.length >= 20 ? Math.round(((latest - closes[closes.length - 20]) / closes[closes.length - 20] * 100) * 100) / 100 : null;
-            // 区间涨跌幅：按传入 days 算 (latest 相对 days 个交易日前的收盘)；样本不足返回 null
-            const changeRange = closes.length >= days + 1 ? Math.round(((latest - closes[closes.length - 1 - days]) / closes[closes.length - 1 - days] * 100) * 100) / 100 : null;
-            const lookback20 = closes.slice(-20);
-            const ma20 = Math.round((lookback20.reduce((a, b) => a + b, 0) / lookback20.length) * 100) / 100;
-            const maDeviation = Math.round(((latest - ma20) / ma20 * 100) * 100) / 100;
-            
-            let rsi14 = null;
-            if (closes.length >= 15) {
-              const rsiCloses = closes.slice(-15);
-              let gains = 0, losses = 0;
-              for (let j = 1; j < rsiCloses.length; j++) {
-                const diff = rsiCloses[j] - rsiCloses[j - 1];
-                if (diff > 0) gains += diff; else losses += Math.abs(diff);
-              }
-              rsi14 = losses === 0 ? 100 : Math.round(100 - (100 / (1 + (gains / 14) / (losses / 14))));
-            }
-            
-            const rets = [];
-            for (let j = 1; j < lookback20.length; j++) rets.push(Math.log(lookback20[j] / lookback20[j - 1]));
-            const m = rets.reduce((a, b) => a + b, 0) / rets.length;
-            const v = rets.reduce((a, b) => a + (b - m) ** 2, 0) / rets.length;
-            const vol20d = Math.round(Math.sqrt(v) * Math.sqrt(250) * 100 * 100) / 100;
-
-            return { symbol, change5d, change20d, changeRange, ma20, maDeviation, rsi14, volatility20d: vol20d };
-          } catch (e) {
-            return { symbol };
-          }
-        });
-        const batchResults = await Promise.all(promises);
-        for (const r of batchResults) {
-          if (r.change5d != null) results[r.symbol] = r;
-        }
-      }
-      return json({ data: results, success: true });
-    } catch (e) {
-      return error(e.message);
+    const body = await request.json().catch(() => null);
+    if (!Array.isArray(body?.symbols)) {
+      return error('请提供股票代码数组', 400);
     }
+    const symbols = [...new Set(body.symbols.slice(0, 40))];
+    if (!symbols.length) return json({ data: {}, success: true });
+    if (symbols.some(s => typeof s !== 'string' || !/^(?:\d{6}(?:\.(?:SH|SZ|BJ))?|(?:SH|SZ|BJ)\.?\d{6})$/i.test(s))) {
+      return error('股票代码格式无效', 400);
+    }
+    const n = typeof body.days === 'string' ? Number(body.days) : body.days;
+    const days = Number.isInteger(n) && n > 0 ? Math.min(n, 120) : 30;
+    const expectedDays = technicalWindow(request, body, days);
+    const stocks = expectedDays ? await getStockList() : [];
+    const results = Object.create(null);
+    const byMarketCode = new Map();
+    for (let i = 0; i < symbols.length; i += 8) {
+      await Promise.all(symbols.slice(i, i + 8).map(async symbol => {
+        if (!expectedDays) {
+          results[symbol] = missingTechnical(symbol, '无法核实截止日或完整交易日窗口，已停用多日指标');
+          return;
+        }
+        const key = toTencentKey(symbol.replace(/^(sh|sz|bj)\./i, '$1'));
+        const code = key ? key.slice(2) : symbol;
+        const stock = stocks.find(s => s.symbol === code && (!key || stockTencentKey(s) === key));
+        const stockKey = stockTencentKey(stock);
+        if (!stockKey) {
+          results[symbol] = missingTechnical(symbol, '无法核实股票代码与交易所');
+          return;
+        }
+        // 同一批内的别名共享同一份行情，响应仍按请求原键返回。
+        if (!byMarketCode.has(stockKey)) {
+          byMarketCode.set(stockKey, readTechnical(symbol, stockKey, expectedDays, days));
+        }
+        results[symbol] = { ...await byMarketCode.get(stockKey), symbol };
+      }));
+    }
+    const missing = Object.values(results).filter(row => row.dataSource === 'unavailable');
+    const dataSource = !missing.length ? 'real' : missing.length === symbols.length ? 'unavailable' : 'partial';
+    const reason = missing.length > 1 && expectedDays
+      ? missing.length + ' 个标的无法核实完整日线，已停用对应指标'
+      : missing[0]?.unavailableReason;
+    // 保留原有 data[symbol]，同时提供筛选与复盘页读取的窗口和缺口原因。
+    const meta = { dataSource, ...(reason ? { unavailableReason: reason } : {}) };
+    return json({ success: true, ...meta, data: { ...results, ...meta, expectedDays, message: reason } });
   },
-
 
   async fetch(request, env, ctx) {
     // Make env available to all handler functions
