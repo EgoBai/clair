@@ -136,8 +136,10 @@ function checkPage(data: BlockTradesResp, page: number): 'ready' | 'out-of-range
     return trades.length === 0 && !contradictory ? 'ready' : 'inconsistent';
   }
   if (!data.date) return 'inconsistent';
-  if (page > pagination.totalPages && trades.length === 0) return 'out-of-range';
-  if (!trades.length || trades.length > Math.min(PAGE_SIZE, total - (page - 1) * PAGE_SIZE) ||
+  if (page > pagination.totalPages) return trades.length === 0 ? 'out-of-range' : 'inconsistent';
+  // 后端定长切页，末页应恰好返回当天剩余的笔数。
+  const expectedRows = Math.min(PAGE_SIZE, total - (page - 1) * PAGE_SIZE);
+  if (trades.length !== expectedRows ||
       trades.some(row => row.tradeDate !== data.date ||
         ![row.price, row.closePrice, row.volume, row.amount, row.discount].every(Number.isFinite))) return 'inconsistent';
   if (![summary.totalAmount, summary.totalVolume, summary.avgDiscount].every(Number.isFinite) ||
@@ -357,7 +359,7 @@ const BlockTradesPage: React.FC = () => {
   ) : null;
 
   return (
-    <div style={{ background: BG, minHeight: '100vh', color: TEXT, padding: 24 }}>
+    <div style={{ background: BG, minHeight: '100vh', color: TEXT, padding: '24px clamp(12px, 4vw, 24px)' }}>
       <div style={{ maxWidth: 1400, margin: '0 auto' }}>
         {/* Header */}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, flexWrap: 'wrap', gap: 12 }}>
@@ -413,16 +415,6 @@ const BlockTradesPage: React.FC = () => {
           <NoticeBar tone="warn">成交日期、笔数或明细无法核对，请刷新后重试。</NoticeBar>
         )}
 
-        {resp?.dataDateNote && (
-          <NoticeBar tone="info">{resp.dataDateNote}</NoticeBar>
-        )}
-
-        {resp?.pagination.total === 0 && (
-          <NoticeBar tone="empty">
-            {resp.message || '真实源在最近交易日无大宗交易记录。'}
-          </NoticeBar>
-        )}
-
         {/* 统计卡：仅在真实拿到数据时展示 */}
         {statCards}
 
@@ -431,7 +423,7 @@ const BlockTradesPage: React.FC = () => {
           <div style={{ ...cardStyle, marginBottom: 16 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
               <span style={{ color: TEXT_SEC, fontSize: 13, whiteSpace: 'nowrap' }}>溢价/折价分布</span>
-              <div style={{ flex: 1, minWidth: 240 }}>
+              <div style={{ flex: 1, minWidth: 'min(240px, 100%)' }}>
                 <Progress
                   percent={Math.round((summary.premiumCount / summary.tradeCount) * 100)}
                   success={{ percent: Math.round((summary.discountCount / summary.tradeCount) * 100) }}
@@ -441,6 +433,17 @@ const BlockTradesPage: React.FC = () => {
               </div>
             </div>
           </div>
+        )}
+
+        {/* 日期说明紧邻明细，窄屏查看首笔时也能核对交易日。 */}
+        {resp?.dataDateNote && (
+          <NoticeBar tone="info">{resp.dataDateNote}</NoticeBar>
+        )}
+
+        {resp?.pagination.total === 0 && (
+          <NoticeBar tone="empty">
+            {resp.message || '真实源在最近交易日无大宗交易记录。'}
+          </NoticeBar>
         )}
 
         {resp && (

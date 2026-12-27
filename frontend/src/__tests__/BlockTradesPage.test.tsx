@@ -23,8 +23,8 @@ vi.mock('../services/api', () => ({
 import BlockTradesPage from '../pages/BlockTradesPage';
 import { recordNotDeployed, clearNotDeployed } from '../services/apiGateway';
 
-/** 真实后端响应样本（实测自 3411 端口，73 笔真实交易中的第一页） */
-const REALTIME_RESP = {
+/** 3411 端口的原始节选，73 笔中只摘了一行，不能作为完整首页。 */
+const REALTIME_EXCERPT = {
   success: true,
   data: {
     dataSource: 'realtime',
@@ -54,6 +54,22 @@ const REALTIME_RESP = {
       discountCount: 32,
       tradeCount: 73,
     },
+  },
+};
+
+// 保留原首笔、休市说明与全日统计。其余 19 行仅用于补齐首页的测试夹具。
+const REALTIME_RESP = {
+  success: true,
+  data: {
+    ...REALTIME_EXCERPT.data,
+    trades: [
+      ...REALTIME_EXCERPT.data.trades,
+      ...Array.from({ length: 19 }, (_, i) => ({
+        ...REALTIME_EXCERPT.data.trades[0],
+        id: `synthetic-${i}`, name: `合成样本 ${i + 2}`, symbol: String(900000 + i),
+        price: 10, closePrice: 10, volume: 100, amount: 1000, discount: 0,
+      })),
+    ],
   },
 };
 
@@ -101,6 +117,20 @@ function pageOf(date: string, page: number, total: number) {
 const firstDay = '2026-09-30';
 const nextDay = '2026-10-09';
 
+function wrongLength(page: number, total: number, rows: number) {
+  const response = pageOf(nextDay, page, total);
+  response.data.trades = pageOf(nextDay, page, (page - 1) * 20 + rows).data.trades;
+  return response;
+}
+
+function expectInconsistentPage() {
+  expect(screen.getByTestId('block-trades-degraded').textContent).toContain('无法核对');
+  expect(screen.queryByRole('table')).toBeNull();
+  expect(screen.queryByText('成交笔数')).toBeNull();
+  expect(screen.queryByTestId('block-trades-datanote')).toBeNull();
+  expectNoEmptyClaim();
+}
+
 async function goToSecondPage() {
   await screen.findByText(`样本 ${firstDay} 第1笔`);
   fireEvent.click(screen.getByTitle('2'));
@@ -136,6 +166,7 @@ describe('BlockTradesPage', () => {
 
       await waitFor(() => expect(screen.getByText('中国神华')).toBeTruthy());
       expect(screen.getByText('601088')).toBeTruthy();
+      expect(screen.getAllByRole('link')).toHaveLength(20);
       // 统计卡用真实 summary（73 笔）
       expect(screen.getByText('73')).toBeTruthy();
     });
@@ -296,6 +327,37 @@ describe('BlockTradesPage', () => {
       expect(screen.queryByTestId('block-trades-datanote')).toBeNull();
     });
 
+    it.each([
+      ['原 73 笔节选仅有 1 行', REALTIME_EXCERPT],
+      ['7 笔却多出 1 行', wrongLength(1, 7, 8)],
+    ])('首页%s时隐藏明细和统计', async (_, response) => {
+      const first = deferred();
+      mockGet.mockReturnValueOnce(first.promise);
+      renderPage();
+      await act(async () => first.resolve(response));
+      expectInconsistentPage();
+      expect(mockGet).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['翻页', 1], ['翻页', 4], ['刷新', 1], ['刷新', 4],
+    ] as const)('%s时末页应有 3 行，实得 %i 行不能显示旧统计或误报空页', async (action, rows) => {
+      const incomplete = deferred();
+      mockGet.mockResolvedValueOnce(pageOf(firstDay, 1, 23));
+      if (action === '刷新') mockGet.mockResolvedValueOnce(pageOf(firstDay, 2, 23));
+      mockGet.mockReturnValueOnce(incomplete.promise);
+      renderPage();
+      await goToSecondPage();
+      if (action === '刷新') {
+        await screen.findByText(`样本 ${firstDay} 第23笔`);
+        expect(screen.getAllByText(/^样本 /)).toHaveLength(3);
+        fireEvent.click(screen.getByRole('button', { name: /刷\s*新/ }));
+      }
+      await act(async () => incomplete.resolve(wrongLength(2, 23, rows)));
+      expectInconsistentPage();
+      expect(mockGet.mock.calls.map(call => call[1].page)).toEqual(action === '刷新' ? [1, 2, 2] : [1, 2]);
+    });
+
     it('全日有成交却缺当前有效页的明细时停止，不循环回首页', async () => {
       const { data } = pageOf(nextDay, 1, 7);
       mockGet.mockResolvedValue({ success: true, data: { ...data, trades: [] } });
@@ -331,15 +393,15 @@ describe('BlockTradesPage', () => {
       ['返回旧日', pageOf(firstDay, 1, 7)],
       ['同日汇总矛盾', pageOf(nextDay, 1, 0)],
       ['同日仍缺明细', { success: true, data: { ...pageOf(nextDay, 1, 7).data, trades: [] } }],
+      ['同日 7 笔只返回 1 行', wrongLength(1, 7, 1)],
+      ['同日 7 笔却返回 8 行', wrongLength(1, 7, 8)],
     ])('越界返回首页后%s，停止自动查找并提示核对', async (_, recovery) => {
       mockGet.mockResolvedValueOnce(pageOf(firstDay, 1, 21))
         .mockResolvedValueOnce(pageOf(nextDay, 2, 7)).mockResolvedValueOnce(recovery);
       renderPage();
       await goToSecondPage();
       await screen.findByTestId('block-trades-degraded');
-      expect(screen.queryByRole('table')).toBeNull();
-      expect(screen.queryByText('成交笔数')).toBeNull();
-      expectNoEmptyClaim();
+      expectInconsistentPage();
       expect(mockGet.mock.calls.map(call => call[1].page)).toEqual([1, 2, 1]);
     });
 
