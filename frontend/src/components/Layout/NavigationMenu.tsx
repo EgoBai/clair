@@ -200,9 +200,11 @@ export const NavigationMenu: React.FC = () => {
     });
   };
 
-  // 触摸派发的兼容鼠标事件也会激活 CSS :hover。仅真实鼠标指针可悬停展开。
+  // 首载时静止指针可能落在侧栏上并触发 pointerover；只有真实鼠标移动才悬停展开。
   const expandOnMouseHover = (event: React.PointerEvent) => {
-    if (event.pointerType === 'mouse') setMouseHover(true);
+    if (event.pointerType === 'mouse' && (event.movementX !== 0 || event.movementY !== 0)) {
+      setMouseHover(true);
+    }
   };
   const railExpanded = railPinned || mouseHover || keyboardFocus;
 
@@ -211,7 +213,6 @@ export const NavigationMenu: React.FC = () => {
       <div
         ref={railRef}
         className={`nav-container${railPinned ? ' is-rail-pinned' : ''}${railExpanded ? ' is-rail-expanded' : ''}`}
-        onPointerEnter={expandOnMouseHover}
         onPointerMove={expandOnMouseHover}
         onPointerLeave={(event) => {
           if (event.pointerType === 'mouse') setMouseHover(false);
