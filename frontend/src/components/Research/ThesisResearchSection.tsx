@@ -10,7 +10,7 @@ import {
 } from '@ant-design/icons';
 import { apiService } from '../../services/api';
 import { getEntries, type KnowledgeEntry } from '../../utils/knowledgeStore';
-import { noteExcerpt, splitNoteParagraphs } from '../../utils/noteParagraphs';
+import { captureNoteLocator, noteExcerpt, resolveNoteTarget, splitNoteParagraphs } from '../../utils/noteParagraphs';
 import {
   useThesisStore,
   type ThesisCard,
@@ -71,7 +71,9 @@ export const ThesisResearchLinks: React.FC<{
   onRemove?: (link: ThesisResearchLink) => void;
 }> = ({ links, onRemove }) => {
   // 只有当来源笔记仍在本机知识库时才渲染可点击链接；笔记被删后保留原有信息，不留死链。
-  const liveNoteIds = new Set(getEntries().map((entry) => entry.id));
+  const owner = accountId();
+  const [, refresh] = React.useReducer(n => n + 1, 0);
+  const notes = new Map(getEntries().map(entry => [entry.id, entry]));
   if (!links.length) {
     return <Text type="secondary" style={{ fontSize: 12 }}>还没有关联笔记或研报。把研究过程沉淀到这里，复盘时不用重新找。</Text>;
   }
@@ -79,10 +81,11 @@ export const ThesisResearchLinks: React.FC<{
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
       {links.map((item) => {
         const isNote = item.kind === 'note';
-        const noteMissing = isNote && !liveNoteIds.has(item.id);
-        const noteHref = item.locator
-          ? `/knowledge?note=${encodeURIComponent(item.id)}&para=${item.locator.paragraph}`
-          : `/knowledge?note=${encodeURIComponent(item.id)}`;
+        const answer = notes.get(item.id)?.answer;
+        const target = isNote ? resolveNoteTarget(answer, item.locator) : undefined;
+        const noteMissing = target?.kind === 'missing';
+        const noteHref = `/knowledge?note=${encodeURIComponent(item.id)}`
+          + (target?.paragraph === undefined ? '' : `&para=${target.paragraph}`);
         const excerpt = item.locator?.excerpt?.trim() ?? '';
         return (
         <div
@@ -98,7 +101,14 @@ export const ThesisResearchLinks: React.FC<{
                 noteMissing ? (
                   <span style={{ fontSize: 13 }}>{item.title}</span>
                 ) : (
-                  <Link to={noteHref} style={{ fontSize: 13 }}>
+                  <Link to={noteHref} style={{ fontSize: 13 }} onClick={event => {
+                    // 渲染后其他标签页可能修改原文，拦下旧链接，重新展示核验结果。
+                    if (owner !== accountId() || getEntries().find(note => note.id === item.id)?.answer !== answer) {
+                      event.preventDefault();
+                      refresh();
+                      message.warning('来源笔记已变化，请核对后重新打开。');
+                    }
+                  }}>
                     {item.title}
                   </Link>
                 )
@@ -124,6 +134,11 @@ export const ThesisResearchLinks: React.FC<{
               {noteMissing && <Tag color="warning" style={{ margin: 0, fontSize: 11 }}>已失效</Tag>}
             </Space>
             <div style={{ marginTop: 2, fontSize: 11, color: 'var(--text-tertiary)' }}>{item.meta || '—'}</div>
+            {target?.notice && (
+              <div style={{ marginTop: 4, fontSize: 12 }}>
+                <Text type={target.kind === 'moved' ? 'secondary' : 'warning'}>{target.notice}</Text>
+              </div>
+            )}
             {noteMissing ? (
               <div
                 data-note-source-missing="true"
@@ -213,7 +228,7 @@ const NotePickerModal: React.FC<PickerProps> = ({ open, onCancel, symbol, existi
         title: entry.question,
         meta: noteMeta(entry),
         ...(paragraphs.length >= 2
-          ? { locator: { paragraph: paragraphIndex, excerpt: noteExcerpt(paragraphs[paragraphIndex]) } }
+          ? { locator: captureNoteLocator(paragraphIndex, paragraphs[paragraphIndex]) }
           : {}),
       });
       if (ok) count += 1;
@@ -260,6 +275,7 @@ const NotePickerModal: React.FC<PickerProps> = ({ open, onCancel, symbol, existi
           renderItem={(entry) => {
             const paragraphs = splitNoteParagraphs(entry.answer);
             const checked = selected.includes(entry.id);
+            const selectedIndex = Math.min(paragraphChoice[entry.id] ?? 0, paragraphs.length - 1);
             return (
             <List.Item>
               <div style={{ width: '100%' }}>
@@ -293,7 +309,7 @@ const NotePickerModal: React.FC<PickerProps> = ({ open, onCancel, symbol, existi
                     <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>回到原段落</span>
                     <Select
                       size="small"
-                      value={Math.min(paragraphChoice[entry.id] ?? 0, paragraphs.length - 1)}
+                      value={selectedIndex}
                       onChange={(value: number) => setParagraphChoice((prev) => ({ ...prev, [entry.id]: value }))}
                       aria-label={`${entry.question || '未命名笔记'} 定位段落`}
                       style={{ minWidth: 260, maxWidth: '100%' }}
@@ -302,6 +318,12 @@ const NotePickerModal: React.FC<PickerProps> = ({ open, onCancel, symbol, existi
                         label: `第 ${index + 1} 段：${noteExcerpt(paragraph, 36)}`,
                       }))}
                     />
+                    <details style={{ width: '100%', fontSize: 12, overflowWrap: 'anywhere' }}>
+                      <summary style={{ cursor: 'pointer' }}>核对原段（本段原文随观点卡保存和导出）</summary>
+                      <div style={{ whiteSpace: 'pre-wrap', maxHeight: 160, overflowY: 'auto' }}>
+                        {paragraphs[selectedIndex]}
+                      </div>
+                    </details>
                   </div>
                 )}
               </div>

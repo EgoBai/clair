@@ -9,6 +9,7 @@ import {
   type ThesisConfidence,
   type ThesisStance,
 } from '../store/useThesisStore';
+import { resolveImportedLocator, resolveNoteTarget } from './noteParagraphs';
 import { shanghaiDateKey } from './thesisCheck';
 
 /**
@@ -62,7 +63,12 @@ export interface BrokenResearchLink {
   meta: string;
 }
 
-export interface ResearchArchivePreview {
+interface LinkReview {
+  brokenLinks: BrokenResearchLink[];
+  paragraphNotices: Array<{ cardName: string; title: string; noteId: string; excerpt: string; notice: string }>;
+}
+
+export interface ResearchArchivePreview extends LinkReview {
   owner: string | null;
   cardKey: string;
   noteKey: string;
@@ -77,10 +83,9 @@ export interface ResearchArchivePreview {
   addedNotes: KnowledgeEntry[];
   identicalNotes: KnowledgeEntry[];
   noteConflicts: ResearchArchiveConflictItem<KnowledgeEntry>[];
-  brokenLinks: BrokenResearchLink[];
 }
 
-export interface ResearchArchiveApplyResult {
+export interface ResearchArchiveApplyResult extends LinkReview {
   addedCards: number;
   replacedCards: number;
   skippedCards: number;
@@ -89,7 +94,6 @@ export interface ResearchArchiveApplyResult {
   skippedNotes: number;
   totalCards: number;
   totalNotes: number;
-  brokenLinks: BrokenResearchLink[];
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -177,6 +181,7 @@ function validateCard(raw: unknown, context: string): ThesisCard {
         || !Number.isInteger(item.locator.paragraph)
         || item.locator.paragraph < 0
         || typeof item.locator.excerpt !== 'string'
+        || (item.locator.sourceParagraph != null && typeof item.locator.sourceParagraph !== 'string')
       ) {
         throw new Error(`${context}观点卡 ${raw.id} 存在非法段落定位`);
       }
@@ -268,24 +273,28 @@ function readStrictNotes(noteKey: string): { raw: string | null; notes: Knowledg
   return { raw, notes };
 }
 
-/** 核验观点卡引用的来源笔记是否仍在集合内；缺失项保留引用并列出清单。 */
-export function computeBrokenResearchLinks(cards: ThesisCard[], notes: KnowledgeEntry[]): BrokenResearchLink[] {
-  const liveNoteIds = new Set(notes.map((note) => note.id));
-  const broken: BrokenResearchLink[] = [];
+/** 缺笔记与段落变化分别提示。只核对冲突决策实际保留的卡片和笔记。 */
+function reviewResearchLinks(cards: ThesisCard[], notes: KnowledgeEntry[]): LinkReview {
+  const byId = new Map(notes.map(note => [note.id, note]));
+  const brokenLinks: BrokenResearchLink[] = [];
+  const paragraphNotices: LinkReview['paragraphNotices'] = [];
   for (const card of cards) {
     for (const item of card.research) {
-      if (item.kind !== 'note' || liveNoteIds.has(item.id)) continue;
-      broken.push({
-        cardId: card.id,
-        symbol: card.symbol,
-        cardName: card.name,
-        noteId: item.id,
-        title: item.title,
-        meta: item.meta,
-      });
+      if (item.kind !== 'note') continue;
+      const target = resolveNoteTarget(byId.get(item.id)?.answer, item.locator);
+      const source = { cardName: card.name, noteId: item.id, title: item.title };
+      if (target.kind === 'missing') {
+        brokenLinks.push({ ...source, cardId: card.id, symbol: card.symbol, meta: item.meta });
+      } else if (target.notice && item.locator) {
+        paragraphNotices.push({ ...source, excerpt: item.locator.excerpt, notice: target.notice });
+      }
     }
   }
-  return broken;
+  return { brokenLinks, paragraphNotices };
+}
+
+export function computeBrokenResearchLinks(cards: ThesisCard[], notes: KnowledgeEntry[]): BrokenResearchLink[] {
+  return reviewResearchLinks(cards, notes).brokenLinks;
 }
 
 /** 导出当前账号分区的观点卡与投资笔记为可复核 JSON。 */
@@ -455,8 +464,11 @@ export function previewResearchArchiveImport(
     identicalNotes,
     noteConflicts,
     brokenLinks: [],
+    paragraphNotices: [],
   };
-  preview.brokenLinks = mergeArchivePreview(preview, {}).result.brokenLinks;
+  const { brokenLinks, paragraphNotices } = mergeArchivePreview(preview).result;
+  preview.brokenLinks = brokenLinks;
+  preview.paragraphNotices = paragraphNotices;
   return preview;
 }
 
@@ -469,7 +481,22 @@ export function mergeArchivePreview(
   mergedNotes: KnowledgeEntry[];
   result: ResearchArchiveApplyResult;
 } {
-  let mergedCards = cloneJson(preview.existingCards);
+  const noteConflicts = new Map(preview.noteConflicts.map(item => [item.id, item]));
+  // 按卡片所属一侧的合并前正文核验。只覆盖笔记时，不能用新正文替旧卡证明原段。
+  function cloneCardForMerge(original: ThesisCard, origin: 'existing' | 'incoming'): ThesisCard {
+    const card = cloneJson(original);
+    for (const link of card.research) {
+      if (link.kind !== 'note' || !link.locator) continue;
+      const conflict = noteConflicts.get(link.id);
+      if (!conflict || conflict.existing.answer === conflict.incoming.answer) continue;
+      const replaceNote = decisions[conflict.key] === 'replace';
+      if (origin === 'existing' && !replaceNote) continue;
+      // 只有同时选用导入卡和导入笔记才能明确绑定导入原文。旧卡只保留核验结果。
+      link.locator = resolveImportedLocator(link.locator, conflict[origin].answer, origin === 'incoming' && replaceNote);
+    }
+    return card;
+  }
+  let mergedCards = preview.existingCards.map(card => cloneCardForMerge(card, 'existing'));
   let replacedCards = 0;
   let skippedCards = preview.identicalCards.length;
 
@@ -482,11 +509,11 @@ export function mergeArchivePreview(
     const nextCards = mergedCards.filter(
       (item) => item.id !== conflict.existing.id && item.symbol !== conflict.incoming.symbol,
     );
-    nextCards.push(cloneJson(conflict.incoming));
+    nextCards.push(cloneCardForMerge(conflict.incoming, 'incoming'));
     mergedCards = nextCards;
     replacedCards += 1;
   }
-  mergedCards = [...mergedCards, ...cloneJson(preview.addedCards)];
+  mergedCards = [...mergedCards, ...preview.addedCards.map(card => cloneCardForMerge(card, 'incoming'))];
 
   let mergedNotes = cloneJson(preview.existingNotes);
   let replacedNotes = 0;
@@ -504,7 +531,6 @@ export function mergeArchivePreview(
   mergedNotes = [...mergedNotes, ...cloneJson(preview.addedNotes)];
 
   ensureNoDuplicates(mergedCards, mergedNotes, '合并结果');
-  const brokenLinks = computeBrokenResearchLinks(mergedCards, mergedNotes);
   return {
     mergedCards,
     mergedNotes,
@@ -517,7 +543,7 @@ export function mergeArchivePreview(
       skippedNotes,
       totalCards: mergedCards.length,
       totalNotes: mergedNotes.length,
-      brokenLinks,
+      ...reviewResearchLinks(mergedCards, mergedNotes),
     },
   };
 }
@@ -557,7 +583,9 @@ export async function applyResearchArchiveImport(
     if (!hasChanges) return result;
 
     const writeNotes = result.addedNotes > 0 || result.replacedNotes > 0;
-    const writeCards = result.addedCards > 0 || result.replacedCards > 0;
+    // 仅覆盖笔记也可能给保留卡增加无法核实的标记，须同笔记一起落盘和回滚。
+    const writeCards = result.addedCards > 0 || result.replacedCards > 0
+      || (result.replacedNotes > 0 && !isSameRecord(mergedCards, preview.existingCards));
     const nextNotesRaw = JSON.stringify(mergedNotes);
     const nextCardsRaw = JSON.stringify({ state: { cards: mergedCards }, version: 2 });
 
