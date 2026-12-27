@@ -6,8 +6,11 @@ import React from 'react';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+import FloatingChat from '../components/AI/FloatingChat';
+import MacroPage from '../pages/MacroPage';
+import NorthBoundPage from '../pages/NorthBoundPage';
 
 import {
   getPageDataSource,
@@ -93,7 +96,7 @@ describe('S3 · 色值清零与 16 核心页面 H7 覆盖契约', () => {
   });
 });
 
-describe('S3 · 代表页面 503 / unavailable 诚实提示与 H7 广播', () => {
+describe('S3 · 业务页诚实提示与 H7 广播', () => {
   beforeEach(() => {
     localStorage.clear();
     setPageDataSource(null);
@@ -104,6 +107,54 @@ describe('S3 · 代表页面 503 / unavailable 诚实提示与 H7 广播', () =>
     setPageDataSource(null);
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  it.each([
+    {
+      path: '/macro', Page: MacroPage,
+      data: { core: [{ label: '上涨家数', valueText: '0', unit: '只', series: [2, 0] }] },
+      message: '利率数据源未接入',
+    },
+    {
+      path: '/north-bound', Page: NorthBoundPage,
+      data: { holdings: [{ ticker: '600519.SH', name: '样本股', holdMarketCap: 0 }] },
+      message: '本次未取得沪深股通成交额',
+    },
+  ])('$path 有数据但 partial 时，聊天只传部分可用状态，不带系统提示，离页清空', async ({ path, Page, data, message }) => {
+    const requests: Array<{ pageAvailability?: string; context: Array<{ role: string; content: string }> }> = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === `/api${path}/overview`) {
+        return Response.json({ success: true, dataSource: 'partial', data, message });
+      }
+      if (url === '/api/ai/chat') {
+        requests.push(JSON.parse(String(init?.body)));
+        return new Response('data: {"content":"本地拦截验证"}\n\ndata: [DONE]\n\n', {
+          headers: { 'Content-Type': 'text/event-stream' },
+        });
+      }
+      return new Response(null, { status: 503 });
+    }));
+    const { unmount } = render(
+      <MemoryRouter initialEntries={[path]}>
+        <Page />
+        <FloatingChat />
+      </MemoryRouter>,
+    );
+    expect(getPageDataSource()).toBeNull();
+    await waitFor(() => expect(getPageDataSource()).not.toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: '打开 AI 助手' }));
+    const input = await screen.findByPlaceholderText(/输入|提问/);
+    fireEvent.change(input, { target: { value: '当前有哪些数据缺口？' } });
+    fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' });
+    await screen.findByText('本地拦截验证');
+    expect(requests).toHaveLength(1);
+    expect.soft(getPageDataSource()).toBe('partial');
+    expect.soft(requests[0].pageAvailability).toBe('partial');
+    // 首次提问无历史。固定的缺口说明由服务端生成，浏览器不发送系统提示或笔记。
+    expect.soft(requests[0].context).toEqual([]);
+    expect.soft(screen.queryByText(message)).toBeTruthy();
+    unmount();
+    expect(getPageDataSource()).toBeNull();
   });
 
   it('RadarPage 接口返回 unavailable 时渲染 ApiStatusNotice 并广播 unavailable', async () => {

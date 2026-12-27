@@ -10,7 +10,6 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import React from 'react';
 import { render, screen, waitFor } from '@testing-library/react';
 
 const mockFetch = vi.fn();
@@ -20,6 +19,7 @@ vi.mock('../utils/logger', () => ({
 }));
 
 import NorthBoundPage from '../pages/NorthBoundPage';
+import { getPageDataSource } from '../utils/pageDataSource';
 
 /** 真实后端响应样本：字段与 backend/src/api/northBound.ts 的 DealFlowRow / summarizeByDate 对齐 */
 const REAL_RESP = {
@@ -154,6 +154,49 @@ describe('NorthBoundPage · P0-NBFLOW 成交额真实化', () => {
 
     // 最新交易日
     expect(screen.getByText(/最新交易日 2026-09-30/)).toBeTruthy();
+    await waitFor(() => expect(getPageDataSource()).toBe('real'));
+    expect(screen.queryByText(/部分可用/)).toBeNull();
+  });
+
+  it('仅有季度持仓时保留披露日和真实零，成交额缺口与停披露口径分开显示', async () => {
+    mockFetch.mockResolvedValue(okJson({
+      success: true, dataSource: 'partial', message: '东方财富数据中心本次不可达或返回空数据',
+      data: {
+        flows: [], sectors: [], dealFlows: [], byDate: [],
+        holdings: [{
+          ticker: '600001.SH', name: '样本甲', channel: '沪股通', holdMarketCap: 0,
+          holdShares: 0, holdDate: '2026-09-30', dayChange: null, dataSource: 'real',
+        }],
+      },
+      holdingsDisclosure: { available: true, lastDisclosedDate: '2026-09-30', note: '本次仅返回季度快照' },
+    }));
+    render(<NorthBoundPage />);
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('部分可用');
+    expect(alert.textContent).toContain('东方财富数据中心本次不可达或返回空数据');
+    expect(screen.getByText(/可查看季度持仓（2026-09-30）/)).toBeTruthy();
+    expect(screen.getByText(/季度披露 · 2026-09-30/)).toBeTruthy();
+    expect(screen.getByText('0.00 亿')).toBeTruthy();
+    expect(screen.queryByText(/最新交易日|成交额（真实数据）|故本页展示成交额/)).toBeNull();
+    expect(statValue('北向成交额合计(亿)')).toBe('—');
+    expect(statValue('今日北向净流入(亿)')).toBe('已停止披露');
+    await waitFor(() => expect(getPageDataSource()).toBe('partial'));
+  });
+
+  it('内层 partial 保留成交额合法零、交易日和独立披露说明', async () => {
+    mockFetch.mockResolvedValue(okJson({
+      success: true, message: '持仓快照缺失', netInflowDisclosure: REAL_RESP.netInflowDisclosure,
+      data: {
+        dataSource: 'partial', latestTradeDate: '2026-09-30',
+        byDate: [{ ...REAL_RESP.data.byDate[1], shDealAmount: 0, totalDealAmount: 300000 }],
+      },
+    }));
+    render(<NorthBoundPage />);
+    expect((await screen.findByRole('alert')).textContent).toContain('持仓快照缺失');
+    expect(screen.getByText(/NET_DEAL_AMT/)).toBeTruthy();
+    expect(screen.getByText(/最新交易日 2026-09-30/)).toBeTruthy();
+    expect(statValue('沪股通成交额(亿)')).toBe('0.00');
+    await waitFor(() => expect(getPageDataSource()).toBe('partial'));
   });
 
   it('场景B：净流入为 null 时显示「已停止披露」，页面无任何 0.00 亿 展示值', async () => {
@@ -225,10 +268,12 @@ describe('NorthBoundPage · P0-NBFLOW 成交额真实化', () => {
   });
 
   it('空态文案不含失真的「已接入沪/深股通持仓接口」', async () => {
-    mockFetch.mockResolvedValue(okJson({ success: true, data: {}, dataSource: 'unavailable' }));
+    mockFetch.mockResolvedValue(okJson({ success: true, data: {}, dataSource: 'unavailable', message: '成交与持仓均缺失' }));
     const { container } = render(<NorthBoundPage />);
     await waitFor(() => expect(screen.getByText(/北向资金本次未取到数据/)).toBeTruthy());
     expect(container.innerHTML).not.toContain('已接入沪/深股通持仓接口');
+    expect(screen.getByTestId('api-status-notice').textContent).toContain('成交与持仓均缺失');
+    await waitFor(() => expect(getPageDataSource()).toBe('unavailable'));
   });
 
   it('持仓为空时据实说明，不伪造数据', async () => {
@@ -290,5 +335,8 @@ describe('NorthBoundPage · P0-NBFLOW 成交额真实化', () => {
     mockFetch.mockRejectedValue(new Error('network down'));
     render(<NorthBoundPage />);
     await waitFor(() => expect(screen.getByText(/北向资金本次未取到数据/)).toBeTruthy());
+    expect(screen.getByTestId('api-status-notice').getAttribute('data-status')).toBe('failed');
+    await waitFor(() => expect(getPageDataSource()).toBe('unavailable'));
+    expect(screen.queryByText(/上游报表.*本次未返回/)).toBeNull();
   });
 });

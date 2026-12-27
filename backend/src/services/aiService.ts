@@ -376,13 +376,18 @@ async function* streamOpenAI(messages: AIMessage[], request: AIRequest): AsyncGe
 // Claude 实现
 // ============================================================
 
+// Claude 的 system 位于请求顶层，按既有顺序保留所有非空系统消息。
+function claudeMessages(messages: AIMessage[]) {
+  return {
+    system: messages.filter(m => m.role === 'system' && m.content).map(m => m.content).join('\n\n'),
+    messages: messages.filter(m => m.role === 'user' || m.role === 'assistant')
+      .map(({ role, content }) => ({ role, content })),
+  };
+}
+
 async function callClaude(messages: AIMessage[], request: AIRequest): Promise<AIResponse> {
   const provider = AI_CONFIG.provider;
   const config = AI_CONFIG.claude;
-  
-  // Claude API格式与OpenAI不同
-  const systemMessage = messages.find(m => m.role === 'system')?.content || '';
-  const userMessages = messages.filter(m => m.role !== 'system');
 
   const response = await gatewayFetch(provider, 'https://api.anthropic.com/v1/messages', {
     method: 'POST',
@@ -393,11 +398,7 @@ async function callClaude(messages: AIMessage[], request: AIRequest): Promise<AI
     },
     body: JSON.stringify({
       model: request.model || config.model,
-      system: systemMessage,
-      messages: userMessages.map(m => ({
-        role: m.role,
-        content: m.content,
-      })),
+      ...claudeMessages(messages),
       max_tokens: request.maxTokens ?? AI_CONFIG.defaults.maxTokens,
       temperature: request.temperature ?? AI_CONFIG.defaults.temperature,
     }),
@@ -425,9 +426,6 @@ async function callClaude(messages: AIMessage[], request: AIRequest): Promise<AI
 async function* streamClaude(messages: AIMessage[], request: AIRequest): AsyncGenerator<AIStreamChunk> {
   const provider = AI_CONFIG.provider;
   const config = AI_CONFIG.claude;
-  
-  const systemMessage = messages.find(m => m.role === 'system')?.content || '';
-  const userMessages = messages.filter(m => m.role !== 'system');
 
   const response = await gatewayFetch(provider, 'https://api.anthropic.com/v1/messages', {
     method: 'POST',
@@ -438,11 +436,7 @@ async function* streamClaude(messages: AIMessage[], request: AIRequest): AsyncGe
     },
     body: JSON.stringify({
       model: request.model || config.model,
-      system: systemMessage,
-      messages: userMessages.map(m => ({
-        role: m.role,
-        content: m.content,
-      })),
+      ...claudeMessages(messages),
       max_tokens: request.maxTokens ?? AI_CONFIG.defaults.maxTokens,
       temperature: request.temperature ?? AI_CONFIG.defaults.temperature,
       stream: true,

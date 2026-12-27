@@ -100,6 +100,21 @@ function sendStreamUnavailable(
 // 对话接口（流式）
 // ============================================================
 
+// 客户端只能补充页面限制，不能提供事实或把服务端缺数升级为可用。
+function pageAvailabilityClause(value: unknown): string {
+  switch (value) {
+    case 'partial':
+      return '\n\n【数据可用性】当前页面提示部分数据缺失（dataSource=partial）。仅依据服务端已核实的数据回答，明确说明缺口，禁止推测或补零。';
+    case 'unavailable':
+      return '\n\n【数据可用性】当前页面提示数据不可用（dataSource=unavailable）。请说明无法基于本页数据判断，不得引用本页数值或据此下结论。';
+    case 'unknown':
+      return '\n\n【数据可用性】当前页面数据来源未确认（dataSource=unknown）。不得假设本页已有数据，涉及本页数值时请先说明来源无法确认。';
+    default:
+      // real、未声明和非法值均不改变原有证据约束。
+      return '';
+  }
+}
+
 router.post('/ai/chat', asyncHandler(async (req: Request, res: Response) => {
   const { message, context, stream = true } = req.body;
 
@@ -118,6 +133,7 @@ router.post('/ai/chat', asyncHandler(async (req: Request, res: Response) => {
   ];
 
   let evidenceId:string|null=null;
+  let systemContent: string;
   // 证据仅由服务端查询，调用方只能提供预期版本。
   try {
     const db = getDb();
@@ -181,21 +197,18 @@ router.post('/ai/chat', asyncHandler(async (req: Request, res: Response) => {
     // AI 用了 PE/PB/收盘价等真实数值却完全不提数据日期——用户无法判断
     // 「PE 15.6 是哪天的」。离线评测引用覆盖率因此只有 40%（标准 ≥90%）。
     // 这里显式要求：凡引用注入的数值，必须标注数据日期与来源。
-    messages.unshift({
-      role: 'system',
-      content: `${marketContext}${stockContext}
+    systemContent = `${marketContext}${stockContext}
 
 请根据以上资料及各自的数据日期回答。不得把历史报价称为实时行情。必须遵守：
 1. 凡引用上方注入的数值（价格、PE、PB、市值、涨跌幅等），必须在回答中标注数据日期（如「数据日期 2026-12-11」）与来源（库内真实行情）。
 2. 上方标注为「不可用」的字段，不得给出任何具体数值，也不得用行业常识估算后当成该股数据。
 3. 财务指标单独引用报告期和财务来源，行情日和快照更新日均不能替代披露时间。没有数据时说明缺口，不得用估值推导利润金额或增长率。
 4. 区分事实与观点：库内数据是事实，行业推断是观点，需分开表述。
-5. 研究结论只陈述可核对的事实、数据缺口与触发复核的条件：不给出目标价，也不使用「买入/卖出/持有/中性/增持/减持/观望/推荐/超配/低配」等评级或交易动作词，改用「数据支持哪些判断、哪些条件尚未满足、需补充哪些证据」的非评级表述；即使问题要求「研究结论与置信度」，也只按非评级表述作答，不得输出评级结论。`,
-    });
+5. 研究结论只陈述可核对的事实、数据缺口与触发复核的条件：不给出目标价，也不使用「买入/卖出/持有/中性/增持/减持/观望/推荐/超配/低配」等评级或交易动作词，改用「数据支持哪些判断、哪些条件尚未满足、需补充哪些证据」的非评级表述；即使问题要求「研究结论与置信度」，也只按非评级表述作答，不得输出评级结论。`;
   } catch (e) {
     // 数据注入失败不阻塞对话
     evidenceId=null;
-    messages.unshift({role:'system',content:noEvidence+'行情数据注入失败，不得声称有报价。'});
+    systemContent = noEvidence + '行情数据注入失败，不得声称有报价。';
     console.warn('[AIChat] 数据注入失败:', e);
   }
 
@@ -204,6 +217,7 @@ router.post('/ai/chat', asyncHandler(async (req: Request, res: Response) => {
     return;
   }
   if (evidenceId) res.setHeader('X-Clair-Evidence',evidenceId);
+  messages.unshift({ role: 'system', content: systemContent + pageAvailabilityClause(req.body.pageAvailability) });
   messages.push({ role: 'user' as const, content: message });
 
   if (stream) {
