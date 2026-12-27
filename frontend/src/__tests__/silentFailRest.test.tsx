@@ -27,6 +27,22 @@ import { MemoryRouter } from 'react-router-dom';
 import DiscoverPage from '../pages/DiscoverPage';
 import ScreenerPage from '../pages/ScreenerPage';
 
+// DiscoverPage 挂载的 MarketBreadthSection 会经 axios 请求 /api/breadth/current；
+// 本文件只桩了 global.fetch，真实 XHR 失败会排入 1s/2s 重试定时器并在测试收尾后打日志，
+// 触发 Vitest worker teardown 的 onUserConsoleLog 竞态。此处用固定数据隔离该区块。
+vi.mock('../services/breadthService', () => ({
+  default: {
+    getCurrent: () => Promise.resolve({
+      timestamp: 0, advancing: 0, declining: 0, unchanged: 0, totalStocks: 0,
+      advanceDeclineRatio: 0, newHighs: null, newLows: null, upVolume: 0, downVolume: 0,
+      volumeRatio: 0, marketSentiment: 'neutral', sentimentScore: 0,
+    }),
+    getHistory: () => Promise.resolve({ data: [], period: '5d' }),
+    getMcClellan: () => Promise.resolve({ value: 0, signal: 'neutral', trend: 'flat' }),
+    getSectors: () => Promise.resolve([]),
+  },
+}));
+
 // ── fetch 桩 ────────────────────────────────────────────────────────────
 
 type Hit = { body?: unknown; status?: number; reject?: boolean };
