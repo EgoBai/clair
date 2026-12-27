@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import { DownOutlined, MenuFoldOutlined, MenuUnfoldOutlined } from '@ant-design/icons';
 import { NAV_GROUPS } from '../../config/navGroups';
@@ -139,6 +139,9 @@ export const NavigationMenu: React.FC = () => {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>(readCollapsedGroups);
   // 平板断点（769–1024px）icon-rail 是否固定展开；固定时忽略 hover 收起
   const [railPinned, setRailPinned] = useState<boolean>(readRailPinned);
+  const [mouseHover, setMouseHover] = useState(false);
+  const [keyboardFocus, setKeyboardFocus] = useState(false);
+  const railRef = useRef<HTMLDivElement>(null);
   // 后端起态：先「检测中」，由真实探测结果替换（绝不以「正常」作为初始值假装已知）
   const [backend, setBackend] = useState<ProbeResult>({ status: 'checking', version: null });
 
@@ -159,6 +162,18 @@ export const NavigationMenu: React.FC = () => {
       clearInterval(timer);
     };
   }, []);
+
+  useEffect(() => {
+    if (!mouseHover) return;
+    // 外侧触摸收起侧栏；换用触摸点按侧栏内的入口时保留原来的布局。
+    const clearHoverOnOutsideTouch = (event: PointerEvent) => {
+      if (event.pointerType === 'touch' && !railRef.current?.contains(event.target as Node)) {
+        setMouseHover(false);
+      }
+    };
+    document.addEventListener('pointerdown', clearHoverOnOutsideTouch, true);
+    return () => document.removeEventListener('pointerdown', clearHoverOnOutsideTouch, true);
+  }, [mouseHover]);
 
   // 判断路径是否激活：首页精确匹配，其余前缀匹配（覆盖 /stocks/:symbol 等详情级）
   const isActivePath = (path: string): boolean => {
@@ -201,9 +216,30 @@ export const NavigationMenu: React.FC = () => {
     });
   };
 
+  // 触摸派发的兼容鼠标事件也会激活 CSS :hover。仅真实鼠标指针可悬停展开。
+  const expandOnMouseHover = (event: React.PointerEvent) => {
+    if (event.pointerType === 'mouse') setMouseHover(true);
+  };
+  const railExpanded = railPinned || mouseHover || keyboardFocus;
+
   return (
     <nav className="navigation-menu" aria-label="主导航">
-      <div className={`nav-container${railPinned ? ' is-rail-pinned' : ''}`}>
+      <div
+        ref={railRef}
+        className={`nav-container${railPinned ? ' is-rail-pinned' : ''}${railExpanded ? ' is-rail-expanded' : ''}`}
+        onPointerEnter={expandOnMouseHover}
+        onPointerMove={expandOnMouseHover}
+        onPointerLeave={(event) => {
+          if (event.pointerType === 'mouse') setMouseHover(false);
+        }}
+        // 键盘展开后，侧栏内的焦点切换（含触摸）不能在点击中途收起布局。
+        onFocus={(event) => {
+          if (event.target.matches(':focus-visible')) setKeyboardFocus(true);
+        }}
+        onBlur={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget)) setKeyboardFocus(false);
+        }}
+      >
         {/* 品牌头 */}
         <div className="nav-header">
           <h2 className="nav-title">澄观</h2>
@@ -589,7 +625,7 @@ export const NavigationMenu: React.FC = () => {
         /* ============================================================
            平板断点 769–1024px：icon-rail + 悬浮抽屉（T7）
            - 收起态 64px，只留图标；分组用 1px 分隔线区分
-           - hover / 键盘 focus-within / 固定按钮 → 展开回 240px
+           - 鼠标悬停 / 键盘可见焦点 / 固定按钮 → 展开回 240px
            - 展开是「浮层覆盖」：.app-content 在该断点恒为 margin-left:64px，
              靠 z-index:1000 + shadow 盖住内容，不推挤、不触发重排抖动
            - 两态差异全部收敛到下面两组 CSS 变量，消费者规则只写一份
@@ -620,9 +656,7 @@ export const NavigationMenu: React.FC = () => {
           }
 
           /* —— 展开态（悬浮抽屉）：hover / 键盘 focus / 已固定 —— */
-          .nav-container:hover,
-          .nav-container:focus-within,
-          .nav-container.is-rail-pinned {
+          .nav-container.is-rail-expanded {
             --nav-w: 240px;
             --nav-shadow: var(--shadow-lg);
             --nav-text-display: block;
