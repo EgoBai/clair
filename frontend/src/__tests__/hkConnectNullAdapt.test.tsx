@@ -191,8 +191,8 @@ describe('HKConnectPage 渲染（后端诚实 null 响应）', () => {
     render(<HKConnectPage />);
     await waitFor(() => {
       expect(screen.getAllByText('今日北向净买(亿)').length).toBeGreaterThan(0);
+      expect(screen.getAllByText(/上游已停止披露该口径/).length).toBeGreaterThan(0);
     });
-    expect(screen.getAllByText(/上游已停止披露该口径/).length).toBeGreaterThan(0);
 
     const html = document.body.innerHTML;
     expect(html).not.toMatch(/0\.00\s*亿/);
@@ -237,6 +237,7 @@ describe('HKConnectPage 渲染（后端诚实 null 响应）', () => {
     render(<HKConnectPage />);
     await waitFor(() => {
       expect(screen.getAllByText('今日南向净买(亿)').length).toBeGreaterThan(0);
+      expect(document.body.textContent).toContain('68.64');
     });
     const text = document.body.textContent ?? '';
     expect(text).not.toMatch(/NaN/);
@@ -252,9 +253,9 @@ describe('HKConnectPage 渲染（后端诚实 null 响应）', () => {
     render(<HKConnectPage />);
     await waitFor(() => {
       expect(screen.getAllByText('A-H 溢价均值(%)').length).toBeGreaterThan(0);
+      // 标题在加载时已经出现，等空数组响应更新均值和最高值两张卡片。
+      expect(screen.getAllByText('暂不可得')).toHaveLength(2);
     });
-    // ah-premium 夹具返回 data: []（上游 fetch failed），溢价均值无真实值
-    expect(screen.getAllByText('暂不可得').length).toBeGreaterThan(0);
     expect(document.body.textContent).not.toMatch(/0\.00/);
   });
 });
