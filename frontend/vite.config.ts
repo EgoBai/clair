@@ -1,6 +1,7 @@
 import { defineConfig, loadEnv, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import path from 'path'
+import { showcasePages } from './scripts/showcasePages'
 
 /**
  * 生产构建必须显式配置 VITE_API_BASE（P0-CONFIG · 后端地址单一真源）
@@ -148,6 +149,7 @@ export default defineConfig(({ mode, command }) => {
     react(),
     // 生产构建缺 VITE_API_BASE 即失败；dev 不校验（见上方注释）
     requireApiBasePlugin(command, mode),
+    mode === 'github' && isShowcase && showcasePages(),
   ],
   resolve: {
     alias: {
