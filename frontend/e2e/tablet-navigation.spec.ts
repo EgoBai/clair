@@ -24,6 +24,8 @@ test.beforeEach(async ({ context, page, baseURL }) => {
     return route.continue();
   });
   await page.goto('/');
+  // 初始指针位于 (0,0) 的侧栏内，部分平台会在加载时触发悬停展开；先移出侧栏再断言收起态。
+  await page.mouse.move(600, 400);
   await expect(page.locator('.nav-container')).toHaveCSS('width', '64px');
 });
 
