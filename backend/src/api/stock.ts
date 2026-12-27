@@ -4,7 +4,7 @@
  */
 
 import type { Knex } from 'knex';
-import { Router, Response } from 'express';
+import { Router, Response, type Request } from 'express';
 import { db, getDbStatus } from '../db/dbFactory';
 import { isRemotePostgresAllowed, LOCAL_PG_QUERY, requireConfiguredPostgres } from '../db/localPostgres';
 import { StockSearchParams } from '../models/Stock';
@@ -18,6 +18,9 @@ import {
   resolveMarketQueryDate,
   localDayKey,
   dateInMarketTz,
+  calendarPrecisionOfYear,
+  isTradingDay,
+  toDateString,
   type MarketQueryDate,
 } from '../utils/tradingCalendar';
 import {
@@ -29,6 +32,7 @@ import {
   loadFreshnessRaw,
   toTradeDateKey,
   type FreshnessEvaluation,
+  type FreshnessRawData,
 } from '../services/dataFreshness';
 import { withSnapshot } from '../utils/fundamentalEvidence';
 import { fundamentalFreshness, fundamentalFreshnessSql, readCount } from '../services/fundamentalFreshness';
@@ -633,51 +637,121 @@ async function fetchMarketIndices() {
 
 // ==================== 技术指标批量查询 ====================
 
-interface TechnicalFreshnessGate {
-  evaluation: FreshnessEvaluation | null;
-  reason: string | null;
+interface TechnicalWindow {
+  asOf: string | null;
+  observedAt: Date;
+  referenceTime: Date;
   calendar: ReturnType<typeof freshnessCalendar>;
 }
 
-/**
- * 技术指标的连续性门控。
- *
- * `data:freshness` 的 E5 判定默认要求收盘回执和证券集合覆盖。技术指标只需要
- * 先确认请求窗口内的交易日没有缺口，回执/集合核验仍由 E5 负责。这样不会因为
- * tech/batch 的单只股票样本差异误把全局收盘缺口当成普通「样本不足」，也不会让
- * `closes` 把缺失日期压缩掉后跨缺口计算。
- */
-async function readTechnicalFreshnessGate(days: number): Promise<TechnicalFreshnessGate> {
-  const now = new Date();
+interface TechnicalFreshnessGate {
+  evaluation: FreshnessEvaluation | null;
+  reason: string | null;
+}
+
+function resolveTechnicalWindow(req: Request, days: number): TechnicalWindow | { reason: string } {
+  const observedAt = new Date();
   const windowTradingDays = Math.max(days + 1, 21);
-  const calendar = freshnessCalendar(now, windowTradingDays);
+  const query = new URL(req.originalUrl, 'http://localhost').searchParams;
+  const dates: unknown[] = ['asOf', 'endDate'].flatMap(key => [
+    ...(Object.hasOwn(req.body, key) ? [req.body[key]] : []),
+    ...query.getAll(key),
+  ]);
+  if (!dates.length) {
+    return { asOf: null, observedAt, referenceTime: observedAt, calendar: freshnessCalendar(observedAt, windowTradingDays) };
+  }
+
+  const asOf = dates[0];
+  if (dates.some(date => date !== asOf)) {
+    return { reason: 'asOf 与 endDate 的截止日输入冲突，请指定同一交易日' };
+  }
+  try {
+    if (typeof asOf !== 'string' || toDateString(asOf) !== asOf) {
+      return { reason: '截止日期格式无效，请使用 YYYY-MM-DD' };
+    }
+  } catch {
+    return { reason: '截止日期格式无效，请使用合法的 YYYY-MM-DD 日期' };
+  }
+  if (calendarPrecisionOfYear(Number(asOf.slice(0, 4))) !== 'official') {
+    return { reason: '截止日缺少可核实的正式交易日历' };
+  }
+  if (!isTradingDay(asOf)) {
+    return { reason: asOf + ' 为非交易日，无法作为历史截止日' };
+  }
+  if (asOf > dateInMarketTz(observedAt)) {
+    return { reason: asOf + ' 是未来交易日，无法作为历史截止日' };
+  }
+
+  // 正式交易日历以该日上海 19:00 为已收盘边界，与实时门控使用同一日历函数。
+  const referenceTime = new Date(asOf + 'T19:00:00+08:00');
+  if (referenceTime > observedAt) {
+    return { reason: '上海时间尚未到 19:00，当日数据不能用于完整历史窗口' };
+  }
+  const calendar = freshnessCalendar(referenceTime, windowTradingDays);
+  if (calendar.expectedTradeDate !== asOf || calendar.calendarPrecision !== 'official'
+      || calendar.expectedDays.length !== windowTradingDays) {
+    return { reason: '截止日前的完整窗口缺少可核实的正式交易日历' };
+  }
+  const supplied = req.body.expectedDays;
+  if (supplied !== undefined && (!Array.isArray(supplied) || supplied.length !== windowTradingDays
+      || supplied.some((day, i) => day !== calendar.expectedDays[i]))) {
+    return { reason: '客户端提供的窗口与截止日对应的正式交易日窗口冲突' };
+  }
+  return { asOf, observedAt, referenceTime, calendar };
+}
+
+/** 历史窗口只读取窗口内的交易日，不采纳查询时的库内最新日和实时收盘回执。 */
+async function loadTechnicalHistory(pg: Knex, start: string, end: string): Promise<FreshnessRawData> {
+  const { rows }: { rows: Array<{ day: string }> } = await pg.raw(`
+    SELECT DISTINCT trade_date::text AS day
+    FROM daily_quotes
+    WHERE trade_date BETWEEN ?::date AND ?::date
+    ORDER BY day`,
+    [start, end]);
+  const seenDays = rows.map(row => row.day);
+  return { latestTradeDate: seenDays.at(-1) ?? null, seenDays, actualCoverage: [], verifiedReceipts: [] };
+}
+
+/**
+ * 技术指标的连续性门控。E5 的实时行情、收盘回执与证券集合核验保持原样。
+ * 历史请求用同一连续性判据核对明确截止日对应的窗口。
+ */
+async function readTechnicalFreshnessGate(window: TechnicalWindow): Promise<TechnicalFreshnessGate> {
+  const { asOf, observedAt, referenceTime, calendar } = window;
   const dbStatus = getDbStatus();
   if (dbStatus.type !== 'postgres') {
     return {
-      calendar,
       evaluation: null,
       reason: '本地 PostgreSQL 未连接（当前为内存降级），无法核对技术指标窗口是否存在行情缺口',
     };
   }
 
-  let reason = '技术指标窗口新鲜度查询失败，无法确认交易日连续性';
+  let reason = asOf ? '历史窗口查询失败，无法确认交易日连续性' : '技术指标窗口新鲜度查询失败，无法确认交易日连续性';
   try {
     const evaluation = await withSnapshot(db.connection, async (conn) => {
       const { rows } = await conn.raw(LOCAL_PG_QUERY);
       requireConfiguredPostgres(rows[0]);
-      const raw = await loadFreshnessRaw(conn, calendar);
+      const raw = asOf ? await loadTechnicalHistory(conn, calendar.expectedDays[0], asOf) : await loadFreshnessRaw(conn, calendar);
       reason = '技术指标窗口存在缺口，已停用跨缺口多日计算';
-      return evaluateDataFreshness({
-        now,
+      const result = evaluateDataFreshness({
+        now: referenceTime,
         raw,
-        windowTradingDays,
+        windowTradingDays: calendar.windowTradingDays,
         maxLag: FRESHNESS_MAX_LAG,
         requireCoverage: false,
       });
+      if (!asOf) return result;
+      return {
+        ...result,
+        reason: raw.latestTradeDate === null
+          ? '历史窗口 ' + calendar.expectedDays[0] + ' 至 ' + asOf + ' 内没有日行情'
+          : result.reason,
+        evaluatedAt: observedAt.toISOString(),
+      };
     });
-    return { calendar, evaluation, reason: null };
+    return { evaluation, reason: null };
   } catch {
-    return { calendar, evaluation: null, reason };
+    return { evaluation: null, reason };
   }
 }
 
@@ -719,26 +793,35 @@ router.post('/tech/batch', asyncHandler(async (req, res) => {
     throw new AppError(400, 'VALIDATION_ERROR', '未提供 symbols：无法查询任何技术指标', 'symbols 不能为空数组');
   }
 
-  const gate = await readTechnicalFreshnessGate(days);
+  const window = resolveTechnicalWindow(req, days);
+  if ('reason' in window) {
+    return sendHonest(res, 'unavailable', {
+      message: window.reason,
+      data: {},
+      freshness: null,
+      expectedDays: null,
+    }, window.reason);
+  }
+  const { asOf, calendar } = window;
+  const gate = await readTechnicalFreshnessGate(window);
+  const windowFields = {
+    freshness: gate.evaluation,
+    expectedDays: calendar.expectedDays,
+    ...(asOf ? { asOf } : {}),
+  };
   if (gate.reason || !gate.evaluation) {
     const reason = gate.reason ?? '技术指标窗口新鲜度不可用，已停用跨缺口多日计算';
-    return sendHonest(res, 'unavailable', {
-      message: reason,
-      data: {},
-      freshness: gate.evaluation,
-      expectedDays: gate.calendar.expectedDays,
-    }, reason);
+    return sendHonest(res, 'unavailable', { ...windowFields, message: reason, data: {} }, reason);
   }
   if (gate.evaluation.verdict === 'FAIL') {
     const reason = `技术指标不可用：${gate.evaluation.reason}。已停用跨缺口多日计算`;
-    return sendHonest(res, 'unavailable', {
-      message: reason,
-      data: {},
-      freshness: gate.evaluation,
-      expectedDays: gate.calendar.expectedDays,
-    }, reason);
+    return sendHonest(res, 'unavailable', { ...windowFields, message: reason, data: {} }, reason);
   }
 
+  const firstDay = calendar.expectedDays[0];
+  const start = asOf ? localDayKey(firstDay) : undefined;
+  const end = asOf ? localDayKey(asOf) : undefined;
+  const historicalDays = asOf ? new Set(calendar.expectedDays) : null;
   const results: Record<string, TechnicalResult> = {};
 
   // Parallel: resolve all symbols to stock_ids
@@ -759,20 +842,29 @@ router.post('/tech/batch', asyncHandler(async (req, res) => {
         try {
           const quotes = await db.getDailyQuotes(
             stockId,
-            undefined,
-            undefined,
-            Math.max(days + 20, gate.calendar.windowTradingDays + 5),
+            start,
+            end,
+            Math.max(days + 20, calendar.windowTradingDays + 5),
           );
           const byDate = new Map<string, number>();
           const duplicateDays = new Set<string>();
           for (const quote of quotes ?? []) {
             const day = toTradeDateKey(quote.tradeDate);
             const close = Number(quote.closePrice);
+            if (asOf && historicalDays) {
+              if (day && (day < firstDay || day > asOf)) continue;
+              if (!day || !historicalDays.has(day)) {
+                return unavailableTechnicalResult(symbol, '历史窗口内包含无法核实的行情日期');
+              }
+              if (!Number.isFinite(close) || close <= 0) {
+                return unavailableTechnicalResult(symbol, day + ' 收盘价无效，已停用跨缺口多日指标');
+              }
+            }
             if (!day || !Number.isFinite(close) || close <= 0) continue;
             if (byDate.has(day)) duplicateDays.add(day);
             byDate.set(day, close);
           }
-          const missingDays = gate.calendar.expectedDays.filter((day) => !byDate.has(day));
+          const missingDays = calendar.expectedDays.filter((day) => !byDate.has(day));
           if (missingDays.length > 0 || duplicateDays.size > 0) {
             const detail = missingDays.length > 0
               ? `缺少交易日 ${missingDays.join(', ')}`
@@ -781,7 +873,7 @@ router.post('/tech/batch', asyncHandler(async (req, res) => {
           }
 
           // 只按交易日历重建连续序列，不能用压缩后的 close 数组跨过缺口。
-          const closes = gate.calendar.expectedDays.map((day) => byDate.get(day) as number);
+          const closes = calendar.expectedDays.map((day) => byDate.get(day) as number);
           const latest = closes[closes.length - 1];
           const roundPct = (start: number, end: number): number =>
             Math.round(((end - start) / start * 100) * 100) / 100;
@@ -841,8 +933,7 @@ router.post('/tech/batch', asyncHandler(async (req, res) => {
     : undefined;
   sendHonest(res, dataSource, {
     data: results,
-    freshness: gate.evaluation,
-    expectedDays: gate.calendar.expectedDays,
+    ...windowFields,
     ...(partialReason ? { message: partialReason } : {}),
   }, partialReason);
 }));
