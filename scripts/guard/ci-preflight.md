@@ -1,6 +1,6 @@
 # 推送前核对 Clair CI
 
-使用可信的本地提交。在仓库根目录以普通用户执行。需要 Git、tar、Node 20、npm、PG15 的 `initdb`、`pg_ctl`、`psql`，以及两份锁文件的 npm 离线缓存和对应平台的 Playwright Chromium headless shell。非默认浏览器缓存可指定 `PLAYWRIGHT_BROWSERS_PATH`。缺依赖会阻断，脚本不会下载浏览器或借用开发目录的依赖。
+使用可信的本地提交。在仓库根目录以普通用户执行。需要 Git、tar、Node 20、npm、PG15 的 `initdb`、`pg_ctl`、`psql`，以及根目录、前端和后端三份锁文件的 npm 离线缓存和对应平台的 Playwright Chromium headless shell。非默认浏览器缓存可指定 `PLAYWRIGHT_BROWSERS_PATH`。缺依赖会阻断，脚本不会下载浏览器或借用开发目录的依赖。
 
 ```sh
 node --test scripts/guard/ci-preflight.test.mjs
@@ -16,11 +16,13 @@ node scripts/guard/ci-preflight.mjs verify "$target" "$run"
 
 ## 判断边界
 
-净副本来自 Git 对象，逐文件比对内容和执行位。PG 仅用本轮新建的临时集群，核对数据目录、监听、服务端和客户端回环，两个文件至少 5 + 11 个不同用例且全部通过，结束时查库与连接。浏览器按锁安装，核实实际版本，独占回环端口，后端代理避开 3001。两档均须真实经过 1→2→1、视口和焦点检查。
+净副本来自 Git 对象，逐文件比对内容和执行位。PG 仅用本轮新建的临时集群，核对数据目录、监听、服务端和客户端回环，两个文件至少 5 + 11 个不同用例且全部通过，结束时查库与连接。浏览器按锁安装，核实实际版本，独占回环端口，后端代理避开 3001。两档均须真实经过 1→2→1、视口和焦点检查。首页快捷键等待唯一搜索输入框可见、可编辑且尚未聚焦，只按一次 Ctrl+K 并核对焦点。
+
+托管 Vitest 和 Playwright 同样关闭测试重试。托管 Chromium 在首轮失败时保留 trace，随原有 Playwright 失败报告上传。PG 步骤与预检共用文件下限和逐项校验，子进程异常与报告判定分别记录。日志只列退出状态、信号、白名单故障类别、文件计数和首个未通过用例的序号，原始错误正文不进入日志。
 
 预检逐条核对用例。行情跳过按后端相对路径、分组和标题匹配，11 项各至多一次，可以恢复执行。Vitest 在同一文件中按完整名称判重，只有 `evalScorer.test.ts` 已核对的 4 组同名参数化用例各允许两次。Chromium 按项目、相对文件名和完整标题层级判重，允许新增用例。旧浏览器记录只提供文件名和末级标题，限于历史对照。测试改名或增加同名参数时，先核对源码和逐项报告，再调整 `ci-preflight-checks.mjs`。
 
-本机 macOS 或 Linux ARM64 结果仅用于定位。完整放行需要 Linux x64，仍不能替代托管 runner、容器启动和 Actions 实跑。当前工作流基于 Core `9ad97463` 并同步 M1 下限为 11、在 unit-tests 安装根锁生产依赖；专测取 Frontend `6d357f77`（在 `e7535e3f` 上仅增 AI 入口遮挡反例），另核原 Playwright 配置。三者字节变化时，先核对七项命令、PG 拓扑及手势断言，再更新入口里的 `reviewed` 摘要。基线 `fe80db0e` 仍会被挡下。回退只需不合入本预检分支。
+本机 macOS 或 Linux ARM64 结果仅用于定位。完整放行需要 Linux x64，仍不能替代托管 runner、容器启动和 Actions 实跑。工作流、Playwright 配置、双指和首页用例均已记录摘要。修改其中一项时，先核对七项命令、PG 拓扑和交互断言，再更新入口的 `reviewed` 摘要并运行预检专测。
 
 ## 最近 30 次 main 推送
 

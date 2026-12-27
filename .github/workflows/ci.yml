@@ -90,6 +90,10 @@ jobs:
             backend/package-lock.json
             frontend/package-lock.json
 
+      # 首轮失败即阻断。预检与托管 PG 共用逐项报告校验。
+      - name: Check CI preflight contracts
+        run: node --test scripts/guard/ci-preflight.test.mjs
+
       # M2 管道脚本从仓库根解析 decimal.js 等生产依赖，按根锁安装。
       - name: Root - install production dependencies
         run: npm ci --omit=dev
@@ -98,21 +102,13 @@ jobs:
         working-directory: backend
         run: |
           npm ci
-          npx vitest run --retry=2
+          npx vitest run --retry=0
 
       - name: Frontend - install & test
         working-directory: frontend
         run: |
           npm ci
-          npx vitest run --retry=2
-
-  # --retry=2 说明（2026-10-16，用户要求根治"push 后反复收失败邮件"）：
-  # CI 共享 runner 的真实时间断言/端口竞态类测试存在环境抖动，单次运行
-  # 会随机红（实例：virtualScrollEngine 缓存基准 2.69ms > 1.88ms 阈值）。
-  # --retry=2 只重试失败用例最多 2 次：环境抖动重试后转绿；真实回归
-  # 3 连红依旧失败 —— R0'-2.2 的阻断语义不变（continue-on-error 仍然禁止，
-  # 见 scripts/guard/README.md §4.4）。已知的确定性断言缺陷另行修复，
-  # 不依赖 retry 掩盖（本次同批修 virtualScrollEngine）。
+          npx vitest run --retry=0
 
   # ---------------------------------------------------------------
   # 诚实红线门禁 (阻断级)
@@ -221,7 +217,7 @@ jobs:
       - name: E2E - chromium
         working-directory: frontend
         # webServer 由 playwright.config.ts 自己起 vite dev（CI 里 reuseExistingServer=false）。
-        run: npx playwright test --project=chromium
+        run: npx playwright test --project=chromium --retries=0 --trace=retain-on-failure
 
       - name: Upload playwright report (on failure)
         if: failure()
@@ -291,60 +287,64 @@ jobs:
           import { readFileSync } from 'node:fs'
           import { dirname, resolve } from 'node:path'
           import pg from 'pg'
+          import { pgFiles, pgRunSummary } from '../scripts/guard/ci-preflight-checks.mjs'
 
           const root = dirname(process.env.PGDATA)
           const password = readFileSync(resolve(root, 'password'), 'utf8')
           const url = `postgresql://postgres:${password}@127.0.0.1:${process.env.PGPORT}/postgres`
           const client = new pg.Client({ connectionString: url, connectionTimeoutMillis: 5000 })
+          client.on('error', () => {
+            console.error('::error::PostgreSQL connection lost')
+            process.exitCode = 1
+          })
           let stage = 'Node 20 check'
           try {
             if (process.versions.node.split('.')[0] !== '20') throw Error()
             stage = 'PostgreSQL preflight'
             await client.connect()
             const { rows: [server] } = await client.query(`
-              SELECT host(inet_server_addr()) AS address,
+              SELECT host(inet_server_addr()) AS address, host(inet_client_addr()) AS client,
+                     current_database() AS db,
                      current_setting('listen_addresses') AS listeners,
                      current_setting('server_version_num')::int / 10000 AS major,
                      current_setting('data_directory') = $1 AS owned`, [process.env.PGDATA])
             stage = 'PostgreSQL loopback check'
-            if (server.address !== '127.0.0.1' || server.listeners !== '127.0.0.1') throw Error()
+            if (server.address !== '127.0.0.1' || server.client !== '127.0.0.1' ||
+                server.listeners !== '127.0.0.1') throw Error()
             stage = 'PostgreSQL 15 cluster check'
-            if (server.major !== 15 || server.owned !== true) throw Error()
+            if (server.major !== 15 || server.owned !== true || server.db !== 'postgres') throw Error()
             console.log('Node 20, PostgreSQL 15, endpoint=IPv4-loopback')
 
-            stage = 'Vitest PG contracts'
-            const required = {
-              'src/__tests__/authSessionPersistence.pg.test.ts': 5,
-              'src/__tests__/m1CloudPgAndSecurity.pg.test.ts': 11,
-            }
+            stage = 'Vitest PG process'
+            // 与预检共享会话 5 项、M1 11 项下限和逐项判定。失败时也检查临时库与连接。
+            const patterns = Object.keys(pgFiles).map(name => 'src/__tests__/' + name)
             const file = resolve(root, 'report.json')
             const result = spawnSync('./node_modules/.bin/vitest',
-              ['run', ...Object.keys(required), '--reporter=json', '--outputFile', file],
+              ['run', ...patterns, '--retry=0', '--reporter=json', '--outputFile', file],
               { env: { ...process.env, CLAIR_AUTH_PG_TEST_URL: url } })
-            if (result.status !== 0) throw Error()
-
-            // Vitest 1.x 汇总可能将整套 skipped 算作通过，必须核对每份报告的逐项状态。
-            stage = 'Vitest report'
-            const report = JSON.parse(readFileSync(file, 'utf8'))
-            if (report.success !== true || report.testResults.length !== Object.keys(required).length) throw Error()
-            for (const [name, minimum] of Object.entries(required)) {
-              const suite = report.testResults.find(s => s.name === resolve(name))
-              const cases = suite?.assertionResults ?? []
-              const passed = cases.filter(t => t.status === 'passed').length
-              console.log(`${name}: ${passed}/${cases.length} passed (minimum ${minimum})`)
-              if (suite?.status !== 'passed' || passed !== cases.length ||
-                  new Set(cases.map(t => t.fullName)).size < minimum) throw Error()
+            stage = 'Vitest PG report'
+            const summary = pgRunSummary(result, file, resolve('..'))
+            for (const { name, minimum, passed, total } of summary.suites) {
+              console.log('src/__tests__/' + name + ': ' + passed + '/' + total + ' passed (minimum ' + minimum + ')')
+            }
+            if (!summary.ok) {
+              console.error('::error::Vitest PG contracts failed ' + JSON.stringify(summary))
+              process.exitCode = 1
             }
 
             stage = 'PostgreSQL cleanup check'
             const { rows: [rest] } = await client.query(`
               SELECT EXISTS (SELECT FROM pg_database WHERE NOT datistemplate AND datname <> current_database()) AS databases,
                      EXISTS (SELECT FROM pg_stat_activity WHERE backend_type = 'client backend' AND pid <> pg_backend_pid()) AS clients`)
+            console.log('PostgreSQL residuals', JSON.stringify(rest))
             if (rest.databases || rest.clients) throw Error()
           } catch {
             console.error(`::error::${stage} failed`)
             process.exitCode = 1
           } finally {
-            await client.end()
+            await client.end().catch(() => {
+              console.error('::error::PostgreSQL disconnect failed')
+              process.exitCode = 1
+            })
           }
           NODE

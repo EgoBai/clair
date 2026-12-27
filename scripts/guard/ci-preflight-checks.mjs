@@ -118,6 +118,10 @@ export function vitestResults(report, suite, root) {
     const seen = new Map();
     for (const item of cases) {
       const { fullName, ancestorTitles, title } = item;
+      if (Object.hasOwn(pgFiles, name)) {
+        need(Array.isArray(ancestorTitles) && ancestorTitles.every(t => typeof t === 'string') &&
+          typeof title === 'string' && title.trim(), name + ' 用例标题不完整');
+      }
       need(typeof fullName === 'string' && fullName.trim() && (!ancestorTitles ||
         [...ancestorTitles, title].join(' ') === fullName), name + ' 用例标题不完整');
       const limit = suite === 'backend' && path === 'backend/src/__tests__/evalScorer.test.ts' &&
@@ -143,6 +147,46 @@ export function vitestResults(report, suite, root) {
     if (suite === 'pg') need(report.testResults.length === counts.size, 'PG 文件范围不符');
   }
   return { files: report.testResults.length, passed, skipped, pg: Object.fromEntries(counts) };
+}
+
+// 托管日志仅输出固定文件名、计数、序号及已知故障类别。错误正文、测试标题和 stderr 均可能含凭据。
+export function pgRunSummary(result, file, root) {
+  const signals = ['SIGABRT', 'SIGKILL', 'SIGSEGV', 'SIGTERM', 'SIGINT'];
+  const codes = ['EACCES', 'EAGAIN', 'ENOBUFS', 'ENOENT', 'ENOMEM', 'ETIMEDOUT'];
+  const causes = ['getaddrinfo ENOTFOUND localhost', 'getaddrinfo EAI_AGAIN localhost',
+    'ECONNREFUSED', 'ECONNRESET', 'EADDRINUSE', 'Test timed out', 'Hook timed out'];
+  const stderr = String(result.stderr ?? '');
+  const summary = {
+    ok: false, status: result.status,
+    signal: result.signal ? (signals.includes(result.signal) ? result.signal : 'other') : null,
+    error: result.error ? (codes.includes(result.error.code) ? result.error.code : 'other') : null,
+    cause: causes.find(text => stderr.includes(text)) ?? null, report: 'unreadable', suites: [],
+  };
+  let data;
+  try {
+    data = JSON.parse(readFileSync(file, 'utf8'));
+  } catch (error) {
+    if (error.code === 'ENOENT') summary.report = 'missing';
+    if (error instanceof SyntaxError) summary.report = 'invalid-json';
+    return summary;
+  }
+  summary.report = 'rejected';
+  for (const [name, minimum] of Object.entries(pgFiles)) {
+    const path = join(root, 'backend/src/__tests__', name);
+    const suite = Array.isArray(data?.testResults) && data.testResults.find(s => s?.name === path);
+    const rows = Array.isArray(suite?.assertionResults) ? suite.assertionResults : [];
+    const passed = rows.filter(t => t?.status === 'passed').length;
+    const firstNotPassed = rows.findIndex(t => t?.status !== 'passed') + 1 || null;
+    summary.suites.push({ name, minimum, passed, total: rows.length, firstNotPassed });
+  }
+  try {
+    vitestResults(data, 'pg', root);
+  } catch {
+    return summary;
+  }
+  summary.report = 'passed';
+  summary.ok = result.status === 0 && !result.signal && !result.error;
+  return summary;
 }
 
 export function checkBrowser(b) {

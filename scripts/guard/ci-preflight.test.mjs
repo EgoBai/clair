@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import {
   redact, isolatedEnv, requirePrivatePg, vitestResults, browserResults, checkBrowser,
-  blockers, hash, verifyEvidence, jobs, pgFiles, source, exportSource,
+  blockers, hash, verifyEvidence, jobs, pgFiles, pgRunSummary, source, exportSource,
 } from './ci-preflight-checks.mjs';
 
 test('只接受预检自己创建的 PG15 回环实例，路由指向本机也不替代服务器证明', () => {
@@ -35,7 +35,7 @@ test('子进程不继承正式库、用户配置、代理、令牌、浏览器�
 function pgReport() {
   return { success: true, testResults: Object.entries(pgFiles).map(([file, count]) => ({
     name: '/copy/backend/src/__tests__/' + file, status: 'passed',
-    assertionResults: Array.from({ length: count }, (_, i) => ({ status: 'passed', title: String(i), fullName: 'test ' + i })),
+    assertionResults: Array.from({ length: count }, (_, i) => ({ status: 'passed', ancestorTitles: ['test'], title: String(i), fullName: 'test ' + i })),
   })) };
 }
 const pgTotal = Object.values(pgFiles).reduce((sum, count) => sum + count, 0);
@@ -55,6 +55,73 @@ test('PG 必须逐文件执行 5+11，退出 0 或中间汇总 passed 不掩盖�
     const report = pgReport();
     breakReport(report);
     assert.throws(() => vitestResults(report, 'pg'));
+  }
+});
+
+test('托管单测、PG 和 Chromium 禁止自动重试，失败首轮保留 trace', () => {
+  const read = path => readFileSync(new URL('../../' + path, import.meta.url), 'utf8');
+  const ci = read('.github/workflows/ci.yml');
+  assert.equal(ci.match(/^\s*npx vitest run --retry=0$/gm)?.length, 2);
+  assert.match(ci, /'run', \.\.\.patterns, '--retry=0'/);
+  assert.match(ci, /npx playwright test --project=chromium --retries=0 --trace=retain-on-failure$/m);
+  assert.match(ci, /if: failure\(\)[\s\S]*frontend\/test-results\//);
+  assert.match(ci, /import \{ pgFiles, pgRunSummary \} from '\.\.\/scripts\/guard\/ci-preflight-checks.mjs'/);
+  assert.match(ci, /pgRunSummary\(result, file, resolve\('\.\.'\)\)/);
+  assert.deepEqual(pgFiles, { 'authSessionPersistence.pg.test.ts': 5, 'm1CloudPgAndSecurity.pg.test.ts': 11 });
+  const config = read('frontend/playwright.config.ts');
+  assert.match(config, /retries: 0,/);
+  assert.match(config, /trace: 'retain-on-failure'/);
+  const launcher = read('scripts/guard/ci-preflight.mjs');
+  for (const path of ['.github/workflows/ci.yml', 'frontend/playwright.config.ts',
+    'frontend/e2e/mobile-pinch-zoom.spec.ts', 'frontend/e2e/stock-app.spec.ts']) {
+    assert.ok(launcher.includes("'" + path + "': '" + hash(read(path)) + "'"), path);
+  }
+});
+
+test('PG 子进程与逐项报告分别判定，输出仅含固定字段、白名单原因和用例序号', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'clair-pg-result-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'report.json');
+  const marker = 'PRIVATE_FIXTURE';
+  const child = { status: 0, signal: null, stderr: Buffer.from('') };
+  const run = extra => {
+    const summary = pgRunSummary({ ...child, ...extra }, file, '/copy');
+    assert.doesNotMatch(JSON.stringify(summary), /PRIVATE_FIXTURE|invalid\.example|::error::/);
+    return summary;
+  };
+  const early = run({ status: 1, stderr: Buffer.from('getaddrinfo ENOTFOUND localhost\n' + marker.repeat(150)) });
+  assert.equal(early.report, 'missing');
+  assert.equal(early.cause, 'getaddrinfo ENOTFOUND localhost');
+  assert.equal(early.ok, false);
+  writeFileSync(file, marker);
+  assert.equal(run().report, 'invalid-json');
+  const report = pgReport();
+  writeFileSync(file, JSON.stringify(report));
+  assert.equal(run().ok, true);
+  for (const failed of [{ status: 1 }, { status: null, signal: 'SIGTERM' },
+    { status: null, error: { code: 'ENOENT', message: marker } },
+    { error: { code: marker } }]) {
+    const result = run(failed);
+    assert.equal(result.ok, false);
+    assert.equal(result.report, 'passed');
+  }
+  const first = report.testResults[1].assertionResults[0];
+  Object.assign(first, { status: 'failed', title: marker, failureMessages: ['::error::' + marker] });
+  writeFileSync(file, JSON.stringify(report));
+  const failure = run({ stderr: Buffer.from('https://invalid.example/' + marker) });
+  assert.equal(failure.ok, false);
+  assert.equal(failure.report, 'rejected');
+  assert.equal(failure.suites[1].firstNotPassed, 1);
+  assert.equal(failure.suites[1].passed, 10);
+});
+
+test('PG 即使已有 11 个成功项，追加重名、空名、缺分组或标题不符也拒绝', () => {
+  for (const change of [{}, { fullName: '  ' }, { ancestorTitles: undefined, fullName: 'extra' },
+    { fullName: 'wrong group' }, { title: '', fullName: 'test ' }]) {
+    const report = pgReport();
+    const cases = report.testResults[1].assertionResults;
+    cases.push({ ...cases[0], ...change });
+    assert.throws(() => vitestResults(report, 'pg', '/copy'));
   }
 });
 

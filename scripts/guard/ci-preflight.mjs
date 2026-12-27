@@ -23,9 +23,10 @@ const receipt = join(out, 'report.json');
 
 // 已逐项对照七个 job、PG 监听方式、项目配置和手势断言。变更后必须重新核对。
 const reviewed = {
-  '.github/workflows/ci.yml': '771ac8e7c7d839b36da4c5e9ef857a6b725b56c910c51d3bc2a551ae5ec7ea45',
-  'frontend/playwright.config.ts': '1bd7133bc20a91cb612e8c0d0e8d8ad748fbb32a48891ed0bbcbf9ffa0731e9e',
+  '.github/workflows/ci.yml': '6a1d332bb5cf872768dfa995b15fd15244edc7ef271bb020cd28b92642fe7805',
+  'frontend/playwright.config.ts': '3b66d9b67d0e2b296821851485f941955b4fc01d153044a0549915f2e6ff99b7',
   'frontend/e2e/mobile-pinch-zoom.spec.ts': '07c2e2dba4ae42bbc579a23a5e893423ed4c7e1919d13620eca98cdb58a111f0',
+  'frontend/e2e/stock-app.spec.ts': 'be99f0bfd7993663d3916f81c3ff336aea8235b82a6d30a3d57e4c77d23be5a6',
 };
 
 function port() {
