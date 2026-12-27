@@ -1,0 +1,64 @@
+.toolbar,
+.sort {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.toolbar {
+  gap: 8px 12px;
+  margin-bottom: 12px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.sort {
+  gap: 4px;
+  background: var(--bg-surface);
+  border-radius: 8px;
+  padding: 2px;
+}
+
+.control,
+.star {
+  border: 0;
+  font: inherit;
+  cursor: pointer;
+}
+
+.toolbar > button {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 10px;
+  color: var(--text-primary);
+}
+
+.code,
+.sort .control {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.code {
+  color: var(--accent-solid);
+  font: 600 1em monospace;
+  border-radius: 3px;
+}
+
+.star {
+  background: var(--color-warning-bg);
+  color: var(--color-warning);
+  font-size: 15px;
+  border-radius: 4px;
+  padding: 4px 6px;
+}
+
+.control:focus-visible,
+.toolbar > button:focus,
+.code:focus,
+.star:focus-visible {
+  outline: 2px solid var(--accent-solid);
+  outline-offset: 2px;
+}
