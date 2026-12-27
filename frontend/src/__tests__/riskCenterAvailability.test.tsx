@@ -438,7 +438,13 @@ describe('风险贡献图', () => {
     request.mockResolvedValue(closingPrices(...prices));
     const view = render(<RiskCenterPage />);
     await checkSource('real');
-    const ticks = Array.from(view.container.querySelectorAll('.recharts-wrapper svg text'),
+    // ResponsiveContainer 在挂载后才生成 .recharts-wrapper；慢机/并发下需等待图表就绪再取刻度与悬停。
+    const chart = await waitFor(() => {
+      const el = view.container.querySelector<HTMLElement>('.recharts-wrapper');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    const ticks = Array.from(chart.querySelectorAll('svg text'),
       tick => tick.textContent ?? '').filter(text => text.endsWith('%'));
     expect(ticks.join(' ')).not.toMatch(/\.\d{6,}/);
     expect(ticks.length).toBeGreaterThanOrEqual(3);
@@ -447,7 +453,6 @@ describe('风险贡献图', () => {
     expect(Number(ticks[ticks.length - 1].slice(0, -1))).toBeGreaterThanOrEqual(high);
     expect(ticks).toContain('0%');
     expect(view.container.querySelectorAll('.recharts-bar-rectangle')).toHaveLength(2);
-    const chart = view.container.querySelector('.recharts-wrapper')!;
     expect(await hover(chart, 110, false, '甲持仓')).toBe(low.toFixed(1) + '%');
     expect(await hover(chart, 218, true, '乙持仓')).toBe(high.toFixed(1) + '%');
   });
@@ -468,7 +473,11 @@ describe('风险贡献图', () => {
     ] }));
     const view = render(<RiskCenterPage />);
     await checkSource(direction === 0 ? 'partial' : 'real');
-    const chart = view.container.querySelector('.recharts-wrapper')!;
+    const chart = await waitFor(() => {
+      const el = view.container.querySelector<HTMLElement>('.recharts-wrapper');
+      expect(el).not.toBeNull();
+      return el!;
+    });
     expect(await hover(chart, 110, false, '持仓600519.SH')).toBe(first);
     expect(await hover(chart, 218, true, '持仓000001.SZ')).toBe(expected);
     const box = chart.querySelector<HTMLElement>('.recharts-default-tooltip')!;
