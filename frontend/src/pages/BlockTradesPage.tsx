@@ -359,20 +359,21 @@ const BlockTradesPage: React.FC = () => {
   ) : null;
 
   return (
-    <div style={{ background: BG, minHeight: '100vh', color: TEXT, padding: '24px clamp(12px, 4vw, 24px)' }}>
+    <div style={{
+      background: BG, color: TEXT, padding: 'clamp(12px, 4vw, 24px)',
+      // 翻页时给将要出现的明细留位置。短提示按内容收起，避免刷新按钮留在固定顶栏后面。
+      minHeight: state.kind === 'loading' ? '75vh' : undefined,
+    }}>
       <div style={{ maxWidth: 1400, margin: '0 auto' }}>
-        {/* Header */}
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, flexWrap: 'wrap', gap: 12 }}>
-          <div>
-            <Typography.Title level={3} style={{ color: TEXT, margin: 0 }}>
-              <SwapOutlined /> 大宗交易
-            </Typography.Title>
-            <div style={{ color: TEXT_SEC, fontSize: 12, marginTop: 4 }}>
-              真实源：东方财富大宗交易接口 · 默认展示最近一个有成交的交易日
-            </div>
-          </div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', alignItems: 'center', marginBottom: 16, gap: '4px 12px' }}>
+          <Typography.Title level={3} style={{ color: TEXT, margin: 0 }}>
+            <SwapOutlined /> 大宗交易
+          </Typography.Title>
           <Button icon={<ReloadOutlined />} onClick={refresh}
             loading={state.kind === 'loading' && state.page === 1 && !state.recovering}>刷新</Button>
+          <div style={{ gridColumn: '1 / -1', color: TEXT_SEC, fontSize: 12 }}>
+            真实源：东方财富大宗交易接口 · 默认展示最近一个有成交的交易日
+          </div>
         </div>
 
         {/* ---- 诚实契约消费区 ---- */}

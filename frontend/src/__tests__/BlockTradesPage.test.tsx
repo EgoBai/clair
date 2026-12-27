@@ -405,6 +405,35 @@ describe('BlockTradesPage', () => {
       expect(mockGet.mock.calls.map(call => call[1].page)).toEqual([1, 2, 1]);
     });
 
+    it.each(['翻页', '日切回首页'])('%s收到短页后，可用一次刷新取回完整首页', async (action) => {
+      const retry = deferred();
+      mockGet.mockResolvedValueOnce(pageOf(firstDay, 1, 21));
+      if (action === '日切回首页') {
+        mockGet.mockResolvedValueOnce(pageOf(nextDay, 2, 7)).mockResolvedValueOnce(wrongLength(1, 7, 1));
+      } else {
+        mockGet.mockResolvedValueOnce(wrongLength(2, 23, 1));
+      }
+      mockGet.mockReturnValueOnce(retry.promise);
+      renderPage();
+      await goToSecondPage();
+      await screen.findByTestId('block-trades-degraded');
+      expectInconsistentPage();
+      const pages = action === '翻页' ? [1, 2] : [1, 2, 1];
+      expect(mockGet.mock.calls.map(call => call[1].page)).toEqual(pages);
+      const refresh = screen.getByRole('button', { name: /刷\s*新/ });
+      expect(refresh.hasAttribute('disabled')).toBe(false);
+      fireEvent.click(refresh);
+      expect(mockGet).toHaveBeenLastCalledWith('/block-trades', { page: 1, pageSize: 20 });
+      expectNoEmptyClaim();
+      await act(async () => retry.resolve(pageOf(nextDay, 1, 7)));
+      expect(screen.getByText('数据截至 ' + nextDay)).toBeTruthy();
+      expect(screen.getByText('成交笔数').parentElement?.textContent).toBe('成交笔数7');
+      expect(screen.getAllByText(/^样本 2026-10-09 第/)).toHaveLength(7);
+      expect(screen.queryByTestId('block-trades-degraded')).toBeNull();
+      expectNoEmptyClaim();
+      expect(mockGet.mock.calls.map(call => call[1].page)).toEqual([...pages, 1]);
+    });
+
     it('回首页的旧请求不能覆盖主动刷新得到的新日期', async () => {
       const recovery = deferred();
       mockGet.mockResolvedValueOnce(pageOf(firstDay, 1, 21)).mockResolvedValueOnce(pageOf(firstDay, 2, 7))
