@@ -1,4 +1,3 @@
-import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
@@ -153,12 +152,38 @@ describe('观点卡研究档案', () => {
     expect(stored.locator).toEqual({
       paragraph: 1,
       excerpt: '合同负债改善，重点看春节动销。',
+      sourceParagraph: '合同负债改善，重点看春节动销。',
     });
 
     const anchor = await screen.findByRole('link', { name: '渠道库存多段复盘' });
     expect(anchor.getAttribute('href')).toBe('/knowledge?note=note_para_1&para=1');
     expect(screen.getByText('「合同负债改善，重点看春节动销。」')).toBeTruthy();
     expect(screen.getAllByText('学习笔记 · 600519 · 2026-11-05').length).toBeGreaterThan(0);
+  });
+
+  it('关联时能核对并保留完整链接，重载后同名异址不高亮', async () => {
+    seedMultiParagraphNote();
+    const [note] = JSON.parse(localStorage.getItem('clair_knowledge_base')!);
+    const raw = '[原始公告](https://example.invalid/Q1)';
+    note.answer = raw + '\n第二段。';
+    localStorage.setItem('clair_knowledge_base', JSON.stringify([note]));
+    const page = renderPanel();
+    fireEvent.click(screen.getByRole('button', { name: /关联笔记/ }));
+    const dialog = within(await screen.findByRole('dialog'));
+    fireEvent.click(dialog.getByText(note.question));
+    expect(dialog.getByText(raw)).toBeTruthy();
+    fireEvent.click(dialog.getByRole('button', { name: '关联选中（1）' }));
+    expect((await screen.findByRole('link', { name: note.question })).getAttribute('href')).toContain('&para=0');
+    page.unmount();
+    note.answer = note.answer.replace('Q1', 'Q2');
+    localStorage.setItem('clair_knowledge_base', JSON.stringify([note]));
+    await useThesisStore.persist.rehydrate();
+    expect(useThesisStore.getState().cards[0].research[0].locator).toEqual({
+      paragraph: 0, excerpt: '原始公告', sourceParagraph: raw,
+    });
+    renderPanel();
+    expect(screen.getByRole('link', { name: note.question }).getAttribute('href')).toBe('/knowledge?note=' + note.id);
+    expect(screen.getByText(/不高亮/)).toBeTruthy();
   });
 
   it('来源笔记被删除后不再渲染死链，保留标题、元数据、摘要并标注已失效', async () => {

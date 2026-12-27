@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
@@ -14,9 +13,15 @@ import {
   RESEARCH_ARCHIVE_VERSION,
   applyResearchArchiveImport,
   exportResearchArchive,
+  mergeArchivePreview,
   previewResearchArchiveImport,
 } from '../utils/researchArchive';
+import { noteExcerpt, resolveNoteTarget } from '../utils/noteParagraphs';
+import KnowledgeBase from '../pages/KnowledgeBase';
 import ThesisListView from '../components/Research/ThesisListView';
+
+// 档案和笔记定位均只依赖本机数据，阻止列表加载外部行情。
+vi.mock('../hooks/useThesisPrices', () => ({ useThesisPrices: () => ({}) }));
 
 async function login(id: string) {
   await act(async () => {
@@ -422,5 +427,421 @@ describe('M2 · 个人研究档案导出/导入（10 条合成记录全链路）
     });
     expect(screen.queryByText('已失效')).toBeNull();
     expect(getEntries()).toHaveLength(2);
+  });
+});
+
+describe('档案回链按合并后的笔记核验段落', () => {
+  const excerpt = '目标签注，原始披露为零。';
+  const original = '导入的第一段。\n\n' + excerpt;
+  const other = '本机第一段。\n\n无关的本机段落。';
+  function sample() {
+    const { cards: [card], notes: [note] } = buildTenSyntheticRecords();
+    card.research[0].locator = { paragraph: 1, excerpt };
+    card.valuation.buy = 0;
+    card.evidence[0].rawValue = 0;
+    note.answer = original;
+    const json = JSON.stringify({
+      format: RESEARCH_ARCHIVE_FORMAT, formatVersion: 1, localOnly: true,
+      exportedAt: card.updatedAt, cards: [card], notes: [note],
+    });
+    return { card, note, json };
+  }
+
+  function openArchive() {
+    return render(<MemoryRouter initialEntries={['/knowledge?tab=theses']}><KnowledgeBase /></MemoryRouter>);
+  }
+
+  it.each([
+    ['同 ID 内容不同', other, null, '原段内容与摘要不符'],
+    ['移位', '新增段。\n' + original, 2, '已移至第 3 段'],
+    ['重复', excerpt + '\n其他段。\n' + excerpt, null, '多段与摘要相符'],
+    ['越界', '只剩一段。', null, '原段号超出范围'],
+    ['一致', original, 1, ''],
+  ] as const)('%s，默认保留本机，重载后从观点卡进入实际笔记核对高亮', async (_, answer, para, notice) => {
+    const { card, note, json } = sample();
+    const local = { ...note, answer };
+    localStorage.setItem('clair_knowledge_base', JSON.stringify([local]));
+    const preview = previewResearchArchiveImport(json);
+    expect(preview.brokenLinks).toEqual([]);
+    expect(preview.paragraphNotices).toHaveLength(notice ? 1 : 0);
+    if (notice) expect(preview.paragraphNotices[0].notice).toContain(notice);
+    const result = await applyResearchArchiveImport(preview);
+    expect(result.paragraphNotices).toEqual(preview.paragraphNotices);
+    await useThesisStore.persist.rehydrate();
+    const page = openArchive();
+    const link = await screen.findByRole('link', { name: note.question });
+    const base = '/knowledge?note=' + note.id;
+    expect(link.getAttribute('href')).toBe(para === null ? base : base + '&para=' + para);
+    expect(page.container.textContent).toContain(excerpt);
+    if (notice) expect(page.container.textContent).toContain(notice);
+    fireEvent.click(link);
+    await waitFor(() => expect(page.container.querySelector('[data-note-paragraph]')).toBeTruthy());
+    const highlighted = Array.from(page.container.querySelectorAll('[data-highlight="true"]'), el => el.textContent);
+    expect(highlighted).toEqual(para === null ? [] : [excerpt]);
+    const exported = exportResearchArchive();
+    expect(exported.bundle.formatVersion).toBe(1);
+    expect(exported.bundle.cards).toEqual([card]);
+    expect(exported.bundle.notes).toEqual([local]);
+    expect(previewResearchArchiveImport(exported.json).paragraphNotices).toEqual(preview.paragraphNotices);
+  });
+
+  it('冲突选择实时更新预览，明确覆盖后才恢复原定位，期间本机原件未改', async () => {
+    const { note, card, json } = sample();
+    const local = { ...note, answer: other };
+    localStorage.setItem('clair_knowledge_base', JSON.stringify([local]));
+    openArchive();
+    fireEvent.change(screen.getByLabelText('选择研究档案文件'), { target: { files: [{ size: json.length, text: async () => json }] } });
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getByText(/原段内容与摘要不符/)).toBeTruthy();
+    expect(dialog.getByText('「' + excerpt + '」')).toBeTruthy();
+    fireEvent.click(dialog.getByText('用导入覆盖'));
+    expect(dialog.queryByText(/原段内容与摘要不符/)).toBeNull();
+    fireEvent.click(dialog.getByText('保留本机'));
+    expect(dialog.getByText(/原段内容与摘要不符/)).toBeTruthy();
+    expect(getEntries()).toEqual([local]);
+    expect(useThesisStore.getState().cards).toEqual([]);
+    fireEvent.click(dialog.getByText('用导入覆盖'));
+    fireEvent.click(dialog.getByRole('button', { name: '确认导入本机' }));
+    const link = await screen.findByRole('link', { name: note.question });
+    expect(link.getAttribute('href')).toBe('/knowledge?note=' + note.id + '&para=1');
+    expect(exportResearchArchive().bundle).toMatchObject({ cards: [card], notes: [note] });
+  });
+
+  it('手写短摘要只出现在原段中间或末尾时不把它当作整段匹配', async () => {
+    const { cards, notes } = buildTenSyntheticRecords();
+    const card = cards[0];
+    const note = notes[0];
+    const preview = previewResearchArchiveImport(JSON.stringify({
+      format: RESEARCH_ARCHIVE_FORMAT, formatVersion: 1, cards: [card], notes: [note],
+    }));
+    expect(preview.brokenLinks).toEqual([]);
+    expect(preview.paragraphNotices[0]).toMatchObject({ noteId: note.id, excerpt: card.research[0].locator?.excerpt });
+    await applyResearchArchiveImport(preview);
+    openArchive();
+    expect(screen.getByRole('link', { name: note.question }).getAttribute('href')).toBe('/knowledge?note=' + note.id);
+    expect(screen.getByText(/不高亮/)).toBeTruthy();
+  });
+
+  it('按最终保留的卡和笔记核验，两类冲突可分别选择，换号后仍只读自己的笔记', async () => {
+    const { note, card, json } = sample();
+    const local = { ...note, answer: other };
+    const oldCard = structuredClone(card);
+    oldCard.research[0].locator = { paragraph: 0, excerpt: '本机第一段。' };
+    await login('localA');
+    seedAccount('localA', [oldCard], [local]);
+    const preview = previewResearchArchiveImport(json);
+    const replaceCard = { [preview.cardConflicts[0].key]: 'replace' } as const;
+    const replaceNote = { [preview.noteConflicts[0].key]: 'replace' } as const;
+    expect(preview.paragraphNotices).toEqual([]);
+    expect(mergeArchivePreview(preview, replaceNote).result.paragraphNotices).toHaveLength(1);
+    expect(mergeArchivePreview(preview, replaceCard).result.paragraphNotices).toHaveLength(1);
+    expect(mergeArchivePreview(preview, { ...replaceCard, ...replaceNote }).result.paragraphNotices).toEqual([]);
+    await applyResearchArchiveImport(preview, replaceCard);
+    await login('localB');
+    await applyResearchArchiveImport(previewResearchArchiveImport(json));
+    const pageB = openArchive();
+    expect(screen.getByRole('link', { name: note.question }).getAttribute('href')).toContain('&para=1');
+    expect(exportResearchArchive().bundle.notes).toEqual([note]);
+    pageB.unmount();
+    await login('localA');
+    openArchive();
+    expect(screen.getByRole('link', { name: note.question }).getAttribute('href')).toBe('/knowledge?note=' + note.id);
+    expect(exportResearchArchive().bundle.notes).toEqual([local]);
+    expect(exportResearchArchive().bundle.cards).toEqual([card]);
+  });
+
+  it('回链渲染后原文发生变化，点击不能沿旧段号进入笔记', async () => {
+    const { note, json } = sample();
+    await applyResearchArchiveImport(previewResearchArchiveImport(json));
+    const page = openArchive();
+    const link = screen.getByRole('link', { name: note.question });
+    expect(link.getAttribute('href')).toContain('&para=1');
+    localStorage.setItem('clair_knowledge_base', JSON.stringify([{ ...note, answer: other }]));
+    fireEvent.click(link);
+    expect(await screen.findByText(/原段内容与摘要不符/)).toBeTruthy();
+    expect(page.container.querySelector('[data-highlight="true"]')).toBeNull();
+    expect(screen.getByRole('link', { name: note.question }).getAttribute('href')).toBe('/knowledge?note=' + note.id);
+  });
+
+  it('无段落地标的旧记录和真正缺失的笔记分别处理，补回原件即可恢复整篇链接', async () => {
+    const { note, card } = sample();
+    delete card.research[0].locator;
+    const json = JSON.stringify({ format: RESEARCH_ARCHIVE_FORMAT, formatVersion: 1, cards: [card], notes: [] });
+    const preview = previewResearchArchiveImport(json);
+    expect(preview.brokenLinks).toHaveLength(1);
+    expect(preview.paragraphNotices).toEqual([]);
+    await applyResearchArchiveImport(preview);
+    const page = openArchive();
+    expect(screen.getByText('已失效')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: note.question })).toBeNull();
+    await act(async () => {
+      await applyResearchArchiveImport(previewResearchArchiveImport(JSON.stringify({
+        format: RESEARCH_ARCHIVE_FORMAT, formatVersion: 1, cards: [], notes: [note],
+      })));
+    });
+    const link = await screen.findByRole('link', { name: note.question });
+    expect(link.getAttribute('href')).toBe('/knowledge?note=' + note.id);
+    fireEvent.click(link);
+    await waitFor(() => expect(page.container.querySelector('[data-note-paragraph]')).toBeTruthy());
+    expect(page.container.querySelector('[data-highlight="true"]')).toBeNull();
+    expect(exportResearchArchive().bundle.cards).toEqual([card]);
+  });
+
+  const prefix = '甲公司本期经营情况与上年同期比较，'.repeat(5);
+  const collisions = [
+    ['截断', prefix + '净现金流为正。', prefix + '净现金流为负。'],
+    ['链接', '[原始公告](https://example.invalid/2026/Q1)', '[原始公告](https://example.invalid/2026/Q2)'],
+  ] as const;
+
+  function collisionSample(source: string, retained: string) {
+    const { card, note } = sample();
+    const locator = { paragraph: 1, excerpt: noteExcerpt(source) };
+    expect(noteExcerpt(retained)).toBe(locator.excerpt);
+    expect(source).not.toBe(retained);
+    card.research[0].locator = locator;
+    note.answer = '第一段。\n\n' + source;
+    const local = { ...note, answer: '第一段。\n\n' + retained };
+    localStorage.setItem('clair_knowledge_base', JSON.stringify([local]));
+    const json = JSON.stringify({ format: RESEARCH_ARCHIVE_FORMAT, formatVersion: 1, cards: [card], notes: [note] });
+    return { card, local, note, locator, json };
+  }
+
+  it.each(collisions)('%s碰撞，保留本机不误指，明确覆盖才能核对，预览不改原件', async (_, source, retained) => {
+    const { card, local, note, locator, json } = collisionSample(source, retained);
+    const preview = previewResearchArchiveImport(json);
+    const before = JSON.stringify(preview);
+    const replace = { [preview.noteConflicts[0].key]: 'replace' } as const;
+    const keep = mergeArchivePreview(preview);
+    const overwrite = mergeArchivePreview(preview, replace);
+    expect(keep.mergedNotes).toEqual([local]);
+    expect(overwrite.mergedNotes).toEqual([note]);
+    expect(resolveNoteTarget(local.answer, keep.mergedCards[0].research[0].locator).kind).toBe('unverified');
+    expect(keep.result.paragraphNotices).toHaveLength(1);
+    expect(keep.mergedCards[0].research[0].locator).toMatchObject(locator);
+    expect(overwrite.result.paragraphNotices).toEqual([]);
+    expect(resolveNoteTarget(note.answer, overwrite.mergedCards[0].research[0].locator)).toEqual({ kind: 'exact', paragraph: 1 });
+    expect(JSON.stringify(preview)).toBe(before);
+    expect(preview.addedCards).toEqual([card]);
+    expect(getEntries()).toEqual([local]);
+
+    await applyResearchArchiveImport(preview);
+    await useThesisStore.persist.rehydrate();
+    const page = openArchive();
+    const link = screen.getByRole('link', { name: note.question });
+    expect(link.getAttribute('href')).toBe('/knowledge?note=' + note.id);
+    expect(page.container.textContent).toContain(locator.excerpt);
+    expect(page.container.textContent).toContain('不高亮');
+    fireEvent.click(link);
+    await waitFor(() => expect(page.container.querySelector('[data-note-paragraph]')).toBeTruthy());
+    expect(page.container.querySelector('[data-highlight="true"]')).toBeNull();
+    page.unmount();
+    const exported = exportResearchArchive();
+    expect(exported.bundle.notes).toEqual([local]);
+    expect(exported.bundle.cards[0]).toMatchObject(card);
+    expect(exported.bundle.cards[0].revisions).toEqual(card.revisions);
+    await login('blankCollision');
+    const again = previewResearchArchiveImport(exported.json);
+    expect(again.paragraphNotices).toHaveLength(1);
+    await applyResearchArchiveImport(again);
+    expect(exportResearchArchive().bundle.cards).toEqual(exported.bundle.cards);
+    openArchive();
+    expect(screen.getByRole('link', { name: note.question }).getAttribute('href')).not.toContain('para=');
+  });
+
+  it('同名链接被换成纯文本也不能洗掉冲突，重导后仍需核实', async () => {
+    const [, source, retained] = collisions[1];
+    const { json, locator } = collisionSample(source, retained);
+    await applyResearchArchiveImport(previewResearchArchiveImport(json));
+    const exported = exportResearchArchive();
+    expect(exported.json).not.toContain(source);
+    const saved = exported.bundle.cards[0].research[0].locator;
+    expect(saved).toEqual({ ...locator, sourceParagraph: null });
+    expect(resolveNoteTarget('第一段。\n' + locator.excerpt, saved).kind).toBe('unverified');
+    await login('plainText');
+    const local = { ...exported.bundle.notes[0], answer: '第一段。\n' + locator.excerpt };
+    seedAccount('plainText', [], [local]);
+    const preview = previewResearchArchiveImport(exported.json);
+    expect(preview.paragraphNotices).toHaveLength(1);
+    await applyResearchArchiveImport(preview);
+    expect(exportResearchArchive().bundle.cards).toEqual(exported.bundle.cards);
+  });
+
+  it('原段号不符、重复摘要或已保存的原段不符时，覆盖笔记也不能自动重绑', () => {
+    const [, source, retained] = collisions[1];
+    const { json } = collisionSample(source, retained);
+    for (const [answer, saved] of [
+      [source + '\n其他段。', undefined],
+      [source + '\n' + retained, undefined],
+      ['第一段。\n' + source, retained],
+    ] as const) {
+      const bundle = JSON.parse(json);
+      bundle.notes[0].answer = answer;
+      bundle.cards[0].research[0].locator.sourceParagraph = saved;
+      const preview = previewResearchArchiveImport(JSON.stringify(bundle));
+      const merged = mergeArchivePreview(preview, { [preview.noteConflicts[0].key]: 'replace' });
+      expect(merged.result.paragraphNotices).toHaveLength(1);
+      expect(resolveNoteTarget(answer, merged.mergedCards[0].research[0].locator).kind).toBe('unverified');
+    }
+    const malformed = JSON.parse(json);
+    malformed.cards[0].research[0].locator.sourceParagraph = 0;
+    expect(() => previewResearchArchiveImport(JSON.stringify(malformed))).toThrow(/非法段落定位/);
+  });
+
+  it.each(collisions)('%s碰撞，弹窗取消零写入，确认覆盖后可重载、重导并识别后续异文', async (_, source, retained) => {
+    const { json, card, note, local } = collisionSample(source, retained);
+    const page = openArchive();
+    const choose = async () => {
+      fireEvent.change(screen.getByLabelText('选择研究档案文件'), { target: { files: [{ size: json.length, text: async () => json }] } });
+      const dialog = within(await screen.findByRole('dialog'));
+      expect(await dialog.findByText(/不高亮/)).toBeTruthy();
+      expect(dialog.getByText(/对照本机和导入原文/).parentElement?.textContent).toContain(source);
+      expect(dialog.getByText(/对照本机和导入原文/).parentElement?.textContent).toContain(retained);
+      fireEvent.click(dialog.getByText('用导入覆盖'));
+      expect(dialog.queryByText(/不高亮/)).toBeNull();
+      return dialog;
+    };
+    const before = [localStorage.getItem('clair-thesis-cards-v1'), localStorage.getItem('clair_knowledge_base')];
+    const writes = vi.spyOn(localStorage, 'setItem');
+    fireEvent.click((await choose()).getByRole('button', { name: /取.*消/ }));
+    expect(writes.mock.calls.filter(([key]) => key === 'clair-thesis-cards-v1' || key === 'clair_knowledge_base')).toEqual([]);
+    writes.mockRestore();
+    expect([localStorage.getItem('clair-thesis-cards-v1'), localStorage.getItem('clair_knowledge_base')]).toEqual(before);
+    fireEvent.click((await choose()).getByRole('button', { name: '确认导入本机' }));
+    const link = await screen.findByRole('link', { name: note.question });
+    expect(link.getAttribute('href')).toContain('&para=1');
+    fireEvent.click(link);
+    await waitFor(() => expect(page.container.querySelector('[data-highlight="true"]')).toBeTruthy());
+    const highlighted = page.container.querySelector('[data-highlight="true"]')!;
+    expect(highlighted.textContent).toBe(source);
+    page.unmount();
+
+    await useThesisStore.persist.rehydrate();
+    const exported = exportResearchArchive();
+    expect(exported.bundle.notes).toEqual([note]);
+    expect(exported.bundle.cards[0]).toMatchObject(card);
+    const loc = exported.bundle.cards[0].research[0].locator;
+    expect(resolveNoteTarget(local.answer, loc).kind).toBe('unverified');
+    expect(resolveNoteTarget('新增。\n' + note.answer, loc)).toMatchObject({ kind: 'moved', paragraph: 2 });
+    expect(resolveNoteTarget(note.answer + '\n' + source, loc).kind).toBe('unverified');
+    await login('blankReplace');
+    const again = previewResearchArchiveImport(exported.json);
+    expect(again.paragraphNotices).toEqual([]);
+    await applyResearchArchiveImport(again);
+    expect(exportResearchArchive().bundle.cards).toEqual(exported.bundle.cards);
+    openArchive();
+    expect(screen.getByRole('link', { name: note.question }).getAttribute('href')).toContain('&para=1');
+  });
+
+  async function seedReverse(source: string, proof?: string | null) {
+    const { card, note } = sample();
+    const locator = { paragraph: 1, excerpt: noteExcerpt(source), ...(proof !== undefined ? { sourceParagraph: proof } : {}) };
+    card.research[0].locator = locator;
+    card.revisions[1].previous!.evidence = structuredClone(card.evidence);
+    note.answer = '首段。\n\n' + source;
+    const full = { format: RESEARCH_ARCHIVE_FORMAT, formatVersion: 1, cards: [card], notes: [note] };
+    await applyResearchArchiveImport(previewResearchArchiveImport(JSON.stringify(full)));
+    const update = (body: string, cards: ThesisCard[] = []) => JSON.stringify({
+      ...full, cards, notes: [{ ...note, answer: '替换首段。\n\n' + body }],
+    });
+    return { card, locator, note, update };
+  }
+
+  it.each(collisions)('反向%s碰撞，仅导入笔记不能把纯摘要认成旧卡原文，重载及再导入保留保护', async (_, source) => {
+    const { card, locator, note, update } = await seedReverse(source);
+    const json = update(locator.excerpt);
+    const preview = previewResearchArchiveImport(json);
+    const choices = { [preview.noteConflicts[0].key]: 'replace' } as const;
+    const before = JSON.stringify(preview);
+    const merged = mergeArchivePreview(preview, choices);
+    expect(resolveNoteTarget(merged.mergedNotes[0].answer, merged.mergedCards[0].research[0].locator).kind).toBe('unverified');
+    expect(merged.result.paragraphNotices[0]).toMatchObject({ excerpt: locator.excerpt, notice: expect.stringContaining('不高亮') });
+    expect(JSON.stringify(preview)).toBe(before);
+    expect(mergeArchivePreview(preview).mergedCards).toEqual([card]);
+    expect(exportResearchArchive().bundle.notes).toEqual([note]);
+
+    const result = await applyResearchArchiveImport(preview, choices);
+    expect(result).toEqual(merged.result);
+    expect(result).toMatchObject({ replacedNotes: 1, addedCards: 0, replacedCards: 0 });
+    const protectedCard = structuredClone(card);
+    Object.assign(protectedCard.research[0].locator!, { sourceParagraph: null });
+    expect(useThesisStore.getState().cards).toEqual([protectedCard]);
+    await useThesisStore.persist.rehydrate();
+    const exported = exportResearchArchive();
+    expect(exported.bundle.cards).toEqual([protectedCard]);
+    expect(exported.bundle.notes).toEqual(JSON.parse(json).notes);
+    expect(exported.json).not.toContain(source);
+    expect(exported.bundle.cards[0].revisions[1].previous?.evidence[0].rawValue).toBe(0);
+    await login('newOwner');
+    const again = previewResearchArchiveImport(exported.json);
+    expect(again.paragraphNotices).toEqual(result.paragraphNotices);
+    await applyResearchArchiveImport(again);
+    expect(exportResearchArchive().bundle.cards).toEqual([protectedCard]);
+    const page = openArchive();
+    const link = screen.getByRole('link', { name: note.question });
+    expect(link.getAttribute('href')).toBe('/knowledge?note=' + note.id);
+    expect(page.container.textContent).toContain('不高亮');
+    fireEvent.click(link);
+    await waitFor(() => expect(page.container.querySelector('[data-note-paragraph]')).toBeTruthy());
+    expect(page.container.querySelector('[data-highlight="true"]')).toBeNull();
+  });
+
+  it('反向替换同时含冲突卡或重复卡，保留的卡只依赖替换前原件', async () => {
+    const { card, locator, update } = await seedReverse(collisions[1][1]);
+    for (const incoming of [card, { ...card, thesis: '另一版观点' }]) {
+      const preview = previewResearchArchiveImport(update(locator.excerpt, [incoming]));
+      const replaceNote = { [preview.noteConflicts[0].key]: 'replace' } as const;
+      const keep = mergeArchivePreview(preview, replaceNote);
+      expect(keep.result).toMatchObject({ skippedCards: 1, replacedCards: 0, replacedNotes: 1 });
+      expect(keep.mergedCards[0].research[0].locator).toEqual({ ...locator, sourceParagraph: null });
+      expect(keep.mergedCards[0].thesis).toBe(card.thesis);
+      if (preview.cardConflicts.length) {
+        const both = mergeArchivePreview(preview, { ...replaceNote, [preview.cardConflicts[0].key]: 'replace' });
+        expect(both.mergedCards).toEqual([incoming]);
+        expect(both.result.paragraphNotices).toEqual([]);
+      }
+    }
+  });
+
+  it.each([
+    ['短原文', '原始公告', undefined, '原始公告', 'exact', 1],
+    ['短原文移位', '原始公告', undefined, '新段。\n原始公告', 'moved', 2],
+    ['完整快照移位', collisions[1][1], collisions[1][1], '新段。\n' + collisions[1][1], 'moved', 2],
+    ['快照不符', collisions[1][1], collisions[1][1], '原始公告', 'unverified', undefined],
+    ['既有保护', '原始公告', null, '原始公告', 'unverified', undefined],
+  ] as const)('反向替换保留%s，不改写定位或卡片', async (_, source, proof, body, kind, para) => {
+    const { card, update } = await seedReverse(source, proof);
+    const preview = previewResearchArchiveImport(update(body));
+    const writes = vi.spyOn(localStorage, 'setItem');
+    await applyResearchArchiveImport(preview, { [preview.noteConflicts[0].key]: 'replace' });
+    expect(writes.mock.calls.map(([key]) => key)).toEqual([preview.noteKey]);
+    const { cards, notes } = exportResearchArchive().bundle;
+    expect(cards).toEqual([card]);
+    const target = resolveNoteTarget(notes[0].answer, cards[0].research[0].locator);
+    expect(target.kind).toBe(kind);
+    expect(target.paragraph).toBe(para);
+  });
+
+  it('反向替换取消不写入，确认时保护标记写入失败回滚笔记和旧卡', async () => {
+    const { card, locator, note, update } = await seedReverse(collisions[1][1]);
+    const json = update(locator.excerpt);
+    const page = openArchive();
+    const writes = vi.spyOn(localStorage, 'setItem');
+    fireEvent.change(screen.getByLabelText('选择研究档案文件'), { target: { files: [{ size: json.length, text: async () => json }] } });
+    const dialog = within(await screen.findByRole('dialog'));
+    fireEvent.click(dialog.getByText('用导入覆盖'));
+    expect(dialog.getByText(/不高亮/)).toBeTruthy();
+    fireEvent.click(dialog.getByRole('button', { name: /取.*消/ }));
+    expect(writes).not.toHaveBeenCalled();
+    writes.mockRestore();
+    page.unmount();
+    const preview = previewResearchArchiveImport(json);
+    const original = localStorage.setItem;
+    vi.spyOn(localStorage, 'setItem').mockImplementation((key, value) => {
+      if (key === preview.cardKey && value !== preview.rawCards) throw new Error('QuotaExceededError');
+      original(key, value);
+    });
+    await expect(applyResearchArchiveImport(preview, { [preview.noteConflicts[0].key]: 'replace' })).rejects.toThrow(/QuotaExceeded/);
+    expect(exportResearchArchive().bundle).toMatchObject({ cards: [card], notes: [note] });
+    expect(useThesisStore.getState().cards).toEqual([card]);
   });
 });

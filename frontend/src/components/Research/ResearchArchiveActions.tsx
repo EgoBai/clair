@@ -80,8 +80,11 @@ export const ResearchArchiveActions: React.FC = () => {
         `观点卡：新增 ${result.addedCards}、覆盖 ${result.replacedCards}、跳过 ${result.skippedCards}`,
         `笔记：新增 ${result.addedNotes}、覆盖 ${result.replacedNotes}、跳过 ${result.skippedNotes}`,
       ];
-      if (result.brokenLinks.length > 0) {
-        message.warning(`已导入本机（${parts.join('；')}）；仍有 ${result.brokenLinks.length} 条关联笔记未找到原文`);
+      const notices = [];
+      if (result.brokenLinks.length) notices.push(`${result.brokenLinks.length} 条关联笔记未找到原文`);
+      if (result.paragraphNotices.length) notices.push(`${result.paragraphNotices.length} 条段落定位有变化，请查看观点卡提示`);
+      if (notices.length) {
+        message.warning(`已导入本机（${parts.join('；')}）；${notices.join('；')}`);
       } else {
         message.success(`已导入本机（${parts.join('；')}）`);
       }
@@ -167,6 +170,25 @@ export const ResearchArchiveActions: React.FC = () => {
               />
             )}
 
+            {merged.result.paragraphNotices.length > 0 && (
+              <Alert
+                type="warning"
+                showIcon
+                message={`按当前选择，有 ${merged.result.paragraphNotices.length} 条段落定位需核对，保留原始摘要和段号`}
+                description={(
+                  <div style={{ maxHeight: 160, overflowY: 'auto', overflowWrap: 'anywhere' }}>
+                    {merged.result.paragraphNotices.map((item, index) => (
+                      <div key={index} style={{ marginBottom: 6 }}>
+                        <div>{item.cardName} → {item.title}（{item.noteId}）</div>
+                        {item.excerpt && <div>「{item.excerpt}」</div>}
+                        <div>{item.notice}</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              />
+            )}
+
             {(preview.cardConflicts.length > 0 || preview.noteConflicts.length > 0) && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10, maxHeight: 320, overflowY: 'auto' }}>
                 {preview.cardConflicts.map((item) => (
@@ -218,6 +240,22 @@ export const ResearchArchiveActions: React.FC = () => {
                       <Text strong>{item.title}</Text>
                       <Text type="secondary" style={{ fontSize: 12 }}>同 ID 内容不同（{item.id}）</Text>
                     </Space>
+                    {item.existing.answer !== item.incoming.answer && (
+                      <details style={{ marginBottom: 8, fontSize: 12, overflowWrap: 'anywhere' }}>
+                        <summary style={{ cursor: 'pointer' }}>对照本机和导入原文（含链接地址）</summary>
+                        <div style={{ whiteSpace: 'pre-wrap', maxHeight: 160, overflowY: 'auto' }}>
+                          <strong>本机</strong>
+                          <div>{item.existing.answer}</div>
+                          <strong>导入</strong>
+                          <div>{item.incoming.answer}</div>
+                        </div>
+                      </details>
+                    )}
+                    {decisions[item.key] === 'replace' && item.existing.answer !== item.incoming.answer && (
+                      <div style={{ marginBottom: 8, fontSize: 12 }}>
+                        确认覆盖将采用导入原文。随附观点卡的旧摘要若唯一匹配原段号，将按该段原文定位。
+                      </div>
+                    )}
                     <Radio.Group
                       size="small"
                       value={decisions[item.key] ?? 'skip'}
