@@ -11,8 +11,7 @@
  * 说明（技术债 T1 修复）:
  * - 实际布局使用自定义 class `.app-layout` / `.app-content`(main) / `.content-wrapper`,
  *   并非 Ant Design 的 `.ant-layout-content` / `.ant-layout-sider`，已全部替换为 `.app-content`。
- * - 全局搜索 `GlobalSearch` 当前未挂载到任何页面，相关用例以"存在性守卫"方式放宽：
- *   若搜索输入存在则执行交互断言，否则仅验证页面可正常加载（保持覆盖意图，不误报）。
+ * - 首页布局挂载全局搜索。快捷键用例等待输入框可用，再验证首次按键能将焦点移入。
  */
 
 import { test, expect } from '@playwright/test';
@@ -68,15 +67,14 @@ test.describe('股票搜索', () => {
 
   test('应该支持键盘快捷键聚焦搜索', async ({ page }) => {
     await page.goto('/');
-    // 快捷键处理同时支持 Ctrl/Cmd+K，桌面 Chromium 用 Control+k 即可触发
+    // 页面 load 时 React 可能尚未挂载搜索框。只在可交互后按一次快捷键。
+    const searchInput = page.locator('[data-search-input]');
+    await expect(searchInput).toHaveCount(1);
+    await expect(searchInput).toBeVisible();
+    await expect(searchInput).toBeEditable();
+    await expect(searchInput).not.toBeFocused();
     await page.keyboard.press('Control+k');
-    const searchInput = page.locator('[data-search-input]').first();
-    if (await searchInput.count() > 0) {
-      await expect(searchInput).toBeFocused();
-    } else {
-      // 全局搜索未挂载，仅验证快捷键不报错且页面可用
-      await expect(page.locator('.app-content')).toBeVisible();
-    }
+    await expect(searchInput).toBeFocused();
   });
 });
 
