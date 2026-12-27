@@ -7,6 +7,7 @@ const h = vi.hoisted(() => ({
   quoteDay: '2026-12-18',
   matched: '2',
   universe: '2',
+  roeCount: '1',
   forcedEmpty: false,
   whereCalls: [] as Array<{ col: string; rest: unknown[] }>,
   orderCalls: [] as string[],
@@ -52,7 +53,7 @@ vi.mock('../db/dbFactory', () => {
       clearSelect: () => query,
       clearOrder: () => query,
       count: () => query,
-      first: async () => ({ total: '1', universe: h.universe, roe: '1', batch: 'test' }),
+      first: async () => ({ total: '1', universe: h.universe, roe: h.roeCount, batch: 'test' }),
       orderBy: (column: unknown) => {
         h.orderCalls.push(String(column));
         return query;
@@ -107,6 +108,7 @@ beforeEach(() => {
   h.quoteDay = '2026-12-18';
   h.matched = '2';
   h.universe = '2';
+  h.roeCount = '1';
   h.forcedEmpty = false;
   h.whereCalls = [];
   h.orderCalls = [];
@@ -149,15 +151,19 @@ describe('选股器基本面双时钟门控', () => {
     expect(response.body.unavailableReason).toContain('2026-12-16');
   });
 
-  it('行情与基本面同日时保留 real 条件筛选', async () => {
+  it.each([['1', 'partial'], ['2', 'real']])('同日证据 2/2，ROE 有效值 %s/2，应返回 %s 并执行筛选', async (count, source) => {
     h.snapshotDay = '2026-12-18';
+    h.roeCount = count;
 
     const response = await request(makeApp()).post('/api/screener/filter').send({
       conditions: [{ field: 'roe', operator: 'gt', value: 10 }],
     });
 
     expect(response.status).toBe(200);
-    expect(response.body.dataSource).toBe('real');
+    expect(response.body.dataSource).toBe(source);
+    expect(response.body.data.dataSource).toBe(source);
+    expect(response.body.data.coverage).toMatchObject({ universe: 2, valid: { roe: Number(count) } });
+    expect(response.body.data.fundamentalFreshness.fundamentalsStatus).toBe('aligned');
     expect(response.body.data.unsupportedFields).toEqual([]);
     expect(h.forcedEmpty).toBe(false);
     expect(h.whereCalls.some((call) => call.col === 'f.roe')).toBe(true);

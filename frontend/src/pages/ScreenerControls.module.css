@@ -1,0 +1,109 @@
+/* 根据侧栏内的可用宽度排版，始终让两组输入与各自按钮同行。 */
+.toolbar {
+  container-type: inline-size;
+  margin-bottom: 16px;
+}
+
+.layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+}
+
+.summary, .search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.query, .summary {
+  grid-column: 1 / -1;
+}
+
+.query {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.examples {
+  grid-column: 2 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 0.5em;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.summary {
+  flex-wrap: wrap;
+}
+
+/* 窄屏上把可换行的状态放在两组操作之后，避免多行标签把搜索框挤到底栏下。 */
+@container (width < 28rem) {
+  .summary { grid-row: 3; }
+}
+
+.summary > span {
+  margin-inline-end: 0;
+  white-space: nowrap;
+}
+
+.layout button {
+  flex: none;
+  min-height: 44px !important;
+}
+
+.layout input {
+  flex: 1;
+  min-width: 0;
+  height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-default);
+  border-radius: 8px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-size: 14px;
+}
+
+.layout input::placeholder {
+  color: var(--text-secondary);
+}
+
+.layout :is(input, button):focus-visible {
+  outline: 2px solid var(--accent-solid);
+  outline-offset: 2px;
+}
+
+/* 从页首 Tab 到此处时，给吸顶搜索栏、底栏及悬浮助手留出滚动空间。 */
+@media (max-width: 768px) {
+  .layout :is(input, button) {
+    scroll-margin-block-start: calc(var(--safe-area-top) + var(--search-row-height, 0px) + 4rem);
+    scroll-margin-block-end: calc(var(--safe-area-bottom) + var(--tab-bar-height) + 5rem);
+  }
+}
+
+.search kbd {
+  padding: 1px 5px;
+  border: 1px solid var(--border-default);
+  border-radius: 4px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+@container (min-width: 28rem) {
+  .layout { grid-template-columns: minmax(0, 1fr) 12rem auto; }
+  .summary { grid-column: auto; }
+}
+
+@container (min-width: 50rem) {
+  .layout {
+    grid-template-columns: minmax(20rem, 1fr) auto 12rem auto;
+    align-items: start;
+  }
+  .query { grid-column: auto; }
+  .summary { min-height: 44px; }
+}

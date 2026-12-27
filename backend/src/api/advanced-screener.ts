@@ -16,14 +16,15 @@ import { Request, Response, Router } from 'express';
 import { Knex } from 'knex';
 import { db, isMemoryMode } from '../db/dbFactory';
 import { FabricatedDataRefusedError } from '../db/FabricatedDataRefusedError';
-import { coverageFor, evidenceColumns, fundamentalJoin, withSnapshot } from '../utils/fundamentalEvidence';
+import { applyFieldCoverage, screeningColumns, screeningQuote, screeningQuoteJoin, coverageFor, evidenceColumns, fundamentalJoin, withSnapshot } from '../utils/fundamentalEvidence';
 import { fundamentalKeys, fundamentals } from '@shared/fundamentals';
+import { quoteNumber } from '../utils/quoteNumber';
 import { filterBy, marketCapYuan, screeningEvidence } from '../utils/screenerValues';
 import { catalogAuth, templateStore } from '../db/screenerTemplates';
 import { authMiddleware } from '../middleware/auth';
 import { validateBody, schemas } from '../middleware/validation';
 import { sendHonest, HonestDataSource } from '../utils/apiResponse';
-import { readFundamentalFreshness, type FundamentalFreshness } from '../services/fundamentalFreshness';
+import { readScreeningClock, describeScreeningClock } from '../services/fundamentalFreshness';
 
 const router = Router();
 
@@ -56,19 +57,24 @@ interface AdvancedScreenerRequest {
   page?: number;
   pageSize?: number;
   format?: 'json' | 'csv';
+  allowPriorSnapshot?: boolean;
 }
 
 interface MappedStock extends ReturnType<typeof screeningEvidence> {
+  screeningQuote?: ReturnType<typeof screeningQuote>;
+  fundamentalsAsOf?: string | null;
+  fundamentalsLagDays?: number | null;
   id: number;
   symbol: string;
   name: string;
   market: string;
   industry: string;
-  price: number;
-  changePercent: number;
-  volume: number;
-  turnover: number;
-  turnoverRate: number;
+  price: number | null;
+  changePercent: number | null;
+  volume: number | null;
+  turnover: number | null;
+  turnoverRate: number | null;
+  amplitude: number | null;
   peRatio: number | null;
   pbRatio: number | null;
   marketCap: number | null;
@@ -170,33 +176,6 @@ const FIELD_MAP: Record<string, string> = {
 
 function isFundamentalField(field: string): boolean {
   return FIELD_MAP[field]?.startsWith('f.') ?? false;
-}
-
-function hasUsableFundamentalClock(clock: FundamentalFreshness | null): boolean {
-  return Boolean(
-    clock &&
-    clock.quotesLatestDate &&
-    clock.fundamentalsAsOf &&
-    clock.quotesLatestDate === clock.fundamentalsAsOf &&
-    (clock.fundamentalsStatus === 'aligned' || clock.fundamentalsStatus === 'partial'),
-  );
-}
-
-function fundamentalClockReason(clock: FundamentalFreshness | null): string {
-  if (!clock) return '无法读取基本面快照日与行情最新日，基本面字段暂不可评估';
-  return `基本面快照日 ${clock.fundamentalsAsOf ?? '未知'} 与行情最新日 ${clock.quotesLatestDate ?? '未知'} 不一致或无法核验，相关字段已停用`;
-}
-
-function blockedFundamentalFields(
-  groups: ConditionGroup[],
-  clock: FundamentalFreshness | null,
-  requestedFields: string[] = [],
-): Set<string> {
-  if (!clock || hasUsableFundamentalClock(clock)) return new Set();
-  return new Set([
-    ...groups.flatMap((group) => (group.conditions ?? []).map((condition) => condition.field)),
-    ...requestedFields,
-  ].filter(isFundamentalField));
 }
 
 // ==================== 预设模板 (对标TradingView) ====================
@@ -395,7 +374,8 @@ const customTemplates = templateStore<CustomTemplate>('advanced-filters');
 
 interface AdvancedScreenerSchema {
   dq: Set<string>;       // daily_quotes 实际列
-  ti: Set<string> | null; // technical_indicators 实际列（表不存在时为 null）
+  ti: Set<string> | null; // 无法对齐证券及日期时不暴露指标列
+  tiDate: 'trade_date' | 'calc_date' | null;
   f: Set<string>;        // stock_fundamentals 实际列（表不存在/探测失败时为空集）
 }
 
@@ -416,13 +396,15 @@ function getAdvancedSchema(): Promise<AdvancedScreenerSchema> {
     const p = (async () => {
       const hasTi = await db.connection.schema.hasTable('technical_indicators');
       const dq = new Set(Object.keys(await db.connection('daily_quotes').columnInfo()));
-      const ti = hasTi
-        ? new Set(Object.keys(await db.connection('technical_indicators').columnInfo()))
-        : null;
+      const technical = hasTi ? await probeColumns('technical_indicators') : null;
+      // 001 迁移按 calc_date 唯一，其他版本为 trade_date。缺键时仅停用指标。
+      const tiDate: AdvancedScreenerSchema['tiDate'] = !technical?.has('stock_id') ? null
+        : technical.has('trade_date') ? 'trade_date' : technical.has('calc_date') ? 'calc_date' : null;
+      const ti = tiDate ? technical : null;
       // stock_fundamentals 是后建表（migrations/005_stock_fundamentals.sql）：不存在时
       // columnInfo 抛错 → f 为空集 → f.* 字段走「缺列诚实标注」，不静默忽略条件。
       const f = await probeColumns('stock_fundamentals');
-      return { dq, ti, f };
+      return { dq, ti, tiDate, f };
     })();
     p.catch(() => { schemaPromise = null; });
     schemaPromise = p;
@@ -477,7 +459,9 @@ function collectUnsupportedFields(
     }
   }
   for (const field of requestedFields) {
-    if (blockedFields.has(field) && !out.includes(field)) out.push(field);
+    const col = FIELD_MAP[field];
+    const missingIndicator = col?.startsWith('ti.') && !columnExists(col, schema);
+    if ((blockedFields.has(field) || missingIndicator) && !out.includes(field)) out.push(field);
   }
   return out;
 }
@@ -555,23 +539,24 @@ function applyCondition(
   return filterBy(query, dbField, cond);
 }
 
-function buildAdvancedQuery(schema: AdvancedScreenerSchema, connection: typeof db.connection) {
+function buildAdvancedQuery(
+  schema: AdvancedScreenerSchema,
+  connection: typeof db.connection,
+  priorDate: string | null = null,
+) {
   let query = connection
     .from('stocks as s')
-    .joinRaw(`
-      JOIN daily_quotes dq ON dq.stock_id = s.id
-       AND dq.trade_date = (SELECT MAX(trade_date) FROM daily_quotes)
-    `);
+    .joinRaw(screeningQuoteJoin(priorDate));
   // stock_fundamentals 表存在才 JOIN（缺失时 f.* 条件全部走缺列诚实标注，不会产生悬空列引用）
   if (hasFundamentalsTable(schema)) {
     query = query.joinRaw(fundamentalJoin);
+    if (priorDate) query = query.whereRaw('f.evidence_id IS NOT NULL');
   }
-  // technical_indicators 表在真实库中不存在时不 JOIN，ti.* 列不选取
-  if (schema.ti !== null) {
-    query = query.joinRaw(`
-      LEFT JOIN technical_indicators ti ON ti.stock_id = s.id
-      AND ti.trade_date = dq.trade_date
-    `);
+  // 两套建表使用不同日期列。固定 SQL，始终对齐筛选日 dq，不使用最新行情日。
+  if (schema.tiDate === 'trade_date') {
+    query = query.joinRaw('LEFT JOIN technical_indicators ti ON ti.stock_id = s.id AND ti.trade_date = dq.trade_date');
+  } else if (schema.tiDate === 'calc_date') {
+    query = query.joinRaw('LEFT JOIN technical_indicators ti ON ti.stock_id = s.id AND ti.calc_date = dq.trade_date');
   }
   return query.where('s.is_active', true);
 }
@@ -612,10 +597,10 @@ function applyGroups(
   return query;
 }
 
-/** 排序：f.* 列可为 NULL（基本面缺失），统一 NULLS LAST —— 避免 DESC 时 NULL 排到最前被当成「最高 ROE」 */
+/** 基本面和技术指标可能缺失，升序和降序都将缺失值排在有效值之后。 */
 function applySortOrder(query: Knex.QueryBuilder, dbField: string, order: string): Knex.QueryBuilder {
   const direction = order === 'asc' ? 'asc' : 'desc';
-  if (dbField.startsWith('f.') || dbField === 'dq.market_cap') {
+  if (dbField.startsWith('f.') || dbField.startsWith('ti.') || dbField === 'dq.market_cap') {
     // 用常量 SQL 字面量 + 标识符绑定（不走模板插值，避免 SQL 拼接门禁/注入面）
     const raw = direction === 'asc' ? '?? ASC NULLS LAST' : '?? DESC NULLS LAST';
     return query.orderByRaw(raw, [dbField]);
@@ -663,56 +648,58 @@ function selectColumns(schema: AdvancedScreenerSchema): string[] {
 }
 
 function mapStockRow(s: Record<string, string | null>): MappedStock {
-  const pf = (v: string | null) => { const x = parseFloat(String(v)); return Number.isFinite(x) ? x : 0; };
   const pi = (v: string | null) => { const x = parseFloat(String(v)); return Number.isFinite(x) ? Math.floor(x) : 0; };
-  const pn = (v: string | null) => { if (v === null || v === undefined) return null; const x = parseFloat(String(v)); return Number.isFinite(x) ? x : null; };
   return {
     id: pi(s.id),
     symbol: String(s.symbol || ''),
     name: String(s.name || ''),
     market: String(s.market || ''),
     industry: String(s.industry || ''),
-    price: pf(s.price),
-    changePercent: pf(s.change_percent),
-    volume: pf(s.volume),
-    turnover: pf(s.turnover),
-    turnoverRate: pf(s.turnover_rate),
-    peRatio: pn(s.pe_ratio),
-    pbRatio: pn(s.pb_ratio),
+    price: quoteNumber(s.price),
+    changePercent: quoteNumber(s.change_percent),
+    volume: quoteNumber(s.volume),
+    turnover: quoteNumber(s.turnover),
+    turnoverRate: quoteNumber(s.turnover_rate),
+    amplitude: quoteNumber(s.amplitude),
+    peRatio: quoteNumber(s.pe_ratio),
+    pbRatio: quoteNumber(s.pb_ratio),
     ...screeningEvidence(s),
     marketCap: marketCapYuan(s.market_cap),
-    circulatingMarketCap: pn(s.circulating_market_cap),
-    dividendYield: pn(s.dividend_yield),
-    roe: pn(s.roe),
-    roa: pn(s.roa),
-    debtToAssetRatio:pn(s.debt_to_equity),
-    eps: pn(s.eps), psRatio: pn(s.ps_ratio), debtToEquity: pn(s.debt_to_equity),
-    revenueGrowth: pn(s.revenue_growth),profitGrowth: pn(s.profit_growth),
-    floatShares: pn(s.float_shares),totalShares: pn(s.total_shares),
-    rsi: pn(s.rsi),
-    macd: pn(s.macd),
-    macdSignal: pn(s.macd_signal),
-    macdHistogram: pn(s.macd_histogram),
-    kdjK: pn(s.kdj_k),
-    kdjD: pn(s.kdj_d),
-    kdjJ: pn(s.kdj_j),
-    ma5: pn(s.ma5),
-    ma10: pn(s.ma10),
-    ma20: pn(s.ma20),
-    ma60: pn(s.ma60),
+    circulatingMarketCap: quoteNumber(s.circulating_market_cap),
+    dividendYield: quoteNumber(s.dividend_yield),
+    roe: quoteNumber(s.roe),
+    roa: quoteNumber(s.roa),
+    debtToAssetRatio:quoteNumber(s.debt_to_equity),
+    eps: quoteNumber(s.eps), psRatio: quoteNumber(s.ps_ratio), debtToEquity: quoteNumber(s.debt_to_equity),
+    revenueGrowth: quoteNumber(s.revenue_growth),profitGrowth: quoteNumber(s.profit_growth),
+    floatShares: quoteNumber(s.float_shares),totalShares: quoteNumber(s.total_shares),
+    rsi: quoteNumber(s.rsi),
+    macd: quoteNumber(s.macd),
+    macdSignal: quoteNumber(s.macd_signal),
+    macdHistogram: quoteNumber(s.macd_histogram),
+    kdjK: quoteNumber(s.kdj_k),
+    kdjD: quoteNumber(s.kdj_d),
+    kdjJ: quoteNumber(s.kdj_j),
+    ma5: quoteNumber(s.ma5),
+    ma10: quoteNumber(s.ma10),
+    ma20: quoteNumber(s.ma20),
+    ma60: quoteNumber(s.ma60),
   };
 }
 
-function convertToCSV(data: MappedStock[]): string {
-  if (data.length === 0) return '';
+function convertToCSV(data: MappedStock[], prior = false, fieldCoverage?: string): string {
+  if (data.length === 0 && !prior && !fieldCoverage) return '';
 
   const headers = [
     '代码', '名称', '市场', '行业', '最新价', '涨跌幅%',
     '成交量', '成交额', '换手率%', '市盈率', '市净率',
+    ...(prior ? ['基本面快照日', '滞后交易日', '筛选日收盘价', '筛选日市盈率', '筛选日市净率'] : []),
     '行情日', '总市值（元）', '报告期','披露日','资产负债表披露日','获取时间','证据版本',
     ...fundamentalKeys.map(k=>fundamentals[k][0]+'（'+fundamentals[k][1]+'）'),'缺失说明',
     'RSI', 'MACD', 'KDJ-J',
     'MA5', 'MA10', 'MA20', 'MA60',
+    // 空结果只输出表头，离线打开也能识别样本不足，不插入虚构证券行。
+    ...(fieldCoverage ? ['部分覆盖（有效样本 ' + fieldCoverage + '）'] : []),
   ];
 
   const rows = data.map((s) => [
@@ -720,12 +707,15 @@ function convertToCSV(data: MappedStock[]): string {
     s.price, s.changePercent,
     s.volume, s.turnover, s.turnoverRate,
     s.peRatio ?? '', s.pbRatio ?? '',
+    ...(prior ? [s.fundamentalsAsOf, s.fundamentalsLagDays, s.screeningQuote?.price,
+      s.screeningQuote?.peRatio, s.screeningQuote?.pbRatio] : []),
     s.tradeDate ?? '', s.marketCap ?? '', s.reportDate,s.fundamentalEvidence?.disclosedOn,
     s.fundamentalEvidence?.balanceDisclosedOn,s.fundamentalEvidence?.fetchedAt,s.fundamentalEvidence?.id,
     ...fundamentalKeys.map(k=>s.fundamentalEvidence?.values[k]),
     s.fundamentalEvidence ? Object.entries(s.fundamentalEvidence.missing).map(([k,v])=>k+' '+v).join('、') : '无同日证据',
     s.rsi ?? '', s.macdHistogram ?? '', s.kdjJ ?? '',
     s.ma5 ?? '', s.ma10 ?? '', s.ma20 ?? '', s.ma60 ?? '',
+    ...(fieldCoverage ? ['partial'] : []),
   ]);
 
   return [headers.join(','), ...rows.map(r=>r.map(value=>{
@@ -751,6 +741,7 @@ router.post('/screener/advanced-filter', validateBody(schemas.screenerFilter), a
       page = 1,
       pageSize = 50,
       format = 'json',
+      allowPriorSnapshot = false,
     }: AdvancedScreenerRequest = req.body;
 
     if (!Array.isArray(groups) || groups.length === 0) {
@@ -788,17 +779,19 @@ router.post('/screener/advanced-filter', validateBody(schemas.screenerFilter), a
           sortBy,
           secondarySort?.field,
         ].filter((field): field is string => Boolean(field));
-        const needsFundamentalClock = requestedFields.some(isFundamentalField);
-        const fundamentalFreshness = needsFundamentalClock ? await readFundamentalFreshness(connection) : null;
-        const blockedFields = blockedFundamentalFields(groups, fundamentalFreshness, requestedFields);
-        // 缺列诚实标注：必须在 applyGroups 之外按真实 schema 判定（applyCondition 的 1=0 只是执行层）
-        let query = buildAdvancedQuery(original,connection);
-        const {available:schema,coverage,empty}=await coverageFor(query,original,FIELD_MAP,groups.flatMap(g=>g.conditions));
+        const clock = await readScreeningClock(connection, requestedFields.filter(isFundamentalField), allowPriorSnapshot);
+        const { blockedFields } = clock;
+        let query = buildAdvancedQuery(original, connection, clock.priorDate);
+        const indicatorSorts = [sortBy,secondarySort?.field]
+          .filter((field):field is string=>!!field && FIELD_MAP[field]?.startsWith('ti.'))
+          .map(field=>({field}));
+        const countedFields = [...groups.flatMap(g=>g.conditions), ...indicatorSorts];
+        const {available:schema,coverage,empty}=await coverageFor(query,original,FIELD_MAP,countedFields,clock.prior);
         const honesty = decideAdvancedHonesty(groups, schema, blockedFields, requestedFields);
-        if (blockedFields.size) {
-          honesty.unavailableReason = `${fundamentalClockReason(fundamentalFreshness)}；空结果不代表「没有符合条件的股票」`;
-        } else if (empty.length) honesty.unavailableReason=`当日无可核验值的条件为 ${empty.join('、')}。`+
-          (honesty.dataSource==='partial'?'结果仅反映可用条件。':'条件无法评估，空结果不代表无人命中。');
+        const missingOnlyTechnical = honesty.unsupportedFields.length > 0 &&
+          honesty.unsupportedFields.every(field=>FIELD_MAP[field]?.startsWith('ti.'));
+        const meta = describeScreeningClock(clock, honesty, empty, missingOnlyTechnical);
+        const fieldCoverage = applyFieldCoverage(coverage, honesty);
         query = applyGroups(query, groups, schema, blockedFields);
 
         // 获取总数
@@ -815,14 +808,26 @@ router.post('/screener/advanced-filter', validateBody(schemas.screenerFilter), a
         // 分页
         const offset = (safePage - 1) * safePageSize;
         const stocks = await query
-          .select(...selectColumns(schema))
+          .select(...screeningColumns(selectColumns(schema), clock.prior, schema.dq))
           .limit(safePageSize)
           .offset(offset);
 
         return {
           coverage,
-          fundamentalFreshness,
-          stocks: stocks.map(mapStockRow),
+          fieldCoverage,
+          ...meta,
+          stocks: stocks.map((row: Record<string, string | null>) => {
+            const stock = mapStockRow(row);
+            if (!clock.prior) return stock;
+            return {
+              ...stock,
+              price: quoteNumber(row.latest_price),
+              tradeDate: meta.fundamentalFreshness?.quotesLatestDate ?? null,
+              screeningQuote: screeningQuote(row),
+              fundamentalsAsOf: meta.fundamentalsAsOf,
+              fundamentalsLagDays: meta.fundamentalsLagDays,
+            };
+          }),
           pagination: {
             page: safePage,
             pageSize: safePageSize,
@@ -844,10 +849,17 @@ router.post('/screener/advanced-filter', validateBody(schemas.screenerFilter), a
 
     // CSV 导出
     if (format === 'csv') {
-      const csv = convertToCSV(result.stocks);
+      const prior = result.fundamentalsMode === 'prior_aligned_snapshot';
+      const csv = convertToCSV(result.stocks, prior, result.fieldCoverage);
+      if (result.fieldCoverage) res.setHeader('X-Field-Coverage', result.fieldCoverage);
+      if (prior) {
+        res.setHeader('X-Quotes-Latest-Date', String(result.fundamentalFreshness?.quotesLatestDate));
+        res.setHeader('X-Fundamentals-As-Of', String(result.fundamentalsAsOf));
+        res.setHeader('X-Fundamentals-Lag-Days', String(result.fundamentalsLagDays));
+      }
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');
       res.setHeader('Content-Disposition', `attachment; filename=screener_result_${Date.now()}.csv`);
-      // CSV 体保持原样（text/csv 无法内嵌 dataSource）；非 real 时用响应头明示，
+      // 非 real 时用响应头明示，部分覆盖另在表头保留分子、分母，
       // 避免「字段缺列 → 1=0 空表」被当成「没有符合条件的股票」（前端/调用方可读 X-DataSource）。
       if (result.dataSource !== 'real') {
         res.setHeader('X-DataSource', result.dataSource);
@@ -865,6 +877,9 @@ router.post('/screener/advanced-filter', validateBody(schemas.screenerFilter), a
       {
         coverage: result.coverage,
         fundamentalFreshness: result.fundamentalFreshness,
+        fundamentalsMode: result.fundamentalsMode,
+        fundamentalsAsOf: result.fundamentalsAsOf,
+        fundamentalsLagDays: result.fundamentalsLagDays,
         stocks: result.stocks,
         pagination: result.pagination,
         sortConfig: result.sortConfig,

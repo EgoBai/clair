@@ -1,4 +1,5 @@
 import type { Knex } from 'knex';
+import { quoteNumber } from './quoteNumber';
 import { quoteTradingDate } from './tradingCalendar';
 import { fundamentalKeys, fundamentalDates, fundamentals, type FundamentalEvidence } from '@shared/fundamentals';
 
@@ -25,6 +26,53 @@ export const fundamentalJoin=`
     AND dq.trade_date <= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai')::date
     AND f.evidence_id IS NOT NULL
 `;
+
+/**
+ * <=3 交易日错期安全降级专用 JOIN（M2）：
+ * 仅按目标快照日 `snapshotDate` 对应 `daily_quotes dq_f` 的收盘价与市值互证，
+ * 严禁拿当日 `dq` 的最新股价去重算旧财报估值冒充同日口径。
+ */
+export function buildPriorAlignedFundamentalJoin(snapshotDate: string): string {
+  if (!quoteTradingDate(snapshotDate)) {
+    throw new Error(`非法快照日期: ${snapshotDate}`);
+  }
+  return `
+  LEFT JOIN daily_quotes dq_f ON dq_f.stock_id = s.id AND dq_f.trade_date = '${snapshotDate}'::date
+  ${fundamentalJoin.replace(/\bdq\./g, 'dq_f.')}`;
+}
+
+// dq 是所有条件、覆盖量、排序、技术指标与证据共用的交易日。
+// 旧日筛选另取最新行情作展示，绝不让最新报价参与筛选。
+export function screeningQuoteJoin(priorDate: string | null = null): string {
+  const latest = '(SELECT MAX(trade_date) FROM daily_quotes)';
+  if (!priorDate) return `JOIN daily_quotes dq ON dq.stock_id = s.id AND dq.trade_date = ${latest}
+      AND dq.trade_date <= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai')::date`;
+  if (!quoteTradingDate(priorDate)) throw Error('非法筛选日期');
+  return `JOIN daily_quotes dq_latest ON dq_latest.stock_id = s.id AND dq_latest.trade_date = ${latest}
+      AND dq_latest.trade_date <= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai')::date
+    JOIN daily_quotes dq ON dq.stock_id = s.id AND dq.trade_date = '${priorDate}'::date`;
+}
+
+export function screeningColumns(columns: string[], prior: boolean, available: Set<string>) {
+  if (!prior) return columns;
+  return [
+    ...columns,
+    ...['high_price','low_price','open_price'].filter(k=>available.has(k)).map(k=>'dq.'+k),
+    'dq_latest.trade_date as latest_date', 'dq_latest.close_price as latest_price',
+  ];
+}
+
+export function screeningQuote(row: Record<string,unknown>) {
+  const price = quoteNumber(row.price);
+  const cap = quoteNumber(row.market_cap);
+  return {
+    tradeDate: quoteTradingDate(row.trade_date), price, peRatio: quoteNumber(row.pe_ratio), pbRatio: quoteNumber(row.pb_ratio),
+    marketCap: cap === null ? null : Math.round(cap * 10000), turnover: quoteNumber(row.turnover),
+    turnoverRate: quoteNumber(row.turnover_rate), volume: quoteNumber(row.volume), amplitude: quoteNumber(row.amplitude),
+    highPrice: quoteNumber(row.high_price), lowPrice: quoteNumber(row.low_price), openPrice: quoteNumber(row.open_price),
+    changePercent: quoteNumber(row.change_percent),
+  };
+}
 
 type Raw = {
   date:string; close:number; cap:number|null; fetchedAt:string; missing:FundamentalEvidence['missing'];
@@ -118,32 +166,64 @@ export async function withSnapshot<T>(db:Knex,read:(conn:Knex)=>Promise<T>) {
 }
 
 // 基准日全体活跃报价为分母，条件应用前按列计数，避免把没有任何可用值误作无人命中。
-export async function coverageFor<T extends {f:Set<string>;dq:Set<string>}>(
-  query:Knex.QueryBuilder, schema:T, mapping:Record<string,string>, conditions:{field:string}[],
+export async function coverageFor<T extends {f:Set<string>;dq:Set<string>;ti?:Set<string>|null}>(
+  query:Knex.QueryBuilder, schema:T, mapping:Record<string,string>, conditions:{field:string}[], prior = false,
 ) {
   const fields=[...new Set(conditions.map(c=>c.field))].filter(k=>{
     const c=mapping[k];
     if (c?.startsWith('dq.')) return schema.dq.has(c.slice(3));
+    if (c?.startsWith('ti.')) return schema.ti?.has(c.slice(3)) === true;
     return c?.startsWith('f.') && evidenceColumns.every(col=>schema.f.has(col)) && schema.f.has(c.slice(2));
   });
   const counts:Record<string,string>={universe:'*'};
   for (const k of fields) counts[k]=mapping[k];
   const aggregate=query.clone().clearSelect().clearOrder().count(counts);
   if (aggregate.client) {
-    const version=evidenceColumns.every(k=>schema.f.has(k)) ? " || coalesce(f.evidence_id,'-')" : '';
+    const version=(evidenceColumns.every(k=>schema.f.has(k)) ? " || coalesce(f.evidence_id,'-')" : '') +
+      (prior ? " || '/' || dq_latest.xmin::text" : '') +
+      (schema.ti ? " || '/' || coalesce(ti.xmin::text,'-')" : '');
     aggregate.select(aggregate.client.raw(`md5(string_agg(s.id::text || '/' || dq.xmin::text ${version}, ',' ORDER BY s.id)) AS batch`));
   }
   const row=await aggregate.first();
   const valid:Record<string,number>={};
-  const available={...schema,dq:new Set(schema.dq),f:new Set(schema.f)};
+  const universe=Number(row?.universe || 0);
+  // 只修改本次快照的可用列。一次全空不应永久污染缓存中的表结构。
+  const available={...schema,dq:new Set(schema.dq),f:new Set(schema.f),
+    ...(schema.ti ? {ti:new Set(schema.ti)} : {})};
   for (const k of fields) {
     if (row?.[k]===undefined) continue;
     valid[k]=Number(row[k]);
-    if (valid[k]===0) {
+    // LEFT JOIN 无行与有行全 NULL 的计数相同。0 是有效数值，空总体不能推断字段缺失。
+    if (universe>0 && valid[k]===0) {
       const [table,col]=mapping[k].split('.');
-      (table==='dq'?available.dq:available.f).delete(col);
+      if (table==='ti') available.ti?.delete(col);
+      else (table==='dq'?available.dq:available.f).delete(col);
     }
   }
-  const empty=Object.keys(valid).filter(k=>valid[k]===0);
-  return {available,empty,coverage:{batch:row?.batch,universe:Number(row?.universe || 0),valid}};
+  const empty=universe>0 ? Object.keys(valid).filter(k=>valid[k]===0) : [];
+  return {available,empty,coverage:{batch:row?.batch,universe,valid}};
+}
+
+// 有值但覆盖不全的字段仍参与筛选。各字段的分母是筛选前的同一总体，
+// 不能相加或当作多条件交集。全空交给现有 AND / OR 逻辑判断。
+export function applyFieldCoverage(
+  coverage: { universe: number; valid: Record<string, number> },
+  honesty: { dataSource: string; unavailableReason?: string },
+) {
+  const { universe, valid } = coverage;
+  const limited = Object.entries(valid).filter(([, n]) => n > 0 && n < universe);
+  if (!limited.length || (honesty.dataSource !== 'real' && honesty.dataSource !== 'partial')) return;
+
+  const samples = limited.map(([field, count]) => {
+    const key = fundamentalKeys.find(k => k === field);
+    return (key ? fundamentals[key][0] : field) + ' ' + count + '/' + universe;
+  });
+  honesty.dataSource = 'partial';
+  honesty.unavailableReason = [
+    honesty.unavailableReason,
+    '有效样本为' + samples.join('、') + '。部分股票缺少数据，结果仅反映可核验的范围。',
+  ].filter(Boolean).join(' ');
+
+  // 仅包含字段映射表中的键及计数，便于 CSV 下载方直接核对。
+  return limited.map(([field, count]) => field + '=' + count + '/' + universe).join(' ');
 }
