@@ -290,6 +290,7 @@ const screenerFilterSchema = Joi.object({
   page: Joi.number().integer().min(1).max(10000).default(1),
   pageSize: Joi.number().integer().min(1).max(200).default(50),
   format: Joi.string().valid('json', 'csv').default('json'),
+  allowPriorSnapshot: Joi.boolean().strict().optional(),
 });
 
 const screenerTemplateSaveSchema = Joi.object({
@@ -315,6 +316,7 @@ const advancedTemplateSaveSchema = screenerTemplateSaveSchema.keys({
 const screenerTemplateRunSchema = Joi.object({
   page: Joi.number().integer().min(1).max(10000).default(1),
   pageSize: Joi.number().integer().min(1).max(200).default(50),
+  allowPriorSnapshot: Joi.boolean().strict().optional(),
 });
 
 // --- 预警 ---

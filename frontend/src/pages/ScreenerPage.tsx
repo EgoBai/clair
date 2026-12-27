@@ -13,7 +13,6 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ScreenEvidence, ScreenCoverage, type ScreenInfo } from '../components/Stock/ScreenEvidence';
 import type { FundamentalEvidence } from '@shared/fundamentals';
 import { apiFetch } from '../utils/api';
-import { ApiStatusNotice } from '../components/Common/ApiStatusNotice';
 import { useSyncPageDataSource } from '../utils/pageDataSource';
 import { classifyAiResponse } from '../utils/aiResponse';
 import { Card, Button, Tag, Table, Empty, Skeleton, Typography, message, Space, Tooltip } from 'antd';
@@ -35,6 +34,7 @@ import { useWatchlistStore } from '../hooks/useWatchlistStore';
 import { useGamificationStore } from '../store/useGamificationStore';
 import { parseStockList } from '@shared/types';
 import StrategyPrincipleCard, { type StrategyCondition } from '../components/Screener/StrategyPrincipleCard';
+import controls from './ScreenerControls.module.css';
 const BG = THEME.bg;
 const CARD_BG = THEME.cardBg;
 const BORDER = THEME.border;
@@ -90,10 +90,16 @@ type ScreenerDataSource = 'real' | 'partial' | 'unavailable';
 
 interface ScreenerHonesty {
   dataSource: ScreenerDataSource;
+  limitedSample?: boolean;
   /** 恒存在；全部字段可支持时为 [] */
   unsupportedFields: string[];
   /** 仅在非 real 时出现 */
   unavailableReason?: string;
+  /** M2：安全错期降级标识（<=3 交易日沿用上一对齐快照） */
+  fundamentalsMode?: 'same_day' | 'prior_aligned_snapshot' | 'blocked' | null;
+  fundamentalsAsOf?: string | null;
+  fundamentalsLagDays?: number | null;
+  quotesLatestDate?: string | null;
 }
 
 /** 本地（前端谓词）筛选路径的默认值：无服务端响应即视为可评估 */
@@ -376,6 +382,111 @@ const STRATEGY_TEMPLATES: StrategyTemplate[] = STRATEGY_DEFS.map((t) => ({
   filter: buildFilter(t.conditions),
 }));
 
+// /tech/batch 至多处理 40 只，返回的日期窗口独立于模板的筛选日。
+const TECH_BATCH_LIMIT = 40;
+const TECH_FIELDS = ['change5d', 'change20d', 'maDeviation', 'rsi14'] as const;
+type TechData = Record<typeof TECH_FIELDS[number], number | null>;
+type TechRows = Record<string, TechData>;
+interface TechPage {
+  page: StockData[];
+  rows: TechRows;
+  cutoff: string | null;
+  missing: string[];
+  dateIssue: boolean;
+  busy: boolean;
+}
+const NO_TECH: TechRows = {};
+
+function technicalCutoff(days: unknown): string | null {
+  if (!Array.isArray(days) || !days.length) return null;
+  let last = '';
+  for (const day of days) {
+    if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day) || day <= last ||
+        !Number.isFinite(Date.parse(day)) || new Date(day).toISOString().slice(0, 10) !== day) return null;
+    last = day;
+  }
+  return last;
+}
+
+async function readTechnicalBatch(symbols: string[], signal: AbortSignal, prior: boolean, latest?: string | null) {
+  const response = await apiFetch('/api/tech/batch', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
+    body: JSON.stringify({ symbols }),
+  });
+  const body = await response.json();
+  const payload = body?.data;
+  if (!body?.success || body.dataSource === 'unavailable' || !payload || payload.dataSource === 'unavailable') return null;
+  const cutoff = technicalCutoff(payload.expectedDays);
+  // 旧接口不带日期，只在非旧日模式兼容。明确给出了无效窗口时一律隐藏。
+  const dateIssue = (!cutoff && (prior || payload.expectedDays !== undefined)) ||
+    !!(cutoff && latest && cutoff > latest);
+  const rows: TechRows = {};
+  if (!dateIssue) {
+    const map = payload.data ?? payload;
+    for (const symbol of symbols) {
+      const row = map[symbol];
+      if (!row || (row.symbol && row.symbol !== symbol) || row.dataSource === 'unavailable') continue;
+      rows[symbol] = {
+        change5d: finiteOrNull(row.change5d), change20d: finiteOrNull(row.change20d),
+        maDeviation: finiteOrNull(row.maDeviation), rsi14: finiteOrNull(row.rsi14),
+      };
+    }
+  }
+  return { rows, cutoff, dateIssue };
+}
+
+function usePageTechnicals(page: StockData[], enabled: boolean, prior: boolean, latest?: string | null) {
+  const [state, setState] = useState<TechPage | null>(null);
+  const request = useRef<AbortController | null>(null);
+  const load = useCallback(async (previous?: TechPage) => {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    const symbols = page.map(row => row.symbol);
+    const needed = previous?.missing ?? symbols;
+    const rows = { ...previous?.rows };
+    for (const symbol of needed) delete rows[symbol];
+    const cutoff = previous?.cutoff ?? null;
+    setState({ page, rows, cutoff, missing: [], dateIssue: false, busy: true });
+    // 首次挂载被取消时不发请求，响应状态、漏项集合均不触发下一轮请求。
+    await Promise.resolve();
+    if (controller.signal.aborted) return;
+    const tasks = [];
+    for (let i = 0; i < needed.length; i += TECH_BATCH_LIMIT) {
+      tasks.push(readTechnicalBatch(needed.slice(i, i + TECH_BATCH_LIMIT), controller.signal, prior, latest));
+    }
+    const batches = await Promise.allSettled(tasks);
+    if (controller.signal.aborted || request.current !== controller) return;
+    const clocks = new Set<string | null>();
+    if (Object.keys(rows).length) clocks.add(cutoff);
+    let dateIssue = false;
+    for (const batch of batches) {
+      if (batch.status !== 'fulfilled' || !batch.value) continue;
+      dateIssue ||= batch.value.dateIssue;
+      if (!Object.keys(batch.value.rows).length) continue;
+      clocks.add(batch.value.cutoff);
+      Object.assign(rows, batch.value.rows);
+    }
+    if (clocks.size > 1) {
+      // 看不到一致的截止日时，不能在表头标一个日期却展示不同窗口的值。
+      setState({ page, rows: {}, cutoff: null, missing: symbols, dateIssue: true, busy: false });
+      return;
+    }
+    const missing = symbols.filter(symbol => TECH_FIELDS.some(field => rows[symbol]?.[field] == null));
+    setState({ page, rows, cutoff: [...clocks][0] ?? null, missing, dateIssue, busy: false });
+  }, [page, prior, latest]);
+
+  useEffect(() => {
+    if (enabled && page.length) void load();
+    else setState(null);
+    return () => request.current?.abort();
+  }, [enabled, page, load]);
+
+  // 同一代码也可能已换价。翻页、刷新或重筛时立即隔离上一页的渲染状态。
+  const current = enabled && state?.page === page ? state : null;
+  return { current, retry: () => { if (current?.missing.length && !current.busy) void load(current); } };
+}
+
 const ScreenerPage: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams,setSearchParams] = useSearchParams();
@@ -404,6 +515,7 @@ const ScreenerPage: React.FC = () => {
   //       一并存进 state，空态怎么说由后端的诚实标注决定。
   const [templateId, setTemplateId] = useState<string | null>(null);
   const [templateStocks, setTemplateStocks] = useState<StockData[] | null>(null);
+  const [allowPriorSnapshot, setAllowPriorSnapshot] = useState(false);
   const [templateLoading, setTemplateLoading] = useState(false);
   const [templateError, setTemplateError] = useState<string | null>(null);
   const [honesty, setHonesty] = useState<ScreenerHonesty>(REAL_HONESTY);
@@ -436,12 +548,6 @@ const ScreenerPage: React.FC = () => {
     }
   }, []);
 
-  // 技术指标缓存
-  interface TechData { change5d?: number | null; change20d?: number | null; ma20?: number; maDeviation?: number | null; rsi14?: number | null; volatility20d?: number | null; }
-  const [techData, setTechData] = useState<Record<string, TechData>>({});
-  // 技术指标批次失败：整批取不到时列里的「—」与「该股真的没有指标」同形，必须单独提示
-  const [techFailed, setTechFailed] = useState(false);
-
   const watchlistStore = useWatchlistStore();
 
   // 将任意来源(全量列表/涨跌榜/板块)的原始股票数组统一转为 StockData[]
@@ -452,21 +558,26 @@ const ScreenerPage: React.FC = () => {
       if (s && s.symbol && !seen.has(s.symbol)) { seen.add(s.symbol); deduped.push(s); }
     }
     const parsed = parseStockList(deduped);
-    return parsed.map((s,i) => ({
-      raw:deduped[i],proof:deduped[i].fundamentalEvidence,
-      tradeDate: deduped[i]?.tradeDate ?? deduped[i]?.trade_date,
-      symbol: s.symbol, name: s.name,
-      price: s.price, changePercent: s.changePercent,
-      change: s.price * s.changePercent / 100,
-      volume: String(s.volume),
-      // 股票列表提供万元，模板筛选接口提供元。当前表格和本机条件均使用万元。
-      marketCap: s.marketCap == null ? '—' : String(Number(s.marketCap) / (capUnit === '元' ? 10_000 : 1)),
-      marketCapNum: Number(s.marketCap ?? 0) / (capUnit === '元' ? 10_000 : 1),
-      industry: s.industry || '—',
-      pe: s.peRatio ?? undefined, pb: s.pbRatio ?? undefined,
-      turnoverRate: s.turnoverRate,
-      amplitude: s.amplitude ?? undefined,
-    }));
+    return parsed.map((s,i) => {
+      const raw = deduped[i];
+      const q = raw.latestQuote ?? raw.latest_quote ?? {};
+      // parseStockList 会给缺失行情补零。此页保留原始的缺值和真实 0。
+      const price = finiteOrNull(raw.close_price ?? raw.closePrice ?? q.closePrice ?? q.close_price ?? raw.price ?? raw.current_price);
+      const changePercent = finiteOrNull(raw.change_percent ?? raw.changePercent ?? q.changePercent ?? q.change_percent);
+      const volume = finiteOrNull(raw.volume ?? q.volume);
+      const marketCapNum = s.marketCap == null ? null : s.marketCap / (capUnit === '元' ? 10_000 : 1);
+      return {
+        raw, proof:raw.fundamentalEvidence, tradeDate:raw.tradeDate ?? raw.trade_date,
+        symbol:s.symbol, name:s.name, price, changePercent,
+        change:price == null || changePercent == null ? null : price * changePercent / 100,
+        volume:volume == null ? '—' : String(volume),
+        marketCap:marketCapNum == null ? '—' : String(marketCapNum), marketCapNum,
+        industry:s.industry || '—',
+        pe:s.peRatio ?? undefined, pb:s.pbRatio ?? undefined,
+        turnoverRate:finiteOrNull(raw.turnover_rate ?? raw.turnoverRate ?? q.turnoverRate ?? q.turnover_rate),
+        amplitude:finiteOrNull(raw.amplitude ?? q.amplitude) ?? undefined,
+      };
+    });
   }, []);
 
   /** 退出服务端模板态：回到前端本地筛选，诚实标注一并复位 */
@@ -480,6 +591,7 @@ const ScreenerPage: React.FC = () => {
     setScreenInfo(null);
     setSelected(null);
     templateRanRef.current = null;
+    setAllowPriorSnapshot(false);
     setTemplateId(null);
     setTemplateStocks(null);
     setTemplateError(null);
@@ -493,7 +605,10 @@ const ScreenerPage: React.FC = () => {
    * 响应恒为 HTTP 200 + success:true，因此**不判状态码**，只读
    * dataSource（顶层与 data 内同值）/ data.unsupportedFields / unavailableReason。
    */
-  const runTemplate = useCallback(async (id: string) => {
+  // 只在本次模板内保留选择。切换模板、离开筛选页和浏览器重载均恢复严格模式。
+  const runTemplate = useCallback(async (id: string, allowPrior = false) => {
+    setAllowPriorSnapshot(allowPrior);
+    setHonesty(REAL_HONESTY);
     const request=++templateSequence.current;
     setPage(1);
     setSearchText('');
@@ -509,10 +624,23 @@ const ScreenerPage: React.FC = () => {
     try {
       const fetchPage=async (n:number)=>{
         const resp=await apiFetch(`/api/screener/templates/${encodeURIComponent(id)}/run`,{
-          method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({page:n,pageSize:100}),
+          method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({page:n,pageSize:100,allowPriorSnapshot:allowPrior}),
         });
         const body=await resp.json();
         if (resp.ok===false || body?.success===false || !body?.data) throw Error('模板读取失败');
+        const result=body.data;
+        if (result.fundamentalsMode==='prior_aligned_snapshot') {
+          const asOf=result.fundamentalsAsOf, latest=result.fundamentalFreshness?.quotesLatestDate;
+          const lag=result.fundamentalsLagDays;
+          if (!allowPrior || (body.dataSource ?? result.dataSource)!=='partial' ||
+              (result.dataSource && result.dataSource!=='partial') ||
+              !Number.isInteger(lag) || lag<1 || lag>3 ||
+              typeof latest!=='string' || typeof asOf!=='string' || asOf>=latest ||
+              !Array.isArray(result.stocks) || result.stocks.some((row: Record<string,any>) =>
+                row.tradeDate!==latest || row.fundamentalEvidence?.tradeDate!==asOf ||
+                row.screeningQuote?.tradeDate!==asOf || !Number.isFinite(row.screeningQuote?.price) ||
+                row.screeningQuote.price!==row.fundamentalEvidence.close)) throw Error('快照已变化');
+        }
         return body;
       };
       const body=await fetchPage(1);
@@ -542,10 +670,15 @@ const ScreenerPage: React.FC = () => {
         const pages=data.pagination?.totalPages;
         if (pages>100) throw Error('模板页数无效');
         for (let n=2;n<=pages;n++) {
-          const next=(await fetchPage(n)).data;
+          const nextBody=await fetchPage(n);
+          const next=nextBody.data;
           if (templateSequence.current!==request) return;
           if (!data.coverage?.batch || next.coverage?.batch!==data.coverage.batch ||
-            next.pagination?.totalCount!==total || next.pagination?.page!==n ||
+            next.pagination?.totalCount!==total || next.pagination?.page!==n || next.pagination?.totalPages!==pages ||
+            (nextBody.dataSource ?? next.dataSource)!==rawDs ||
+            next.fundamentalsMode!==data.fundamentalsMode || next.fundamentalsAsOf!==data.fundamentalsAsOf ||
+            next.fundamentalsLagDays!==data.fundamentalsLagDays ||
+            next.fundamentalFreshness?.quotesLatestDate!==data.fundamentalFreshness?.quotesLatestDate ||
             JSON.stringify(data.template?.conditions)!==JSON.stringify(next.template?.conditions))
             throw Error('快照已变化');
           all.push(...next.stocks);
@@ -553,8 +686,22 @@ const ScreenerPage: React.FC = () => {
         if (typeof total==='number' && (total!==all.length || new Set(all.map(x=>x.symbol)).size!==total))
           throw Error('快照已变化');
       }
-      setScreenInfo({coverage:data.coverage,conditions:data.template?.conditions || []});
-      setHonesty({ dataSource: rawDs, unsupportedFields, unavailableReason: reasonText });
+      // 旧接口可能只在 coverage 里写了缺口。无论有无命中，聊天和页面都只对可核验范围负责。
+      const coverage: ScreenInfo['coverage'] = data.coverage;
+      const limitedSample = !!coverage && Object.values(coverage.valid ?? {}).some(
+        n => Number.isInteger(n) && n > 0 && n < coverage.universe,
+      );
+      setScreenInfo({coverage,conditions:data.template?.conditions || []});
+      setHonesty({
+        dataSource: rawDs === 'real' && limitedSample ? 'partial' : rawDs,
+        limitedSample,
+        unsupportedFields,
+        unavailableReason: reasonText,
+        quotesLatestDate: data?.fundamentalFreshness?.quotesLatestDate ?? null,
+        fundamentalsMode: typeof data?.fundamentalsMode === 'string' ? data.fundamentalsMode : null,
+        fundamentalsAsOf: typeof data?.fundamentalsAsOf === 'string' ? data.fundamentalsAsOf : null,
+        fundamentalsLagDays: typeof data?.fundamentalsLagDays === 'number' ? data.fundamentalsLagDays : null,
+      });
       setTemplateStocks(toStockData(all,'元'));
     } catch (error) {
       if (templateSequence.current!==request) return;
@@ -637,6 +784,7 @@ const ScreenerPage: React.FC = () => {
     if (templateRanRef.current) {
       templateSequence.current++;
       templateRanRef.current=null;
+      setAllowPriorSnapshot(false);
       setTemplateId(null);
       setTemplateStocks(null);
       setTemplateError(null);
@@ -647,62 +795,6 @@ const ScreenerPage: React.FC = () => {
     }
     fetchData();
   }, [fetchData,searchParams]);
-
-  // 为当前页股票加载技术指标
-  //
-  // P0-请求回环（2026-11-03）：原实现把 `techData` 放进了本 useCallback 的依赖，
-  // 而调用方 useEffect 的依赖是 [paged, fetchTechBatch] ⟹
-  //   setTechData → techData 变 → fetchTechBatch 重建 → effect 重跑 → 再发请求 → setTechData …
-  // 只要「已加载集合」永远填不满，这个环就永不终止：实测 /screener 首屏发了 120 个 /api/ 请求，
-  // 打满 120 次/分后其余路由（/top-traders、/margin-trading 等）全部 429，页面整片空白。
-  //
-  // 两处一起改才能闭合：
-  //   1. 用 ref 记录「已请求过的代码」，函数本身零依赖（useCallback([])），effect 依赖稳定；
-  //   2. **发请求前**就登记，且按「请求的代码」取结果 —— 后端返回缺失/空 map 时也不会重复拉。
-  const techRequestedRef = useRef<Set<string>>(new Set());
-
-  const fetchTechBatch = useCallback(async (symbols: string[]) => {
-    if (!symbols.length) return;
-    // Skip already-requested symbols（用 ref 而非 state，避免进入渲染依赖链）
-    const toLoad = symbols.filter(s => !techRequestedRef.current.has(s));
-    if (!toLoad.length) return;
-    // 先登记后请求：即使本次响应缺字段/为空，同一批代码也不会被再次拉取
-    toLoad.forEach(s => techRequestedRef.current.add(s));
-
-    try {
-      const resp = await apiFetch('/api/tech/batch', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ symbols: toLoad }),
-      });
-      const body = await resp.json();
-      if (body?.success) {
-        // 后端实际信封为 { success, dataSource, data: { data: { [symbol]: TechData } } }
-        // （历史形态是 { success, data: { [symbol]: TechData } }），两种都解，避免再有「解错一层」。
-        const payload = body.data;
-        const map = payload && typeof payload === 'object' && payload.data && typeof payload.data === 'object'
-          ? payload.data
-          : payload;
-        if (map && typeof map === 'object') {
-          // 只取本次请求的代码，杜绝把 dataSource 之类的元字段混进 techData 键空间
-          const next: Record<string, TechData> = {};
-          for (const s of toLoad) if (map[s]) next[s] = map[s];
-          if (Object.keys(next).length) setTechData(prev => ({ ...prev, ...next }));
-        }
-        setTechFailed(false);
-      } else {
-        // 后端明确返回 success:false：整批未成功，不能当作「这些股票没有指标」
-        setTechFailed(true);
-        toLoad.forEach(s => techRequestedRef.current.delete(s));
-      }
-    } catch {
-      // 改前是 Silent fail：技术指标批次失败与「真的没有指标」都渲染成「—」，
-      // 用户无法分辨。现在置失败态并在表格上方提示，同时撤销已请求登记，
-      // 让翻页/重筛时这些代码可以再次尝试（不触发当前 effect 回环）。
-      setTechFailed(true);
-      toLoad.forEach(s => techRequestedRef.current.delete(s));
-    }
-  }, []);
 
   useEffect(() => {
     const metric = searchParams.get('metric');
@@ -843,7 +935,6 @@ const ScreenerPage: React.FC = () => {
   const screenerPageDs = templateId
     ? (templateLoading ? null : templateError ? 'unavailable' : honesty.dataSource)
     : (loading ? null : stocks.length > 0 ? 'real' : 'unavailable');
-  useSyncPageDataSource(screenerPageDs);
 
   const activeStrategyObj = activeStrategy ? STRATEGY_TEMPLATES.find(s => s.id === activeStrategy) : null;
   const activeMetricLabels = activeMetrics.map(mid => FILTER_METRICS.find(fm => fm.id === mid)?.name).filter(Boolean);
@@ -858,12 +949,18 @@ const ScreenerPage: React.FC = () => {
     return cats;
   }, []);
 
-  // 页面切换时加载当前页的技术指标
-  useEffect(() => {
-    const symbols = paged.map(s => s.symbol);
-    fetchTechBatch(symbols);
-  }, [paged, fetchTechBatch]);
-
+  const usingPrior = honesty.fundamentalsMode === 'prior_aligned_snapshot' && !templateError;
+  const { current: tech, retry: retryTech } = usePageTechnicals(
+    paged, !loading && !templateLoading && !templateError && (!templateId || templateStocks !== null),
+    usingPrior, honesty.quotesLatestDate ?? templateStocks?.[0]?.tradeDate,
+  );
+  const techData = tech?.rows ?? NO_TECH;
+  // 筛选是否可评估与整页能否供聊天引用是两个范围。缺项不能升级为 real，
+  // 无命中时没有技术列要加载，也不应把已确认的空结果降为 partial。
+  const incompleteTech = paged.length > 0 &&
+    (!tech || tech.busy || tech.dateIssue || tech.missing.length > 0 ||
+      (!tech.cutoff && !!(honesty.quotesLatestDate ?? templateStocks?.[0]?.tradeDate)));
+  useSyncPageDataSource(screenerPageDs === 'real' && incompleteTech ? 'partial' : screenerPageDs);
   const columns = useMemo(() => [
     { title: '代码', dataIndex: 'symbol', width: 95,
       render: (v: string) => <span style={{ fontFamily: 'monospace', fontWeight: 600, color: ACCENT }}>{v.replace(/\.(SH|SZ)$/, '')}</span>
@@ -871,6 +968,13 @@ const ScreenerPage: React.FC = () => {
     { title: '名称', dataIndex: 'name', width: 80, ellipsis: true,
       render: (v: string) => <span style={{ color: TEXT }}>{v}</span>
     },
+    ...(usingPrior ? [{
+      title:'筛选依据',key:'prior-clock',width:210,
+      render:(_:unknown,r:StockData)=><div data-testid="screener-row-clock" style={{fontSize:12,lineHeight:1.6}}>
+        <div>快照 {r.proof?.tradeDate} · 收盘 {r.proof?.close?.toFixed(2)} 元</div>
+        <div style={{color:TEXT_SEC}}>行情 {r.tradeDate} · 滞后 {honesty.fundamentalsLagDays} 个交易日</div>
+      </div>,
+    }] : []),
     ...(screenInfo ? [{title:'核对',key:'proof',width:90,render:(_:unknown,r:StockData)=>
       <Button size="small" type="link" aria-expanded={selected?.symbol===r.symbol}
         onClick={()=>setSelected(selected?.symbol===r.symbol?null:r)}>命中依据</Button>}] : []),
@@ -974,7 +1078,7 @@ const ScreenerPage: React.FC = () => {
         </Space>
       ),
     },
-  ], [techData, watchlistStore, navigate, toggleWatchlist, screenInfo,selected]);
+  ], [techData, watchlistStore, navigate, toggleWatchlist, screenInfo,selected,usingPrior,honesty.fundamentalsLagDays]);
 
   return (
     <div className="screener-page" style={{ background: BG, minHeight: '100vh', padding: '24px' }}>
@@ -989,6 +1093,22 @@ const ScreenerPage: React.FC = () => {
             <Text style={{ color: TEXT_SEC }}>8大策略模板 + 10个核心指标 × 5维度筛选</Text>
           </div>
         </div>
+
+        {templateId && (
+          <div style={{padding:'12px 16px',marginBottom:16,border:'1px solid var(--border-default)',borderRadius:8}}>
+            <label style={{display:'flex',alignItems:'center',gap:8,cursor:'pointer',color:TEXT}}>
+              <input type="checkbox" checked={allowPriorSnapshot} aria-describedby="prior-snapshot-help"
+                onChange={e=>runTemplate(templateId,e.currentTarget.checked)} />
+              允许使用旧快照（最多滞后 3 个交易日）
+            </label>
+            <div id="prior-snapshot-help" style={{fontSize:13,marginTop:6,color:TEXT_SEC,lineHeight:1.6}}>
+              默认只用同日数据。勾选后，若基本面滞后，所有筛选条件和排序都按快照日计算。重新载入页面后恢复默认。
+            </div>
+            {usingPrior && <div role="status" style={{fontSize:13,color:TEXT,marginTop:6}}>
+              筛选日 {honesty.fundamentalsAsOf} · 行情日 {honesty.quotesLatestDate} · 滞后 {honesty.fundamentalsLagDays} 个交易日。最新价仅供对照。
+            </div>}
+          </div>
+        )}
 
         {/* === 推荐策略（8个） === */}
         <Card
@@ -1092,34 +1212,41 @@ const ScreenerPage: React.FC = () => {
         </Card>
 
         {/* AI 筛选 + 搜索 + 控制栏 */}
-        <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 16, flexWrap: 'wrap' }}>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flex: 1, minWidth: 0 }}>
-            <span style={{ fontSize: 16 }}>🤖</span>
-            <input type="text" placeholder="自然语言筛选：如 涨幅超3%的科技股 或 市盈率低于20的银行股"
-              value={aiFilterQuery} onChange={(e) => setAiFilterQuery(e.target.value)}
-              onKeyDown={(e) => { if (e.key === 'Enter') handleAiFilter(); }}
-              style={{ flex: 1, background: 'var(--bg-secondary)', border: '1px solid var(--border-default)', borderRadius: 8, color: 'var(--text-primary)', fontSize: 13, outline: 'none', padding: '8px 12px' }}
-            />
-            <Button type="primary" loading={aiFilterLoading} onClick={handleAiFilter} style={{ borderRadius: 8 }}>AI筛选</Button>
+        <section className={controls.toolbar} aria-label="筛选与搜索">
+          <div className={controls.layout}>
+            <div className={controls.query}>
+              <span aria-hidden="true">🤖</span>
+              <input type="text" aria-label="自然语言筛选" placeholder="自然语言筛选" aria-describedby="screener-query-examples"
+                value={aiFilterQuery} onChange={(e) => setAiFilterQuery(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') handleAiFilter(); }}
+              />
+              <Button type="primary" loading={aiFilterLoading} onClick={handleAiFilter}>AI筛选</Button>
+              <div id="screener-query-examples" className={controls.examples}>
+                <span>例如涨幅超 3% 的科技股</span>
+                <span>或市盈率低于 20 的银行股</span>
+              </div>
+            </div>
+            <div className={controls.summary}>
+              {/* 条件无法评估时不得显示「共 0 只」——那是「没有符合条件的股票」的假事实 */}
+              {honesty.dataSource !== 'unavailable' && !templateError && !templateLoading && (
+                <span style={{ color: TEXT_SEC, fontSize: 13 }}>
+                  共 <b style={{ color: ACCENT }}>{filtered.length}</b> 只
+                </span>
+              )}
+              {templateId && !templateLoading && !templateError && screenerDsTag(honesty.dataSource)}
+              {activeStrategyObj && <Tag color={activeStrategyObj.color}>{activeStrategyObj.name}</Tag>}
+              {activeMetricLabels.map(name => <Tag key={name} color="blue">{name}</Tag>)}
+            </div>
+            <label className={controls.search}>
+              <input ref={searchInputRef} type="text" placeholder="搜索代码/名称" aria-label="搜索代码/名称"
+                value={searchText} onChange={(e) => { setSearchText(e.target.value); setPage(1); }}
+              />
+              <kbd aria-hidden="true">⌘K</kbd>
+            </label>
+            <Button icon={<ReloadOutlined />} onClick={() => templateId ? runTemplate(templateId, allowPriorSnapshot) : fetchData()}
+              loading={loading || templateLoading}>刷新</Button>
           </div>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-            {/* 条件无法评估时不得显示「共 0 只」——那是「没有符合条件的股票」的假事实 */}
-            {honesty.dataSource !== 'unavailable' && !templateError && (
-              <span style={{ color: TEXT_SEC, fontSize: 13 }}>
-                共 <b style={{ color: ACCENT }}>{filtered.length}</b> 只
-              </span>
-            )}
-            {templateId && screenerDsTag(honesty.dataSource)}
-            {activeStrategyObj && <Tag color={activeStrategyObj.color}>{activeStrategyObj.name}</Tag>}
-            {activeMetricLabels.map(name => <Tag key={name} color="blue">{name}</Tag>)}
-          </div>
-          <input ref={searchInputRef} type="text" placeholder="搜索代码/名称"
-            value={searchText} onChange={(e) => { setSearchText(e.target.value); setPage(1); }}
-            style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border-default)', borderRadius: 8, padding: '8px 12px', paddingRight: 50, color: 'var(--text-primary)', fontSize: 13, width: 150, maxWidth: '100%', outline: 'none' }}
-          />
-          <kbd style={{ position: 'absolute', right: 88, top: '50%', transform: 'translateY(-50%)', fontSize: 11, color: 'var(--text-tertiary)', background: 'var(--bg-secondary)', border: '1px solid var(--border-default)', borderRadius: 4, padding: '1px 5px', pointerEvents: 'none' }}>⌘K</kbd>
-          <Button icon={<ReloadOutlined />} onClick={()=>templateId?runTemplate(templateId):fetchData()} loading={loading || templateLoading} style={{ borderRadius: 8 }}>刷新</Button>
-        </div>
+        </section>
 
         {/* AI筛选结果 */}
         {aiFilterResult && (
@@ -1200,10 +1327,17 @@ const ScreenerPage: React.FC = () => {
           </div>
         </Card>
 
-        {screenInfo && <ScreenCoverage info={screenInfo}/>}
+        {screenInfo && !usingPrior && <ScreenCoverage info={screenInfo}/>}
+        {screenInfo?.coverage && usingPrior && (
+          <div style={{fontSize:13,color:TEXT_SEC,marginBottom:8}}>
+            快照日 {honesty.fundamentalsAsOf} 可核对 {screenInfo.coverage.universe} 只。缺失字段不参与匹配。
+          </div>
+        )}
         {selected && screenInfo && paged.includes(selected) && <ScreenEvidence symbol={selected.symbol} name={selected.name}
-          proof={selected.proof} raw={selected.raw} conditions={screenInfo.conditions}/>}
-        {templateStocks?.[0]?.tradeDate && !templateError && (
+          proof={selected.proof}
+          raw={usingPrior ? {...selected.raw,...(selected.raw.screeningQuote as Record<string,unknown>)} : selected.raw}
+          conditions={screenInfo.conditions}/>}
+        {templateStocks?.[0]?.tradeDate && !templateError && !usingPrior && (
           <div style={{ color: TEXT_SEC, marginBottom: 8 }}>
             行情日 {templateStocks[0].tradeDate}，只比较当日有报价的股票。财务指标为库内快照。
           </div>
@@ -1223,7 +1357,7 @@ const ScreenerPage: React.FC = () => {
           />
         )}
 
-        {/* partial：后端跳过了无法评估的条件 —— 必须明说结果不完整，不能让用户当成完整筛选结果 */}
+        {/* 字段仅覆盖部分股票和跳过整个条件是两种不同的限制。 */}
         {honesty.dataSource === 'partial' && !templateError && (
           <div
             data-testid="screener-partial"
@@ -1233,25 +1367,41 @@ const ScreenerPage: React.FC = () => {
               fontSize: 13, color: 'var(--text-primary)',
             }}
           >
-            <div style={{ fontWeight: 600, marginBottom: 4 }}>⚠️ 结果只反映了部分条件</div>
+            <div style={{ fontWeight: 600, marginBottom: 4 }}>
+              {honesty.fundamentalsMode === 'prior_aligned_snapshot' && honesty.fundamentalsAsOf
+                ? `行情日 ${honesty.quotesLatestDate} · 基本面快照截至 ${honesty.fundamentalsAsOf}（非当日口径，滞后 ${honesty.fundamentalsLagDays ?? '—'} 个交易日）`
+                : honesty.limitedSample ? '部分股票缺少筛选数据' : '⚠️ 结果只反映了部分条件'}
+            </div>
             <div style={{ color: 'var(--text-tertiary)' }}>
-              {honesty.unavailableReason ?? '部分筛选字段在数据库中不存在，对应条件已被跳过'}
+              {honesty.unavailableReason ?? (honesty.limitedSample ? '结果仅反映有可核验数据的范围。'
+                : usingPrior ? '筛选与估值采用快照日数据。' : '部分筛选字段在数据库中不存在，对应条件已被跳过')}
             </div>
-            <div style={{ color: 'var(--text-tertiary)', marginTop: 4 }}>
-              当前无法评估的筛选条件：{honesty.unsupportedFields.length > 0 ? honesty.unsupportedFields.join('、') : '（后端未列出）'}
-            </div>
+            {honesty.unsupportedFields.length > 0 && (
+              <div style={{ color: 'var(--text-tertiary)', marginTop: 4 }}>
+                当前无法评估的筛选条件：{honesty.unsupportedFields.join('、')}
+              </div>
+            )}
+            {!honesty.limitedSample && honesty.unsupportedFields.length === 0 && honesty.fundamentalsMode !== 'prior_aligned_snapshot' && (
+              <div style={{ color: 'var(--text-tertiary)', marginTop: 4 }}>
+                当前无法评估的筛选条件：（后端未列出）
+              </div>
+            )}
           </div>
         )}
 
-        {/* 技术指标批次失败：必须明说列里的「—」是取不到，而不是「该股没有指标」 */}
-        {techFailed && (
-          <div data-testid="screener-tech-failed" style={{ marginBottom: 12 }}>
-            <ApiStatusNotice
-              compact
-              status={{ kind: 'failed', endpoint: '/api/tech/batch' }}
-              moduleName="技术指标"
-              extra="技术指标获取失败：下方「5日 / 20日 / MA偏离 / RSI」列显示的「—」表示未能取到数据，不代表该股没有这些指标。"
-            />
+        {tech?.cutoff && (
+          <div data-testid="screener-tech-clock" style={{ color: TEXT_SEC, marginBottom: 8 }}>
+            技术指标截至 {tech.cutoff}（5日、20日、MA偏离、RSI）
+            {usingPrior && `，仅供对照，不参与 ${honesty.fundamentalsAsOf} 的筛选和排序`}
+          </div>
+        )}
+        {tech?.busy && <div role="status" style={{ color: TEXT_SEC, marginBottom: 8 }}>正在读取本页技术指标…</div>}
+        {tech && tech.missing.length > 0 && (
+          <div data-testid="screener-tech-failed" role="status" style={{ marginBottom: 12, color: TEXT_SEC }}>
+            本页 {tech.missing.length} 只股票的技术指标获取失败或不完整。
+            {tech.dateIssue && '技术指标截止日无法核实或不一致，已隐藏相关值。'}
+            「—」表示未取得可核验的数据，不代表该股没有这些指标。
+            <Button size="small" onClick={retryTech}>重试技术指标</Button>
           </div>
         )}
 
@@ -1306,11 +1456,17 @@ const ScreenerPage: React.FC = () => {
               locale={{ emptyText: (
               <Empty
                 description={
-                  honesty.dataSource === 'partial' ? (
+                  honesty.dataSource === 'partial' && honesty.limitedSample ? (
+                    <div style={{ textAlign: 'center' }}>
+                      <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 6 }}>可核验范围内没有匹配的股票</div>
+                      <div style={{ fontSize: 13, color: 'var(--text-tertiary)' }}>其余股票数据不足，暂无法判断。</div>
+                    </div>
+                  ) : honesty.dataSource === 'partial' ? (
                     <div style={{ textAlign: 'center' }}>
                       <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text-primary)', marginBottom: 6 }}>在可评估的条件下没有匹配的股票</div>
                       <div style={{ fontSize: 13, color: 'var(--text-tertiary)' }}>
-                        另有 {honesty.unsupportedFields.length > 0 ? honesty.unsupportedFields.join('、') : '部分'} 条件缺少可核验值，结果不代表完整筛选
+                        {usingPrior && !honesty.unsupportedFields.length ? '结果仅反映所选快照日。'
+                          : `另有 ${honesty.unsupportedFields.length > 0 ? honesty.unsupportedFields.join('、') : '部分'} 条件缺少可核验值，结果不代表完整筛选`}
                       </div>
                     </div>
                   ) : (

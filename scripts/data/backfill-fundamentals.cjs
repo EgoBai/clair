@@ -2,10 +2,23 @@
 // 仅本地 PostgreSQL。默认干跑 20 只，--limit 0 全部，--symbols=000061.SZ 指定，--apply 原子发布。
 // 新库可用 --migrate 同步执行 008 迁移。统一冻结到库内最近行情日，禁止把本次可见的修订用于历史回测。
 const fs = require('node:fs');
-const { createHash } = require('node:crypto');
+const path = require('node:path');
+const { createHash, randomUUID } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 
-const PSQL = process.env.PSQL_BIN || '/opt/homebrew/opt/postgresql@15/bin/psql';
+function resolvePsqlBin() {
+  if (process.env.PSQL_BIN) return process.env.PSQL_BIN;
+  const pathDirs = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  for (const dir of pathDirs) {
+    const candidate = path.join(dir, 'psql');
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK);
+      return candidate;
+    } catch { /* continue */ }
+  }
+  return '/opt/homebrew/opt/postgresql@15/bin/psql';
+}
+const PSQL = resolvePsqlBin();
 const DB = process.env.DB_NAME || 'clair';
 
 // ---------- CLI ----------
@@ -18,9 +31,26 @@ const val = (f, d) => {
   return i >= 0 && argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : d;
 };
 
+const DATABASE_URL = process.env.DATABASE_URL || '';
+const ALLOW_REMOTE_PG = ['1', 'true'].includes(String(process.env.CLAIR_ALLOW_REMOTE_PG || '').trim().toLowerCase());
 const host = process.env.PGHOST || '/tmp';
-if (!host.startsWith('/') || !/^\w+$/.test(DB)) throw Error('仅允许本机 Unix socket 和库名');
+const localPin = process.env.CLAIR_LOCAL_PG_PIN || '';
+const loopback = ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(host);
+if (localPin && (!/^[a-f0-9]{32}$/.test(localPin) || DATABASE_URL || ALLOW_REMOTE_PG ||
+    !process.env.PGHOST || !process.env.PGUSER || !process.env.DB_NAME || process.env.PGDATABASE!==DB ||
+    !/^[1-9]\d{0,4}$/.test(process.env.PGPORT || '') || Number(process.env.PGPORT)>65535)) {
+  throw Error('收盘连接标识无效或参数冲突');
+}
+if (DATABASE_URL && !ALLOW_REMOTE_PG) {
+  throw Error('检测到 DATABASE_URL：默认拒绝远端连接；托管 PG 请显式设置 CLAIR_ALLOW_REMOTE_PG=1');
+}
+if (!DATABASE_URL && ((!host.startsWith('/') && !(localPin && loopback)) || host.includes(',') ||
+    process.env.PGHOSTADDR || process.env.PGSERVICE || !/^[\w.-]+$/.test(DB))) {
+  throw Error('仅允许本机 Unix socket 和库名（或显式启用 CLAIR_ALLOW_REMOTE_PG=1 并提供 DATABASE_URL）');
+}
 const APPLY = has('--apply');
+const QUARANTINE_FUTURE = has('--quarantine-future');
+const CHECKPOINT_DIR = val('--checkpoint-dir', '');
 // 干跑默认只抽 20 只（避免误触 5000+ 次外网请求）；--apply 不带 --limit 时默认全量
 const LIMIT = Number(val('--limit', APPLY ? '0' : '20'));
 const OFFSET = Number(val('--offset', '0'));
@@ -40,19 +70,69 @@ const FETCH_TIMEOUT_MS = envInt('CLAIR_FUNDAMENTALS_FETCH_TIMEOUT_MS', 12000, 10
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// ---------- DB helpers（与 scripts/data 其他脚本一致：psql CLI） ----------
+// ---------- DB helpers（兼容本机 Unix socket psql 与显式开启的 DATABASE_URL） ----------
+// 子进程只接收必要的 libpq 变量，禁用继承的连接覆盖项。绝不回显 URI 或原始子进程错误。
+function psqlEnvironment() {
+  const env = { PATH: process.env.PATH, HOME: process.env.HOME, PGCLIENTENCODING: 'UTF8' };
+  if (!DATABASE_URL) {
+    for (const key of ['PGPORT', 'PGUSER', 'PGPASSWORD', 'PGPASSFILE', 'PGCONNECT_TIMEOUT']) {
+      if (process.env[key]) env[key] = process.env[key];
+    }
+    if (localPin && process.env.PGSSLMODE) env.PGSSLMODE = process.env.PGSSLMODE;
+    return { ...env, PGHOST: host, PGDATABASE: DB };
+  }
+  try {
+    const url = new URL(DATABASE_URL);
+    const database = decodeURIComponent(url.pathname.slice(1));
+    if (!['postgres:', 'postgresql:'].includes(url.protocol) || !url.hostname ||
+        url.hostname.includes(',') || !database || /[=/\0]/.test(database) || url.hash) throw Error();
+    env.PGHOST = url.hostname.replace(/^\[|\]$/g, '');
+    env.PGPORT = url.port || '5432';
+    env.PGDATABASE = database;
+    if (url.username) env.PGUSER = decodeURIComponent(url.username);
+    if (url.password) env.PGPASSWORD = decodeURIComponent(url.password);
+    const params = new Map([
+      ['sslmode', 'PGSSLMODE'], ['sslrootcert', 'PGSSLROOTCERT'], ['sslcert', 'PGSSLCERT'],
+      ['sslkey', 'PGSSLKEY'], ['channel_binding', 'PGCHANNELBINDING'],
+      ['connect_timeout', 'PGCONNECT_TIMEOUT'], ['application_name', 'PGAPPNAME'],
+      ['target_session_attrs', 'PGTARGETSESSIONATTRS'],
+    ]);
+    for (const [key, value] of url.searchParams) {
+      const dest = params.get(key);
+      if (!dest || Object.hasOwn(env, dest) || !value) throw Error();
+      if (key === 'sslmode' && !['disable','allow','prefer','require','verify-ca','verify-full'].includes(value)) throw Error();
+      env[dest] = value;
+    }
+    return env;
+  } catch {
+    throw Error('数据库连接配置无效或含不支持的参数');
+  }
+}
+function runPsql(args, input) {
+  const env = psqlEnvironment();
+  try {
+    return execFileSync(PSQL, ['-X', '-w', ...args], {
+      env, input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024,
+    });
+  } catch (err) {
+    // Error.message、stderr、cause 和命令行都可能携带连接信息。
+    const status = Number.isInteger(err?.status) ? err.status : '未启动';
+    throw Error(`基本面数据库${input == null ? '查询' : '发布'}失败（psql 状态 ${status}）`);
+  }
+}
+// 与 catchup 的 LOCAL_FUNDAMENTALS_QUERY 对齐。重启、端点改动、同名异库均须重新核验。
+const verifyTarget = localPin ? `DO $m2_local$
+  BEGIN
+    IF md5(jsonb_build_array(current_database(), session_user::text, host(inet_server_addr()),
+    current_setting('port'), extract(epoch FROM pg_postmaster_start_time()),
+    (SELECT oid::text FROM pg_database WHERE datname=current_database()))::text) IS DISTINCT FROM '${localPin}'
+    THEN RAISE EXCEPTION '与收盘核验连接不一致，拒绝继续'; END IF;
+  END $m2_local$;` : '';
 function sql(q) {
-  return execFileSync(PSQL, ['-X', '-w', '-h', host, '-d', DB, '-t', '-A', '-F', '|', '-c', q], {
-    encoding: 'utf8',
-    maxBuffer: 256 * 1024 * 1024,
-  });
+  return runPsql(['-v', 'ON_ERROR_STOP=1', '-qAt', '-F', '|', '-f', '-'], `${verifyTarget}\n${q}`);
 }
 function sqlExec(text) {
-  return execFileSync(PSQL, ['-X', '-w', '-h', host, '-d', DB, '-v', 'ON_ERROR_STOP=1', '-q', '-f', '-'], {
-    input: text,
-    encoding: 'utf8',
-    maxBuffer: 256 * 1024 * 1024,
-  });
+  return runPsql(['-v', 'ON_ERROR_STOP=1', '-qAt', '-f', '-'], text);
 }
 
 function loadTargets() {
@@ -138,39 +218,131 @@ async function fetchDatacenterPage(reportName, columns, filter, sortColumns, sor
   };
 }
 
-async function fetchAllPages(label, reportName, columns, filter, sortColumns, sortTypes) {
-  const first = await fetchDatacenterPage(
-    reportName, columns, filter, sortColumns, sortTypes, BULK_PAGE_SIZE, 1);
-  const pages = Math.max(first.pages || 1, 1);
-  const all = [...first.rows];
-  let failedPages = 0;
-  let donePages = 0;
-  let nextPage = 2;
+// 首页是本批次的锚。即便页数和总行数未变，重拉首页也必须隔离所有旧分片。
+const digestPage = data => createHash('sha256').update(JSON.stringify(data)).digest('hex');
+function validPage(page) {
+  return Number.isSafeInteger(page?.count) && page.count > 0 &&
+    Number.isSafeInteger(page.pages) && page.pages > 0 && page.pages <= page.count &&
+    Array.isArray(page.rows) && page.rows.length > 0 && page.rows.length <= page.count &&
+    page.rows.every(row => row && typeof row === 'object' && !Array.isArray(row));
+}
+function readCheckpointPage(dir, label, page, query, batch) {
+  if (!dir) return null;
+  try {
+    const { checksum, ...entry } = JSON.parse(fs.readFileSync(path.join(dir, `${label}-p${page}.json`), 'utf8'));
+    if (entry.query !== query || entry.page !== page || typeof entry.batch !== 'string' || !/^[0-9a-f-]{36}$/.test(entry.batch) ||
+        (batch && entry.batch !== batch) || !validPage(entry) || checksum !== digestPage(entry)) return null;
+    return entry;
+  } catch {
+    return null;
+  }
+}
+function writeCheckpointPage(dir, label, page, query, batch, { count, pages, rows }) {
+  if (!dir) return;
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = path.join(dir, `${label}-p${page}.json`);
+  const entry = { query, batch, page, count, pages, rows };
+  const tmp = `${file}.tmp-${randomUUID()}`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify({ ...entry, checksum: digestPage(entry) }), { mode: 0o600, flag: 'wx' });
+    fs.renameSync(tmp, file);
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+}
+
+function pageMatches(first, part, number) {
+  if (!validPage(part) || part.count !== first.count || part.pages !== first.pages) return false;
+  const width = first.rows.length;
+  const last = first.count - (first.pages - 1) * width;
+  return last > 0 && last <= width && part.rows.length === (number === first.pages ? last : width);
+}
+
+function uniqueRows(rows) {
+  return new Set(rows.map(r => [r.SECUCODE, r.REPORTDATE || r.REPORT_DATE, r.EX_DIVIDEND_DATE].join('/'))).size;
+}
+
+function cachedPages(directory, label, query, pinned) {
+  const first = readCheckpointPage(directory, label, 1, query);
+  if (!first || !pageMatches(first, first, 1) ||
+      fs.existsSync(path.join(directory, `rejected-${first.batch}`))) return [];
+  const parts = [first];
+  for (let i = 2; i <= first.pages; i++) {
+    const part = readCheckpointPage(directory, label, i, query, first.batch);
+    if (pageMatches(first, part, i)) parts[i - 1] = part;
+    else if (!pinned) return []; // 缺页或损坏时，不能把另一时刻的响应拼进无版本的旧批次。
+  }
+  const rows = parts.flatMap(part => part.rows);
+  return uniqueRows(rows) === rows.length ? parts : [];
+}
+
+async function fetchAllPages(label, reportName, columns, filter, sortColumns, sortTypes, options = {}) {
+  const checkpointDir = options.checkpointDir || CHECKPOINT_DIR || '';
+  const pageFetcher = options.pageFetcher || fetchDatacenterPage;
+  const pageSize = options.pageSize ?? BULK_PAGE_SIZE;
+  // 只有上游提供不可变版本、且逐页响应能验证该版本时，才可跨请求补缺。
+  // 实际采集源目前没有这样的保证。交易日、总数和本地 UUID 均不是源版本。
+  const pin = options.sourceVersion ?? null;
+  if (!/^[A-Za-z0-9_-]+$/.test(label) || !Number.isSafeInteger(pageSize) || pageSize < 1 ||
+      (pin !== null && (typeof pin !== 'string' || !pin.trim()))) throw Error('分页参数无效');
+  const query = digestPage({ version: 3, label, tradeDate: options.tradeDate ?? null, pin,
+    reportName, columns, filter, sortColumns, sortTypes, pageSize });
+  const directory = checkpointDir ? path.join(checkpointDir, `${label}-${query}`) : '';
+  const parts = options.requireFresh || !directory ? [] : cachedPages(directory, label, query, pin !== null);
+  const fetchPage = p => pageFetcher(reportName, columns, filter, sortColumns, sortTypes, pageSize, p);
+  const cachedFirst = parts[0];
+  if (cachedFirst && parts.filter(Boolean).length === cachedFirst.pages) {
+    console.log(`[${label}] 原样回放完整本地批次，未向上游核验最新值`);
+    return parts.flatMap(part => part.rows);
+  }
+
+  const first = cachedFirst || await fetchPage(1);
+  if (!validPage(first) || first.rows.length > pageSize || !pageMatches(first, first, 1) ||
+      (!cachedFirst && pin !== null && first.sourceVersion !== pin)) {
+    throw Error(`${label} 分页不完整，首页或来源版本无效，取消整批`);
+  }
+  parts[0] = first;
+  const pages = first.pages;
+  let failedPages = 0, nextPage = 2, inconsistent = false;
   console.log(`[${label}] 共 ${pages} 页 / ${first.count} 行，分页并发 ${BULK_PAGE_CONCURRENCY}`);
   async function pageWorker() {
     for (;;) {
       const p = nextPage++;
       if (p > pages) return;
+      if (parts[p - 1]) continue;
       try {
-        const r = await fetchDatacenterPage(
-          reportName, columns, filter, sortColumns, sortTypes, BULK_PAGE_SIZE, p);
-        if (r.count !== first.count || r.pages !== pages) throw Error("页间总数变化");
-        all.push(...r.rows);
+        const part = await fetchPage(p);
+        if (!pageMatches(first, part, p) || (pin !== null && part.sourceVersion !== pin)) {
+          inconsistent = true;
+          throw Error('分页长度、总数或来源版本不一致');
+        }
+        parts[p - 1] = part;
       } catch (e) {
         failedPages++;
         console.warn(`[${label}] 第 ${p} 页失败: ${e.message}`);
       }
-      donePages++;
-      if (donePages % 20 === 0) console.log(`[${label}] 进度 ${donePages}/${pages - 1} 页，失败 ${failedPages}`);
-      await sleep(Math.max(SLEEP_MS,80));
+      if (!options.pageFetcher) await sleep(Math.max(SLEEP_MS, 80));
     }
   }
-  await Promise.all(
-    Array.from({ length: Math.min(BULK_PAGE_CONCURRENCY, Math.max(pages - 1, 1)) }, () => pageWorker()));
+  await Promise.all(Array.from({ length: Math.min(BULK_PAGE_CONCURRENCY, pages - 1) }, pageWorker));
+  const all = parts.flatMap(part => part.rows);
+  const unique = uniqueRows(all);
+  inconsistent ||= unique !== all.length || (!failedPages && all.length !== first.count);
   console.log(`[${label}] 批量拉取 ${all.length}/${first.count} 行（${pages} 页，失败 ${failedPages} 页）`);
-  const keys = new Set(all.map(r=>[r.SECUCODE,r.REPORTDATE || r.REPORT_DATE,r.EX_DIVIDEND_DATE].join('/')));
-  if (failedPages || all.length !== first.count || keys.size !== first.count)
-    throw Error(`${label} 分页不完整或重复，唯一行 ${keys.size}，取消整批`);
+
+  // 只在通过结构与重复检查后写入。首页最后原子替换，其他查询和并发代次互不失效。
+  if (directory && !inconsistent && (!failedPages || pin !== null)) {
+    const batch = randomUUID();
+    for (let p = 2; p <= pages; p++) {
+      if (parts[p - 1]) writeCheckpointPage(directory, label, p, query, batch, parts[p - 1]);
+    }
+    writeCheckpointPage(directory, label, 1, query, batch, first);
+  } else if (inconsistent && cachedFirst) {
+    // 缓存片段与新页合起来才显现的重复或版本冲突，只淘汰这一次使用的批次。
+    fs.writeFileSync(path.join(directory, `rejected-${cachedFirst.batch}`), '', { mode: 0o600 });
+  }
+  if (failedPages || inconsistent)
+    throw Error(`${label} 分页不完整或重复，唯一行 ${unique}，取消整批`);
   return all;
 }
 
@@ -238,7 +410,7 @@ async function capture() {
   if (!date || date > new Date(Date.now()+28800000).toISOString().slice(0,10)) throw Error('无有效行情基准日');
   const lo = String(Number(date.slice(0,4))-2)+'-12-30';
   const bulk = (label, name, cols, key, from) => fetchAllPages(label,name,cols,
-    `(${key}>'${from}')(${key}<='${date}')`, key+',SECURITY_CODE','-1,1');
+    `(${key}>'${from}')(${key}<='${date}')`, key+',SECURITY_CODE','-1,1',{ tradeDate: date, requireFresh: true });
   const reports = await bulk('ind','RPT_LICO_FN_CPD',IND_COLUMNS,'REPORTDATE',String(Number(date.slice(0,4))-3)+'-12-30');
   const balances = await bulk('bal','RPT_DMSK_FN_BALANCE',BAL_COLUMNS,'REPORT_DATE',lo);
   const dividends = await bulk('cash','RPT_SHAREBONUS_DET',PAY_COLUMNS,'EX_DIVIDEND_DATE',yearBefore(date));
@@ -252,27 +424,77 @@ async function capture() {
 
 const fields = ['roe','roa','ps_ratio','eps','dividend_yield','circulating_market_cap','debt_to_equity',
   'revenue_growth','profit_growth','float_shares','total_shares'];
-function rejectFutureDisclosures(input) {
+function quarantineFutureDisclosures(input) {
   const date = day(input.date);
   if (!date) throw Error('行情日无效');
-  for (const [rows, periodKey] of [[input.reports, 'REPORTDATE'], [input.balances, 'REPORT_DATE']]) {
-    for (const row of rows) {
+  const quarantined = [];
+  const filterRows = (rows, table, periodKey) => {
+    const kept = [];
+    for (const row of rows || []) {
       const period = day(row[periodKey]);
       const notice = day(row.NOTICE_DATE);
-      if (period && notice && period <= date && notice > date)
-        throw Error('存在行情日后的财报披露，拒绝发布');
+      const revision = row.UPDATE_DATE == null ? null : day(row.UPDATE_DATE);
+      const futureNotice = !!(period && notice && period <= date && notice > date);
+      const futureRevision = !!(period && revision && period <= date && revision > date);
+      if (futureNotice || futureRevision) {
+        quarantined.push({
+          table,
+          secucode: String(row.SECUCODE || '').trim().toUpperCase(),
+          period,
+          notice,
+          revision,
+          reason: futureNotice && futureRevision ? 'future_notice_and_revision'
+            : futureNotice ? 'future_notice_date' : 'future_update_date',
+        });
+        continue;
+      }
+      kept.push(row);
     }
+    return kept;
+  };
+  return {
+    quarantined,
+    cleanInput: {
+      ...input,
+      reports: filterRows(input.reports, 'RPT_LICO_FN_CPD', 'REPORTDATE'),
+      balances: filterRows(input.balances, 'RPT_DMSK_FN_BALANCE', 'REPORT_DATE'),
+    },
+  };
+}
+
+function rejectFutureDisclosures(input) {
+  const { quarantined } = quarantineFutureDisclosures(input);
+  if (quarantined.length > 0) {
+    throw Error('存在行情日后的财报披露，拒绝发布');
   }
 }
 
-function prepare(input) {
-  const {date,targets,start,fetchedAt,quotes}=input;
-  rejectFutureDisclosures(input);
-  const [ind,bal,pay]=[input.reports,input.balances,input.dividends].map(groupBySecucode);
+function prepare(input, options = {}) {
+  const quarantineMode = !!options.quarantineFuture;
+  let effectiveInput = input;
+  let quarantined = [];
+  if (quarantineMode) {
+    const res = quarantineFutureDisclosures(input);
+    effectiveInput = res.cleanInput;
+    quarantined = res.quarantined;
+  } else {
+    rejectFutureDisclosures(input);
+  }
+  const {date,targets,start,fetchedAt,quotes}=effectiveInput;
+  const quarantinedByCode = new Map();
+  for (const item of quarantined) {
+    if (!item.secucode) continue;
+    const list = quarantinedByCode.get(item.secucode) || [];
+    list.push(item);
+    quarantinedByCode.set(item.secucode, list);
+  }
+  const [ind,bal,pay]=[effectiveInput.reports,effectiveInput.balances,effectiveInput.dividends].map(groupBySecucode);
   const records=targets.map(t=>{
     if (t.day!==date) throw Error('行情日不统一');
     const row=compute(t,ind.get(t.symbol)||[],bal.get(t.symbol)||[],pay.get(t.symbol)||[],quotes[toTencentCode(t.symbol)]);
     row.source='eastmoney:RPT_LICO_FN_CPD+RPT_DMSK_FN_BALANCE+RPT_SHAREBONUS_DET+tencent:qt+daily_quotes';
+    const stockQuarantined = quarantinedByCode.get(t.symbol);
+    if (stockQuarantined?.length) row.evidence.pitQuarantined = stockQuarantined;
     row.evidence_id=createHash('sha256').update(JSON.stringify(row)).digest('hex');
     Object.assign(row.evidence,{start,fetchedAt});
     return row;
@@ -285,11 +507,18 @@ function prepare(input) {
 
 // 每次发布复核标的、日期、收盘价与市值；新版本和当前值同事务提交。
 // 历史仅追加。同一输入重复采集不改变首次取得时间，也不以旧版本覆盖新版本。
-function publish(input) {
+function publish(input, options = {}) {
   // 退市、暂停交易或来源撤回时，无新证据不抹去原行。当前读取仍校验版本与报价日。
   const rows=input.filter(r=>fields.some(k=>r[k]!==null));
   if (!rows.length) throw Error('无可核实的新值');
-  console.log('本批有可核实字段',rows.length,'全空保留原件',input.length-rows.length);
+  const byStock = input.flatMap(r => r.evidence?.pitQuarantined || []);
+  const quarantined = options.quarantined?.length ? options.quarantined : byStock;
+  if (quarantined !== byStock) {
+    const logged = new Set(quarantined.map(q => JSON.stringify(q)));
+    if (byStock.some(q => !logged.has(JSON.stringify(q)))) throw Error('隔离审计明细不完整');
+  }
+  const tradeDate = rows[0]?.evidence?.date || '';
+  console.log('本批有可核实字段',rows.length,'全空保留原件',input.length-rows.length,'PIT隔离行',quarantined.length);
   const columns=['stock_id',...fields,'report_date','balance_date','source','evidence_id','evidence','updated_at'];
   const names=columns.join(',');
   const updates=columns.slice(1).map(k=>k+'=excluded.'+k).join(',');
@@ -301,18 +530,69 @@ function publish(input) {
       IF (SELECT md5(string_agg(to_jsonb(f)::text,',' ORDER BY stock_id)) FROM stock_fundamentals f)
         IS DISTINCT FROM '${initial}' THEN RAISE EXCEPTION '备份后原表变化，拒绝迁移'; END IF;
     END $$;` : '';
-  const migration=has('--migrate') ? fs.readFileSync(require('node:path').join(__dirname,
+  const migration=has('--migrate') ? fs.readFileSync(path.join(__dirname,
     '../../backend/src/db/migrations/008_fundamental_evidence.sql'),'utf8') : '';
+  // 两种建库路径没有共同的明细列。使用固定 SQL 分支，未知结构或审计失败时整批回滚。
+  // 明细作为数据传入，不能让来源文本结束 DO 语句的美元引号。
+  const auditData = Buffer.from(JSON.stringify({
+    task_type: 'fundamentals', trade_date: tradeDate, target_date: tradeDate,
+    pit_quarantined_count: quarantined.length, quarantined,
+    records_processed: rows.length,
+  })).toString('base64');
+  const auditSql = quarantined.length > 0 ? `
+    details_json := convert_from(decode('${auditData}', 'base64'), 'UTF8')::jsonb
+      || jsonb_build_object('records_saved', saved,
+        'retained_count', (SELECT count(*) FROM m2_retained),
+        'retained', (SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY stock_id), '[]'::jsonb) FROM m2_retained r));
+    SELECT array_agg(attname::text) INTO cols FROM pg_attribute
+      WHERE attrelid = to_regclass('collection_logs') AND attnum > 0 AND NOT attisdropped;
+    IF cols @> ARRAY['source','status','task_type','start_time','end_time','records_fetched','records_saved','error_message'] THEN
+      -- backend/db/migrations/001_init_tables.sql，明细以 JSON 文本保存在 error_message。
+      INSERT INTO collection_logs (source, status, task_type, start_time, end_time, records_fetched, records_saved, error_message)
+      VALUES ('fundamentals', 'partial', 'fundamentals', transaction_timestamp(), clock_timestamp(),
+              ${rows.length}, saved, details_json::text);
+    ELSIF cols @> ARRAY['source','status','records_count','details','error_message'] THEN
+      -- backend/src/db/init-db.sql。
+      INSERT INTO collection_logs (source, status, records_count, details, error_message)
+      VALUES ('fundamentals', 'partial', saved, details_json,
+              'PIT 隔离 ${quarantined.length} 条未来披露或修订，详见 details');
+    ELSE
+      RAISE EXCEPTION '没有兼容的 collection_logs，无法审计隔离批次';
+    END IF;
+    IF NOT FOUND THEN RAISE EXCEPTION '隔离审计行未写入'; END IF;` : '';
   const result=sqlExec(`BEGIN ISOLATION LEVEL SERIALIZABLE;
     SET LOCAL standard_conforming_strings=on;
     SET LOCAL TIME ZONE 'Asia/Shanghai';
     SET LOCAL lock_timeout='5s';
+    ${verifyTarget}
     ${check}
     ${migration}
     CREATE TEMP TABLE stage ON COMMIT DROP AS
       SELECT * FROM jsonb_populate_recordset(NULL::stock_fundamentals,'${literal}'::jsonb);
     UPDATE stage SET updated_at=(evidence->>'fetchedAt')::timestamptz;
     LOCK TABLE stock_fundamentals IN SHARE ROW EXCLUSIVE MODE;
+    -- 只允许同一证券、已归档的当前报告期被未来披露或修订明确隔离。
+    -- 不用旧报告冒充新日证据，也不让这只证券阻断本批健康行。
+    CREATE TEMP TABLE m2_retained ON COMMIT DROP AS
+      SELECT f.stock_id, f.evidence->>'symbol' AS symbol, f.evidence_id,
+        f.evidence->>'date' AS retained_date, f.report_date, t.report_date AS candidate_report_date,
+        'pit_report_regression'::text AS reason
+      FROM stage t JOIN stock_fundamentals f ON f.stock_id=t.stock_id
+      JOIN stock_fundamental_history h ON h.stock_id=f.stock_id AND h.evidence_id=f.evidence_id
+      WHERE ${quarantined.length > 0 ? 'TRUE' : 'FALSE'}
+        AND f.report_date IS NOT NULL AND (t.report_date IS NULL OR t.report_date<f.report_date)
+        AND h.snapshot=to_jsonb(f) AND f.evidence->>'symbol'=t.evidence->>'symbol'
+        AND (f.evidence->>'date')::date <= (t.evidence->>'date')::date
+        AND EXISTS (
+          SELECT FROM jsonb_array_elements(t.evidence->'pitQuarantined') q
+          WHERE q->>'table'='RPT_LICO_FN_CPD' AND q->>'secucode'=t.evidence->>'symbol'
+            AND q->>'period'=f.report_date::text AND f.report_date<=(t.evidence->>'date')::date
+            AND ((q->>'reason' IN ('future_notice_date','future_notice_and_revision')
+                  AND (q->>'notice')::date>(t.evidence->>'date')::date)
+              OR (q->>'reason' IN ('future_update_date','future_notice_and_revision')
+                  AND (q->>'revision')::date>(t.evidence->>'date')::date))
+        );
+    CREATE TEMP TABLE m2_result (records_saved integer) ON COMMIT DROP;
     DO $$
     BEGIN
       IF EXISTS (
@@ -324,21 +604,36 @@ function publish(input) {
           OR q.close_price IS DISTINCT FROM (t.evidence->>'close')::numeric
           OR q.market_cap IS DISTINCT FROM (t.evidence->>'cap')::numeric
           OR t.updated_at > localtimestamp OR f.updated_at>t.updated_at
-          OR (f.evidence_id IS NOT NULL AND (f.report_date>t.report_date OR (f.report_date IS NOT NULL AND t.report_date IS NULL)
+          OR (f.evidence_id IS NOT NULL AND (
+            (f.report_date IS NOT NULL AND (t.report_date IS NULL OR f.report_date>t.report_date)
+              AND NOT EXISTS (SELECT FROM m2_retained r WHERE r.stock_id=t.stock_id))
             OR (f.evidence_id<>t.evidence_id AND EXISTS
               (SELECT FROM stock_fundamental_history h WHERE h.evidence_id=t.evidence_id))))
       ) THEN RAISE EXCEPTION '标的或行情变化、未来时间或版本倒退，取消整批'; END IF;
     END $$;
+    DO $m2_publish$
+    DECLARE
+      saved integer;
+      cols text[];
+      details_json jsonb;
+    BEGIN
     WITH changed AS (
-      INSERT INTO stock_fundamentals AS current_row (${names}) SELECT ${names} FROM stage
+      INSERT INTO stock_fundamentals AS current_row (${names}) SELECT ${names} FROM stage t
+      WHERE NOT EXISTS (SELECT FROM m2_retained r WHERE r.stock_id=t.stock_id)
       ON CONFLICT(stock_id) DO UPDATE SET ${updates}
         WHERE current_row.evidence_id IS DISTINCT FROM excluded.evidence_id
       RETURNING *
     )
     INSERT INTO stock_fundamental_history(evidence_id,stock_id,snapshot)
       SELECT evidence_id,stock_id,to_jsonb(changed) FROM changed;
+    GET DIAGNOSTICS saved = ROW_COUNT;
+    INSERT INTO m2_result VALUES (saved);
+    ${auditSql}
+    END $m2_publish$;
+    SELECT json_build_object('saved', records_saved, 'retained', (SELECT count(*) FROM m2_retained))
+      FROM m2_result;
     COMMIT;`);
-  return result;
+  return JSON.parse(result.trim());
 }
 
 async function main() {
@@ -362,17 +657,20 @@ async function main() {
   }
   if (new Set(input.targets.map(t=>t.id)).size!==input.targets.length) throw Error('目标重复');
   if (input.targets.some(t=>t.close && !input.quotes[toTencentCode(t.symbol)])) throw Error('原始行情缺证券');
-  const rows=prepare(input);
+  const quarantined = QUARANTINE_FUTURE ? quarantineFutureDisclosures(input).quarantined : [];
+  const rows=prepare(input, { quarantineFuture: QUARANTINE_FUTURE });
   if (output) fs.writeFileSync(output,raw,{flag:'wx',mode:0o600});
-  console.log('sourceSha256',sha,'行情日',input.date,'获取',input.fetchedAt);
+  console.log('sourceSha256',sha,'行情日',input.date,'获取',input.fetchedAt,'PIT隔离',quarantined.length);
   for (const k of fields) console.log(k,rows.filter(r=>r[k]!==null).length,'/',rows.length);
   if (APPLY) {
-    publish(rows);
-    console.log('已提交，内容不变的行不重复写入');
+    const { saved, retained } = publish(rows, { quarantined });
+    if (retained) console.warn('PIT 隔离导致报告期倒退，保留原日证据',retained,'只，未作为当日更新');
+    console.log(`[m2-publish] saved=${saved} retained=${retained} quarantined=${quarantined.length}`);
+    console.log('实际更新',saved,'只，保留原日',retained,'只，未变化的当前值和历史不重复写入');
   } else console.log('干跑，未写入。版本样本',rows[0]?.evidence_id);
 }
-module.exports={capture,prepare,publish,fields,rejectFutureDisclosures};
+module.exports={capture,prepare,publish,fields,rejectFutureDisclosures,quarantineFutureDisclosures,fetchAllPages,resolvePsqlBin};
 if (require.main===module) main().catch(e=>{
-  console.error('[fundamentals]',String(e.stderr||e.message).slice(0,480));
+  console.error('[fundamentals]',String(e.message).slice(0,480));
   process.exitCode=1;
 });

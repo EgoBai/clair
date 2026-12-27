@@ -7,15 +7,16 @@
 import { Request, Response, Router } from 'express';
 import { db, isMemoryMode } from '../db/dbFactory';
 import { FabricatedDataRefusedError } from '../db/FabricatedDataRefusedError';
-import { asEvidence, readEvidence, coverageFor, evidenceColumns, fundamentalJoin, withSnapshot } from '../utils/fundamentalEvidence';
+import { applyFieldCoverage, asEvidence, screeningColumns, screeningQuote, screeningQuoteJoin, readEvidence, coverageFor, evidenceColumns, fundamentalJoin, withSnapshot } from '../utils/fundamentalEvidence';
 import { fundamentalKeys, fundamentals } from '@shared/fundamentals';
+import { quoteNumber } from '../utils/quoteNumber';
 import { filterBy, marketCapYuan, screeningEvidence } from '../utils/screenerValues';
 import { catalogAuth, templateStore } from '../db/screenerTemplates';
 import { authMiddleware } from '../middleware/auth';
 import { validateBody, schemas } from '../middleware/validation';
 
 import { sendHonest, type HonestDataSource } from '../utils/apiResponse';
-import { readFundamentalFreshness, type FundamentalFreshness } from '../services/fundamentalFreshness';
+import { readScreeningClock, describeScreeningClock } from '../services/fundamentalFreshness';
 /**
  * 诚实数据契约发送器（本文件统一出口）：顶层 dataSource 与 data 内同源。
  *
@@ -44,6 +45,7 @@ interface ScreenerRequest {
   page?: number;
   pageSize?: number;
   cursor?: string;
+  allowPriorSnapshot?: boolean;
 }
 
 interface ScreenerTemplate {
@@ -345,35 +347,6 @@ function isFundamentalField(field: string): boolean {
   return FIELD_MAP[field]?.startsWith('f.') ?? false;
 }
 
-function hasUsableFundamentalClock(clock: FundamentalFreshness | null): boolean {
-  return Boolean(
-    clock &&
-    clock.quotesLatestDate &&
-    clock.fundamentalsAsOf &&
-    clock.quotesLatestDate === clock.fundamentalsAsOf &&
-    (clock.fundamentalsStatus === 'aligned' || clock.fundamentalsStatus === 'partial'),
-  );
-}
-
-function fundamentalClockReason(clock: FundamentalFreshness | null): string {
-  if (!clock) return '无法读取基本面快照日与行情最新日，基本面字段暂不可评估';
-  return `基本面快照日 ${clock.fundamentalsAsOf ?? '未知'} 与行情最新日 ${clock.quotesLatestDate ?? '未知'} 不一致或无法核验，相关字段已停用`;
-}
-
-function blockedFundamentalFields(
-  conditions: ScreenerCondition[],
-  clock: FundamentalFreshness | null,
-  requestedFields: string[] = [],
-): Set<string> {
-  // 旧测试桩没有 raw 查询能力时不改变既有字段契约。真实连接查询失败会返回非 null 的 unavailable 结果。
-  if (!clock || hasUsableFundamentalClock(clock)) return new Set();
-  return new Set([
-    ...(conditions ?? []).map((condition) => condition.field),
-    ...requestedFields,
-  ].filter(isFundamentalField));
-}
-
-
 // 字段目录中的来源和定义与 AI 和表单共用。
 const FIELD_META: Array<{ field: string; name: string; nameEn: string; category: string; unit: string; type: string }> = [
   // 行情数据
@@ -563,16 +536,18 @@ function applyConditionToQuery(
   return filterBy(query, dbField, cond);
 }
 
-function buildBaseQuery(schema: ScreenerSchema, connection: typeof db.connection) {
+function buildBaseQuery(
+  schema: ScreenerSchema,
+  connection: typeof db.connection,
+  priorDate: string | null = null,
+) {
   let query = connection
     .from('stocks as s')
-    .joinRaw(`
-      JOIN daily_quotes dq ON dq.stock_id = s.id
-       AND dq.trade_date = (SELECT MAX(trade_date) FROM daily_quotes)
-    `);
+    .joinRaw(screeningQuoteJoin(priorDate));
   // 基本面表存在才 JOIN；缺失时 f.* 条件都走「缺列诚实标注」，不会生成悬空列引用
   if (schema && hasFundamentalsTable(schema)) {
     query = query.joinRaw(fundamentalJoin);
+    if (priorDate) query = query.whereRaw('f.evidence_id IS NOT NULL');
   }
   return query.where('s.is_active', true);
 }
@@ -673,50 +648,35 @@ function stockColumns(schema: ScreenerSchema): string[] {
 }
 
 function mapStockRow(s: Record<string, string | null>) {
-  const pf = (x: string | null | undefined): number => {
-    if (x === null || x === undefined) return 0;
-    const v = parseFloat(String(x));
-    return Number.isFinite(v) ? v : 0;
-  };
-  const pn = (x: string | null | undefined): number | null => {
-    if (x === null || x === undefined) return null;
-    const v = parseFloat(String(x));
-    return Number.isFinite(v) ? v : null;
-  };
-  const pi = (x: string | null | undefined): number => {
-    if (x === null || x === undefined) return 0;
-    const v = parseInt(String(x), 10);
-    return Number.isFinite(v) ? v : 0;
-  };
   return {
     id: s.id,
     symbol: s.symbol,
     name: s.name,
     market: s.market,
     industry: s.industry,
-    price: pf(s.price),
-    changePercent: pf(s.change_percent),
-    volume: pi(s.volume),
-    turnover: pf(s.turnover),
-    turnoverRate: pf(s.turnover_rate),
-    amplitude: pf(s.amplitude),
-    peRatio: pn(s.pe_ratio),
-    pbRatio: pn(s.pb_ratio),
-    psRatio: pn(s.ps_ratio),
+    price: quoteNumber(s.price),
+    changePercent: quoteNumber(s.change_percent),
+    volume: quoteNumber(s.volume),
+    turnover: quoteNumber(s.turnover),
+    turnoverRate: quoteNumber(s.turnover_rate),
+    amplitude: quoteNumber(s.amplitude),
+    peRatio: quoteNumber(s.pe_ratio),
+    pbRatio: quoteNumber(s.pb_ratio),
+    psRatio: quoteNumber(s.ps_ratio),
     ...screeningEvidence(s),
     marketCap: marketCapYuan(s.market_cap),
-    circulatingMarketCap: pn(s.circulating_market_cap),
-    dividendYield: pn(s.dividend_yield),
-    roe: pn(s.roe),
-    roa: pn(s.roa),
-    eps: pn(s.eps),
+    circulatingMarketCap: quoteNumber(s.circulating_market_cap),
+    dividendYield: quoteNumber(s.dividend_yield),
+    roe: quoteNumber(s.roe),
+    roa: quoteNumber(s.roa),
+    eps: quoteNumber(s.eps),
     // 以下为 stock_fundamentals 补充返回的字段：NULL 保持 null（不用 0 冒充「未知」）
-    debtToAssetRatio:pn(s.debt_to_equity),
-    debtToEquity: pn(s.debt_to_equity), // 旧客户端兼容键
-    revenueGrowth: pn(s.revenue_growth),
-    profitGrowth: pn(s.profit_growth),
-    floatShares: pn(s.float_shares),
-    totalShares: pn(s.total_shares),
+    debtToAssetRatio:quoteNumber(s.debt_to_equity),
+    debtToEquity: quoteNumber(s.debt_to_equity), // 旧客户端兼容键
+    revenueGrowth: quoteNumber(s.revenue_growth),
+    profitGrowth: quoteNumber(s.profit_growth),
+    floatShares: quoteNumber(s.float_shares),
+    totalShares: quoteNumber(s.total_shares),
   };
 }
 
@@ -745,6 +705,74 @@ router.get('/screener/evidence/:symbol',async(req,res)=>{
 
 // ==================== 路由 ====================
 
+// 普通条件和服务端模板共用同一快照、字段可用性与排序。
+function runStockFilter({
+  conditions, logic = 'and', sortBy = 'change_percent', sortOrder = 'desc',
+  secondarySort, page: safePage = 1, pageSize: safePageSize = 50, allowPriorSnapshot = false,
+}: ScreenerRequest) {
+  return withSnapshot(db.connection, async (connection) => {
+    const original = await getScreenerSchema();
+    const requestedFields = [
+      ...(conditions || []).map((condition) => condition.field),
+      sortBy,
+      secondarySort?.field,
+    ].filter((field): field is string => Boolean(field));
+    const clock = await readScreeningClock(connection, requestedFields.filter(isFundamentalField), allowPriorSnapshot);
+    const { blockedFields } = clock;
+    let query = buildBaseQuery(original, connection, clock.priorDate);
+    const {available:schema,coverage,empty}=await coverageFor(query,original,FIELD_MAP,conditions || [],clock.prior);
+    const honesty = decideScreenerHonesty(conditions || [], logic, schema, blockedFields, requestedFields);
+    const meta = describeScreeningClock(clock, honesty, empty);
+    applyFieldCoverage(coverage, honesty);
+    query = applyConditions(query, conditions || [], logic, schema, blockedFields);
+
+    // 获取总数 (使用 COUNT(*) 窗口函数优化)
+    const countResult = await query.clone()
+      .clearSelect()
+      .clearOrder()
+      .count('* as total')
+      .first();
+    const totalCount = parseInt(String(countResult?.total || '0'));
+
+    // 排序
+    query = applySorting(query, sortBy, sortOrder, secondarySort, schema, blockedFields);
+
+    // 分页
+    const offset = (safePage - 1) * safePageSize;
+    const stocks = await query
+      .select(...screeningColumns(stockColumns(schema), clock.prior, schema.dq))
+      .limit(safePageSize)
+      .offset(offset);
+
+    return {
+      coverage,
+      ...meta,
+      stocks: stocks.map((row: Record<string, string | null>) => {
+        const stock = mapStockRow(row);
+        if (!clock.prior) return stock;
+        return {
+          ...stock,
+          price: quoteNumber(row.latest_price),
+          tradeDate: meta.fundamentalFreshness?.quotesLatestDate ?? null,
+          screeningQuote: screeningQuote(row),
+          fundamentalsAsOf: meta.fundamentalsAsOf,
+          fundamentalsLagDays: meta.fundamentalsLagDays,
+        };
+      }),
+      pagination: {
+        page: safePage,
+        pageSize: safePageSize,
+        totalCount,
+        totalPages: Math.ceil(totalCount / safePageSize),
+        hasNextPage: safePage * safePageSize < totalCount,
+        hasPrevPage: safePage > 1,
+      },
+      sortConfig: { sortBy, sortOrder, secondarySort },
+      honesty,
+    };
+  });
+}
+
 /**
  * 多条件组合筛选
  * POST /api/screener/filter
@@ -759,63 +787,15 @@ router.post('/screener/filter', validateBody(schemas.screenerFilter), async (req
       secondarySort,
       page = 1,
       pageSize = 50,
+      allowPriorSnapshot = false,
     }: ScreenerRequest = req.body;
 
     const safePageSize = Math.min(Math.max(pageSize, 1), 200);
     const safePage = Math.max(page, 1);
 
-    const result = await withSnapshot(db.connection, async (connection) => {
-        const original = await getScreenerSchema();
-        const requestedFields = [
-          ...(conditions || []).map((condition) => condition.field),
-          sortBy,
-          secondarySort?.field,
-        ].filter((field): field is string => Boolean(field));
-        const needsFundamentalClock = requestedFields.some(isFundamentalField);
-        const fundamentalFreshness = needsFundamentalClock ? await readFundamentalFreshness(connection) : null;
-        const blockedFields = blockedFundamentalFields(conditions || [], fundamentalFreshness, requestedFields);
-        let query = buildBaseQuery(original,connection);
-        const {available:schema,coverage,empty}=await coverageFor(query,original,FIELD_MAP,conditions || []);
-        const honesty = decideScreenerHonesty(conditions || [], logic, schema, blockedFields, requestedFields);
-        if (blockedFields.size) {
-          honesty.unavailableReason = `${fundamentalClockReason(fundamentalFreshness)}；空结果不代表「没有符合条件的股票」`;
-        } else if (empty.length) honesty.unavailableReason=`当日无可核验值的条件为 ${empty.join('、')}。`+
-          (honesty.dataSource==='partial'?'结果仅反映可用条件。':'条件无法评估，空结果不代表无人命中。');
-        query = applyConditions(query, conditions || [], logic, schema, blockedFields);
-
-        // 获取总数 (使用 COUNT(*) 窗口函数优化)
-        const countResult = await query.clone()
-          .clearSelect()
-          .clearOrder()
-          .count('* as total')
-          .first();
-        const totalCount = parseInt(String(countResult?.total || '0'));
-
-        // 排序
-        query = applySorting(query, sortBy, sortOrder, secondarySort, schema, blockedFields);
-
-        // 分页
-        const offset = (safePage - 1) * safePageSize;
-        const stocks = await query
-          .select(...stockColumns(schema))
-          .limit(safePageSize)
-          .offset(offset);
-
-        return {
-          coverage,
-          fundamentalFreshness,
-          stocks: stocks.map(mapStockRow),
-          pagination: {
-            page: safePage,
-            pageSize: safePageSize,
-            totalCount,
-            totalPages: Math.ceil(totalCount / safePageSize),
-            hasNextPage: safePage * safePageSize < totalCount,
-            hasPrevPage: safePage > 1,
-          },
-          sortConfig: { sortBy, sortOrder, secondarySort },
-          honesty,
-        };
+    const result = await runStockFilter({
+      conditions: conditions || [], logic, sortBy, sortOrder, secondarySort, allowPriorSnapshot,
+      page: safePage, pageSize: safePageSize,
     });
 
     // 诚实契约：请求含「库内不存在 / 无映射」的字段时，结果不得以 'real' 背书。
@@ -933,44 +913,14 @@ router.post('/screener/templates/:id/run', catalogAuth, validateBody(schemas.scr
       });
     }
 
-    const page = parseInt(req.body.page as string) || 1;
-    const pageSize = Math.min(parseInt(req.body.pageSize as string) || 50, 200);
-
-    const result = await withSnapshot(db.connection, async (connection) => {
-        const original = await getScreenerSchema();
-        let query = buildBaseQuery(original,connection);
-        const {available:schema,coverage,empty}=await coverageFor(query,original,FIELD_MAP,template.conditions);
-        const honesty = decideScreenerHonesty(template.conditions, 'and', schema);
-        if (empty.length) honesty.unavailableReason=`当日无可核验值的条件为 ${empty.join('、')}。`+
-          (honesty.dataSource==='partial'?'结果仅反映可用条件。':'条件无法评估，空结果不代表无人命中。');
-        query = applyConditions(query, template.conditions, 'and', schema);
-
-        const countResult = await query.clone()
-          .clearSelect()
-          .clearOrder()
-          .count('* as total')
-          .first();
-        const totalCount = parseInt(String(countResult?.total || '0'));
-
-        query = applySorting(query, template.sortBy, template.sortOrder, template.secondarySort, schema);
-
-        const offset = (page - 1) * pageSize;
-        const stocks = await query
-          .select(...stockColumns(schema))
-          .limit(pageSize)
-          .offset(offset);
-
-        return {
-          coverage,
-          stocks: stocks.map(mapStockRow),
-          pagination: {
-            page,
-            pageSize,
-            totalCount,
-            totalPages: Math.ceil(totalCount / pageSize),
-          },
-          honesty,
-        };
+    const result = await runStockFilter({
+      conditions: template.conditions,
+      sortBy: template.sortBy,
+      sortOrder: template.sortOrder,
+      secondarySort: template.secondarySort,
+      page: req.body.page,
+      pageSize: req.body.pageSize,
+      allowPriorSnapshot: req.body.allowPriorSnapshot === true,
     });
 
     // 模板条件里含「库内不存在 / 无映射」的字段时同样不得标 'real'（与 /screener/filter 同口径）
@@ -1145,6 +1095,7 @@ router.post('/screener/quick', async (req: Request, res: Response) => {
         const honesty = decideScreenerHonesty(filter.conditions, 'and', schema);
         if (empty.length) honesty.unavailableReason=`当日无可核验值的条件为 ${empty.join('、')}。`+
           (honesty.dataSource==='partial'?'结果仅反映可用条件。':'条件无法评估，空结果不代表无人命中。');
+        applyFieldCoverage(coverage, honesty);
         query = applyConditions(query, filter.conditions, 'and', schema);
 
         const countResult = await query.clone()

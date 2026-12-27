@@ -1,5 +1,8 @@
-import { fundamentalJoin } from '../utils/fundamentalEvidence';
-import { calendarPrecisionOfYear, validTradingDate, tradingDaysStrictlyBetween } from '../utils/tradingCalendar';
+import { buildPriorAlignedFundamentalJoin, fundamentalJoin } from '../utils/fundamentalEvidence';
+import { quoteTradingDate, calendarPrecisionOfYear, validTradingDate, tradingDaysStrictlyBetween } from '../utils/tradingCalendar';
+
+/** M2 / A2：安全错期降级窗口上限（交易日）。超出后必须硬禁用基本面字段。 */
+export const PRIOR_ALIGNED_MAX_LAG_TRADING_DAYS = 3;
 
 // 最新快照日只描述时点。可比数量复用筛选的逐证券匹配，不能拿全表最大日期替代。
 export const fundamentalFreshnessSql = `
@@ -60,6 +63,107 @@ export function fundamentalFreshness(quotesLatestDate: string | null, row?: read
 
 export type FundamentalFreshness = ReturnType<typeof fundamentalFreshness>;
 
+export type FundamentalClockMode = 'same_day' | 'prior_aligned_snapshot' | 'blocked';
+
+export interface FundamentalClockResolution {
+  mode: FundamentalClockMode;
+  allowed: boolean;
+  snapshotDate: string | null;
+  lagTradingDays: number | null;
+  reason: string;
+}
+
+/**
+ * 判别当前基本面时钟模式（严格模式默认不变；供显式开启 `allowPriorSnapshot` 的筛选接口使用）：
+ * - 同日对齐/部分对齐 → `same_day`
+ * - 滞后 1~3 个官方交易日（严禁未来日期与日历未知）→ `prior_aligned_snapshot`
+ * - 其余情形（>3 交易日、未来日期、矛盾计数、缺失）→ `blocked`
+ */
+export function resolveFundamentalClockMode(
+  clock: FundamentalFreshness | null,
+): FundamentalClockResolution {
+  if (!clock || !clock.quotesLatestDate || !clock.fundamentalsAsOf ||
+      !quoteTradingDate(clock.quotesLatestDate) || !quoteTradingDate(clock.fundamentalsAsOf)) {
+    return {
+      mode: 'blocked',
+      allowed: false,
+      snapshotDate: clock?.fundamentalsAsOf ?? null,
+      lagTradingDays: clock?.clockSkewDays ?? null,
+      reason: '无法读取基本面快照日与行情最新日，基本面字段暂不可评估',
+    };
+  }
+  if (
+    clock.quotesLatestDate === clock.fundamentalsAsOf &&
+    (clock.fundamentalsStatus === 'aligned' || clock.fundamentalsStatus === 'partial')
+  ) {
+    return {
+      mode: 'same_day',
+      allowed: true,
+      snapshotDate: clock.fundamentalsAsOf,
+      lagTradingDays: 0,
+      reason: clock.fundamentalsReason,
+    };
+  }
+  if (
+    clock.fundamentalsStatus === 'mismatch' &&
+    clock.clockSkewDays !== null &&
+    clock.fundamentalsAsOf < clock.quotesLatestDate &&
+    clock.clockSkewDays === tradingSkew(clock.quotesLatestDate,clock.fundamentalsAsOf) &&
+    clock.clockSkewDays >= 1 &&
+    clock.clockSkewDays <= PRIOR_ALIGNED_MAX_LAG_TRADING_DAYS
+  ) {
+    return {
+      mode: 'prior_aligned_snapshot',
+      allowed: true,
+      snapshotDate: clock.fundamentalsAsOf,
+      lagTradingDays: clock.clockSkewDays,
+      reason: `行情已至 ${clock.quotesLatestDate}，基本面暂沿用 ${clock.fundamentalsAsOf} 对齐快照（滞后 ${clock.clockSkewDays} 个交易日，≤${PRIOR_ALIGNED_MAX_LAG_TRADING_DAYS} 交易日降级窗口；估值口径按 ${clock.fundamentalsAsOf} 收盘价互证，非 ${clock.quotesLatestDate} 当日重算）`,
+    };
+  }
+  return {
+    mode: 'blocked',
+    allowed: false,
+    snapshotDate: clock.fundamentalsAsOf,
+    lagTradingDays: clock.clockSkewDays,
+    reason: `基本面快照日 ${clock.fundamentalsAsOf} 与行情最新日 ${clock.quotesLatestDate} 差距超限或无法核验（滞后 ${clock.clockSkewDays ?? '未知'} 个交易日），相关字段已停用`,
+  };
+}
+
+/**
+ * 核验上一快照日 `snapshotDate` 在其自身交易日的 `daily_quotes` 下确实存在可比证据记录。
+ */
+export async function readPriorAlignedCoverage(
+  connection: FreshnessConnection,
+  snapshotDate: string,
+): Promise<{ universe: number; matched: number } | null> {
+  if (typeof connection.raw !== 'function' || !validTradingDate(snapshotDate)) return null;
+  try {
+    const joinSql = buildPriorAlignedFundamentalJoin(snapshotDate);
+    const result = await connection.raw(`
+      SELECT '${snapshotDate}' AS snapshot_day,
+             count(*) AS universe,
+             count(f.evidence_id) AS prior_matched
+      FROM stocks s
+      ${joinSql}
+      WHERE s.is_active AND dq_f.trade_date IS NOT NULL
+        AND EXISTS (SELECT 1 FROM daily_quotes latest WHERE latest.stock_id=s.id
+          AND latest.trade_date=(SELECT MAX(trade_date) FROM daily_quotes))
+    `);
+    const rows = (result as { rows?: unknown[] })?.rows;
+    const first = rows?.[0] ?? (Array.isArray(result) ? result[0] : undefined);
+    const get = (name: string): unknown =>
+      first && typeof first === 'object' && !Array.isArray(first)
+        ? (first as Record<string, unknown>)[name]
+        : undefined;
+    const universe = readCount(get('universe'));
+    const matched = readCount(get('prior_matched'));
+    if (universe === null || matched === null || matched > universe) return null;
+    return { universe, matched };
+  } catch {
+    return null;
+  }
+}
+
 type FreshnessConnection = {
   raw?: (sql: string) => Promise<unknown>;
 };
@@ -90,4 +194,58 @@ export async function readFundamentalFreshness(connection: FreshnessConnection):
   } catch {
     return fundamentalFreshness(null);
   }
+}
+
+// 可用窗口与实际使用分开。未选择、超窗或没有逐股可比证据时，保留诊断时钟，禁用旧值。
+export async function readScreeningClock(connection: FreshnessConnection, fields: string[], allowPrior: boolean) {
+  const clock = fields.length ? await readFundamentalFreshness(connection) : null;
+  const candidate = clock && resolveFundamentalClockMode(clock);
+  let mode: FundamentalClockMode | null = candidate ? 'blocked' : null;
+  if (candidate?.mode === 'same_day') mode = 'same_day';
+  if (allowPrior === true && candidate?.mode === 'prior_aligned_snapshot' && candidate.snapshotDate) {
+    const coverage = await readPriorAlignedCoverage(connection, candidate.snapshotDate);
+    if (coverage && coverage.matched > 0) mode = 'prior_aligned_snapshot';
+  }
+  const prior = mode === 'prior_aligned_snapshot';
+  const blocked = mode === 'blocked';
+  return {
+    prior,
+    priorDate: prior ? candidate!.snapshotDate : null,
+    blockedFields: new Set(blocked ? fields : []),
+    reason: blocked
+      ? `基本面快照日 ${clock?.fundamentalsAsOf ?? '未知'} 与行情最新日 ${clock?.quotesLatestDate ?? '未知'} 不一致或无法核验，相关字段已停用。空结果不代表没有符合条件的股票`
+      : prior ? candidate!.reason : null,
+    meta: {
+      fundamentalFreshness: clock,
+      fundamentalsMode: mode,
+      fundamentalsAsOf: blocked ? null : clock?.fundamentalsAsOf ?? null,
+      fundamentalsLagDays: blocked ? null : candidate?.lagTradingDays ?? null,
+    },
+  };
+}
+
+export function describeScreeningClock(
+  clock: Awaited<ReturnType<typeof readScreeningClock>>,
+  honesty: {dataSource:string; unavailableReason?:string; unsupportedFields?:string[]},
+  empty: string[],
+  missingOnlyTechnical = false,
+) {
+  if (clock.prior && honesty.dataSource === 'real') honesty.dataSource = 'partial';
+  const reasons: string[] = [];
+  if (clock.reason) reasons.push(clock.reason);
+  const noValue = empty.filter(field=>!clock.blockedFields.has(field));
+  if (noValue.length) {
+    const other = honesty.unsupportedFields?.filter(k=>!empty.includes(k) && !clock.blockedFields.has(k));
+    reasons.push(`${clock.prior ? '快照日' : '当日'}无可核验值的条件为 ${noValue.join('、')}`);
+    if (other?.length) reasons.push(`其他不可评估条件为 ${other.join('、')}`);
+    reasons.push(honesty.dataSource === 'partial' ? '结果仅反映可用条件' : '条件无法评估，空结果不代表无人命中');
+  } else if (!clock.blockedFields.size && honesty.unavailableReason) {
+    reasons.push(honesty.unavailableReason);
+  }
+  honesty.unavailableReason = reasons.join('。') || undefined;
+  // 已按明确选择的旧日核验基本面，仅因技术指标缺失无法评估时，保留实际使用的日期和滞后。
+  if (clock.prior && honesty.dataSource === 'unavailable' && !missingOnlyTechnical) {
+    return {...clock.meta, fundamentalsMode:'blocked' as const, fundamentalsAsOf:null, fundamentalsLagDays:null};
+  }
+  return clock.meta;
 }
