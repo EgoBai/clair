@@ -1,5 +1,7 @@
 import { accountId, accountStorageKey } from '../utils/authToken';
 import { requireOwner } from '../utils/accountStore';
+import { qualifiedMarket } from '../utils/symbolCode';
+import { asRow } from '../utils/watchlistBatches';
 /**
  * R0'-6 回头看（Look-back）快照服务
  * ============================================================================
@@ -443,37 +445,87 @@ export async function fetchBenchmarkLevel(fetchImpl: FetchLike = fetch): Promise
   }
 }
 
-/**
- * 批量获取当前真实价格（symbol → price）。仅收录有限正数，
- * 缺失/无行情的 symbol 不出现在结果中（调用方视为不可用）。
- */
+type QuoteSecurity = NonNullable<ReturnType<typeof qualifiedMarket>>;
+
+function readQuoteSecurity(symbol: unknown, market?: unknown): QuoteSecurity | null {
+  if (typeof symbol !== 'string') return null;
+  return qualifiedMarket(symbol) ?? (typeof market === 'string'
+    ? qualifiedMarket(`${symbol.trim()}.${market.trim()}`) : null);
+}
+
+function priceKey(security: QuoteSecurity): string {
+  return `${security.code}.${security.market.toUpperCase()}`;
+}
+
+function matchesQuoteSecurity(row: Record<string, unknown>, security: QuoteSecurity): boolean {
+  if (row.market != null && (typeof row.market !== 'string' || row.market.trim().toLowerCase() !== security.market)) {
+    return false;
+  }
+  return [row.symbol, row.code].every(value => {
+    if (value == null) return true;
+    if (typeof value !== 'string') return false;
+    const qualified = qualifiedMarket(value);
+    return qualified ? priceKey(qualified) === priceKey(security) : value.trim() === security.code;
+  });
+}
+
+function readCurrentPrice(row: Record<string, unknown>, security: QuoteSecurity): number | null {
+  // latestQuote=null 是明确缺价。只有旧格式未带该字段时才读取平铺价格。
+  const quote = row.latestQuote === undefined ? row : asRow(row.latestQuote);
+  if (row.dataSource === 'unavailable' || quote.dataSource === 'unavailable'
+    || !matchesQuoteSecurity(quote, security)) return null;
+  const raw = quote.closePrice ?? quote.close_price ?? quote.price;
+  const price = typeof raw === 'string' && raw.trim() ? Number(raw) : raw;
+  return isFinitePositive(price) ? price : null;
+}
+
+/** 批量获取已核实所属交易所的当前价格。旧快照没有市场凭据时保持缺价。 */
 export async function fetchCurrentPrices(
   symbols: string[],
   fetchImpl: FetchLike = fetch
 ): Promise<Record<string, number>> {
   const out: Record<string, number> = {};
-  if (symbols.length === 0) return out;
+  const requested = new Map<string, string>();
+  for (const symbol of symbols) {
+    const security = readQuoteSecurity(symbol);
+    if (security && !requested.has(priceKey(security))) requested.set(priceKey(security), symbol.trim());
+  }
+  if (requested.size === 0) return out;
   try {
     const resp = await fetchImpl('/api/stocks/batch/quotes', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ symbols }),
+      body: JSON.stringify({ symbols: [...requested.values()] }),
     });
     if (!resp.ok) return out;
-    const payload = unwrap(await safeJson(resp)) as Record<string, unknown> | null;
-    const stocks: unknown[] = Array.isArray(payload?.stocks)
-      ? (payload?.stocks as unknown[])
-      : Array.isArray(payload)
-        ? (payload as unknown[])
-        : [];
+    const json = await safeJson(resp);
+    const envelope = asRow(json);
+    const payload = unwrap(json);
+    const data = asRow(payload);
+    if ([envelope, data].some(part => part.success === false || part.dataSource === 'unavailable')) return out;
+    const workerArray = Array.isArray(payload);
+    const stocks = workerArray ? payload : data.stocks;
+    if (!Array.isArray(stocks)) return out;
+
+    const found = new Map<string, number | null>();
     for (const item of stocks) {
-      if (!item || typeof item !== 'object') continue;
-      const q = item as Record<string, unknown>;
-      const symbol =
-        typeof q.symbol === 'string' ? q.symbol : typeof q.code === 'string' ? q.code : '';
-      const lq = (q.latestQuote ?? null) as Record<string, unknown> | null;
-      const price = Number(lq?.closePrice ?? lq?.close_price ?? q.price);
-      if (symbol.length > 0 && Number.isFinite(price) && price > 0) out[symbol] = price;
+      const row = asRow(item);
+      const reported = readQuoteSecurity(row.symbol ?? row.code, row.market);
+      const target = row.requested == null ? reported : readQuoteSecurity(row.requested);
+      if (!target) continue;
+      const key = priceKey(target);
+      if (!requested.has(key)) continue;
+      // requested 仅定位请求。行情自身也须证明市场和证券代码一致。
+      const verified = (!workerArray || row.requested != null) &&
+        reported != null && priceKey(reported) === key && matchesQuoteSecurity(row, target);
+      const price = verified ? readCurrentPrice(row, target) : null;
+      // 同一标的的冲突记录整组不可用，避免靠回包顺序选择结果。
+      const previous = found.get(key);
+      found.set(key, previous === undefined || previous === price ? price : null);
+    }
+    for (const key of requested.keys()) {
+      const price = found.get(key);
+      if (isFinitePositive(price)) out[key] = price;
     }
   } catch {
     /* 保留已取到的，其余视为不可用 */
@@ -481,21 +533,20 @@ export async function fetchCurrentPrices(
   return out;
 }
 
-/** 从当前价格表里取快照 symbol 的当前价（兼容带/不带交易所后缀）。 */
+/** 只按完整市场身份查价。前缀、后缀可以等价，缺少市场的旧快照保持不可用。 */
 export function pickCurrentPrice(
   prices: Record<string, number>,
   symbol: string
 ): number | null {
-  if (Object.prototype.hasOwnProperty.call(prices, symbol)) {
-    const v = prices[symbol];
-    return Number.isFinite(v) && v > 0 ? v : null;
+  const security = readQuoteSecurity(symbol);
+  if (!security) return null;
+  const expected = priceKey(security);
+  let price: number | null = null;
+  for (const [key, value] of Object.entries(prices)) {
+    const candidate = readQuoteSecurity(key);
+    if (!candidate || priceKey(candidate) !== expected) continue;
+    if (!isFinitePositive(value) || (price !== null && value !== price)) return null;
+    price = value;
   }
-  const pure = symbol.replace(/\.(SH|SZ|BJ)$/i, '');
-  for (const key of Object.keys(prices)) {
-    if (key.replace(/\.(SH|SZ|BJ)$/i, '') === pure) {
-      const v = prices[key];
-      return Number.isFinite(v) && v > 0 ? v : null;
-    }
-  }
-  return null;
+  return price;
 }

@@ -6,8 +6,7 @@
  * Tab 1: 📊 自选追踪 — 分组管理 + 实时行情表 + AI总结 + 异动提醒 + 推荐发现
  * Tab 2: 📈 AI复盘   — 区间表现复盘 + 涨跌分布 + AI分析 + 快速回测
  * 
- * 共享数据: 通过 useWatchlistData hook 一次加载行情/异动/信号，
- *          然后通过 WatchlistDataProvider Context 分发给两个 Tab。
+ * 仅挂载当前面板，页头使用面板实际采用的结果时间。
  *
  * ── 展示窗口（VITE_SHOWCASE=1）──
  * 无后端时，本页探测后端不可达后改渲染**演示自选 / 演示复盘**，
@@ -16,7 +15,7 @@
  */
 
 import React, { useMemo, useCallback, useState, useEffect } from 'react';
-import { useSearchParams, useNavigate } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import { Tabs, Typography, Space, Table, Tag, Card } from 'antd';
 import {
   StarFilled,
@@ -24,8 +23,7 @@ import {
   LoadingOutlined,
 } from '@ant-design/icons';
 import { THEME } from '../styles/theme-constants';
-import { useWatchlistData } from '../hooks/useWatchlistData';
-import { WatchlistDataProvider } from '../contexts/WatchlistDataContext';
+import type { WatchlistPanelStatus } from '../hooks/useWatchlistData';
 import { isShowcaseBuild, isBackendReachable, DEMO_LABEL } from '../utils/showcase';
 import { useSyncPageDataSource } from '../utils/pageDataSource';
 import {
@@ -179,14 +177,15 @@ const DemoReviewPanel: React.FC = () => (
 
 const WatchlistHubPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
-  const navigate = useNavigate();
 
   // Read active tab from URL: /watchlist?tab=review → review tab
   const rawTab = searchParams.get('tab') || '';
   const activeTab: HubTab = rawTab === 'review' ? 'review' : 'tracking';
 
-  // ---- 共享数据加载 (一次性) ----
-  const watchlistData = useWatchlistData(30_000); // 30s auto-refresh
+  const [panel, setPanel] = useState<WatchlistPanelStatus>({ totalCount: 0, loading: false, updatedAt: null });
+  const updated = panel.updatedAt?.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+
+  const updateLabel = updated ? ` · ${activeTab === 'tracking' ? '当前组 ' : ''}${updated} 更新` : '';
 
   // ---- 展示模式：探测后端，不可达则走演示分支 ----
   const [demoMode, setDemoMode] = useState(false);
@@ -217,7 +216,6 @@ const WatchlistHubPage: React.FC = () => {
   }, [activeTab]);
 
   return (
-    <WatchlistDataProvider value={watchlistData}>
       <div
         className="watchlist-hub-page"
         style={{
@@ -255,12 +253,13 @@ const WatchlistHubPage: React.FC = () => {
               <Text style={{ color: THEME.textSec, fontSize: 12 }}>
                 {demoMode
                   ? `演示数据 · ${DEMO_WATCHLIST.length} 只股票（非真实行情）`
-                  : watchlistData.totalCount > 0
-                  ? `追踪 ${watchlistData.totalCount} 只股票 · ${watchlistData.lastRefresh.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })} 更新`
+                  : probing ? '正在检测数据来源…'
+                  : panel.totalCount > 0
+                  ? `追踪 ${panel.totalCount} 只股票${updateLabel}`
                   : '暂无自选股，请先添加'}
               </Text>
             </div>
-            {!demoMode && watchlistData.quotesLoading && (
+            {!demoMode && panel.loading && (
               <LoadingOutlined style={{ color: THEME.accent, fontSize: 14 }} spin />
             )}
           </Space>
@@ -293,15 +292,14 @@ const WatchlistHubPage: React.FC = () => {
               activeTab === 'tracking' ? <DemoTrackingPanel /> : <DemoReviewPanel />
             ) : (
               activeTab === 'tracking' ? (
-                <WatchlistPage />
+                <WatchlistPage onStatus={setPanel} />
               ) : (
-                <ReviewPage />
+                <ReviewPage onStatus={setPanel} />
               )
             )}
           </div>
         </div>
       </div>
-    </WatchlistDataProvider>
   );
 };
 

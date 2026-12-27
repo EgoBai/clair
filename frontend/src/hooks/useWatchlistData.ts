@@ -1,8 +1,7 @@
 import { watchlistKey } from './useWatchlistGroups';
 /**
  * useWatchlistData — 共享自选股数据加载 hook
- * WatchlistHubPage 使用此 hook 加载一次数据，然后通过 Context 传递给
- * 「自选追踪」和「AI复盘」两个 Tab 面板，避免重复请求。
+ * Hub 由当前可见面板上报刷新状态，不在外层重复加载。
  */
 
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
@@ -11,6 +10,16 @@ import { apiFetch } from '../utils/api';
 /* ------------------------------------------------------------------ */
 /*  Types                                                              */
 /* ------------------------------------------------------------------ */
+
+export interface WatchlistPanelStatus {
+  totalCount: number;
+  loading: boolean;
+  updatedAt: Date | null;
+}
+
+export interface WatchlistPanelProps {
+  onStatus?: (status: WatchlistPanelStatus) => void;
+}
 
 export interface WatchlistGroup {
   id: string;
@@ -252,6 +261,7 @@ function alertSortTime(r: AlertRule): number {
 export async function fetchAlertsForSymbols(
   symbols: string[],
   nameOf?: (symbol: string) => string,
+  signal?: AbortSignal,
 ): Promise<AlertsFetchOutcome> {
   const uniq = Array.from(new Set(symbols.filter(Boolean)));
   const empty: AlertsFetchOutcome = {
@@ -263,6 +273,7 @@ export async function fetchAlertsForSymbols(
     uniq.map(async (symbol) => {
       const resp = await apiFetch(
         `/api/alerts?symbol=${encodeURIComponent(symbol)}&page=1&pageSize=100`,
+        { signal },
       );
       const data = await resp.json();
       if (!data?.success) {

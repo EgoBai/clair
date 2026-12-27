@@ -9,7 +9,7 @@
  *  e) localStorage 往返；
  *  f) 版本不符 / JSON 损坏时的防御路径（必须不抛异常）。
  */
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
   SNAPSHOT_STORAGE_KEY,
   SNAPSHOT_SCHEMA_VERSION,
@@ -21,6 +21,8 @@ import {
   saveSnapshots,
   createSnapshot,
   removeSnapshot,
+  fetchCurrentPrices,
+  pickCurrentPrice,
   type ReviewSnapshot,
 } from '../services/reviewSnapshot';
 
@@ -59,6 +61,129 @@ describe('reviewSnapshot · 纯计算', () => {
     expect(computeExcessReturn(10, null)).toBeNull();
     expect(computeExcessReturn(null, 3)).toBeNull();
     expect(computeExcessReturn(null, null)).toBeNull();
+  });
+});
+
+describe('reviewSnapshot · 回看报价归属', () => {
+  const sz = '000001.SZ';
+  const sh = '000001.SH';
+  const other = '600519.SH';
+  const positive = { requested: sz, symbol: sz, code: '000001', market: 'SZ', latestQuote: { closePrice: 76 } };
+  const missing = { requested: sh, symbol: sh, code: '000001', market: null, latestQuote: null, dataSource: 'unavailable' };
+  const conflict = { requested: sh, symbol: '000001', market: 'SZ', latestQuote: { closePrice: 4100 } };
+  const raw = (...rows: unknown[]) => ({ success: true, data: rows });
+  const stocks = (...rows: unknown[]) => ({ success: true, dataSource: 'real', data: { stocks: rows } });
+
+  async function prices(symbols: string[], payload: unknown) {
+    const reply = vi.fn<typeof fetch>(async () => Response.json(payload));
+    const result = await fetchCurrentPrices(symbols, reply);
+    expect(reply).toHaveBeenCalledTimes(1);
+    const [url, init] = reply.mock.calls[0];
+    expect(url).toBe('/api/stocks/batch/quotes');
+    expect(init?.method).toBe('POST');
+    expect(JSON.parse(String(init?.body))).toEqual({ symbols });
+    return result;
+  }
+
+  it.each([[sz], [sh], [sz, sh], [sh, sz]].map(symbols => [symbols.join('、'), symbols] as const))(
+    '%s 只计算有本市场当前价的回看收益',
+    async (_, symbols) => {
+      const result = await prices(symbols, raw(...symbols.map(symbol => symbol === sz ? positive : missing)));
+      expect(result).toEqual(symbols.includes(sz) ? { [sz]: 76 } : {});
+      for (const symbol of symbols) {
+        const price = pickCurrentPrice(result, symbol);
+        const outcome = computeOutcome(
+          makeSnapshot({ symbol, priceAtSnapshot: symbol === sz ? 50 : 40 }),
+          { price, benchmarkLevel: 3060 },
+        );
+        if (symbol === sz) {
+          expect(price).toBe(76);
+          expect(outcome).toMatchObject({ stockChangePct: 52, excessReturnPct: 50, verdict: 'fulfilled' });
+        } else {
+          expect(price).toBeNull();
+          expect(outcome).toMatchObject({ stockChangePct: null, excessReturnPct: null, verdict: 'insufficient' });
+        }
+      }
+    },
+  );
+
+  it('同一明确市场的前缀和后缀兼容，裸码和异市不能补价', () => {
+    expect(pickCurrentPrice({ sz000001: 76 }, 'SZ.000001')).toBe(76);
+    expect(pickCurrentPrice({ '000001.sz': 76 }, sz)).toBe(76);
+    expect(pickCurrentPrice({ [sz]: 76 }, sh)).toBeNull();
+    expect(pickCurrentPrice({ '000001': 76 }, sh)).toBeNull();
+    expect(pickCurrentPrice({ [sz]: 76, [sh]: 4100 }, '000001')).toBeNull();
+    expect(pickCurrentPrice({ '000001': 76 }, '000001')).toBeNull();
+    expect(pickCurrentPrice({ [sz]: 76, sz000001: 88 }, sz)).toBeNull();
+  });
+
+  it('只含旧裸码的快照无市场证据，保留快照原样且不取猜测价', async () => {
+    const original = makeSnapshot({ symbol: '000001' });
+    const storage = JSON.stringify({ version: SNAPSHOT_SCHEMA_VERSION, snapshots: [original] });
+    localStorage.setItem(SNAPSHOT_STORAGE_KEY, storage);
+    try {
+      const fetcher = vi.fn<typeof fetch>(async () => Response.json(raw(positive)));
+      const loaded = loadSnapshots();
+      expect(loaded).toEqual([original]);
+      expect(await fetchCurrentPrices(loaded.map(snapshot => snapshot.symbol), fetcher)).toEqual({});
+      expect(fetcher).not.toHaveBeenCalled();
+      expect(localStorage.getItem(SNAPSHOT_STORAGE_KEY)).toBe(storage);
+    } finally {
+      localStorage.removeItem(SNAPSHOT_STORAGE_KEY);
+    }
+  });
+
+  it('原始数组拒绝错市场，并且不污染回包中正确匹配的另一只', async () => {
+    expect(await prices([sz, sh], raw(conflict, { ...positive, symbol: '000001' }))).toEqual({ [sz]: 76 });
+    expect(await prices([sz, sh], raw({ ...positive, symbol: '000001' }, conflict))).toEqual({ [sz]: 76 });
+  });
+
+  it('data.stocks 支持明确市场的代码和同市场别名，不采用来源冲突的行情', async () => {
+    expect(await prices([sz, sh, other], stocks(
+      { symbol: '000001', market: 'SZ', latestQuote: { closePrice: 76 } },
+      { ...conflict, symbol: sh },
+      { symbol: 'SH.600519', price: '1800.00' },
+    ))).toEqual({ [sz]: 76, [other]: 1800 });
+  });
+
+  it('回显代码与实际证券标识同时核验，裸回包不能借给限定市场', async () => {
+    expect(await prices([sz, sh], stocks(
+      { ...positive, code: '000002' },
+      { symbol: '000001', latestQuote: { closePrice: 4100 } },
+    ))).toEqual({});
+    expect(await prices([sz, sh], raw(
+      { ...positive, requested: '000002.SZ' },
+      { ...missing, market: 'SH', dataSource: 'real', latestQuote: { symbol: sz, closePrice: 76 } },
+    ))).toEqual({});
+  });
+
+  it('同标的合法和冲突记录两种顺序都隔离，等值的合法重复可用', async () => {
+    const wrongMarket = { ...positive, symbol: sh, market: 'SH', latestQuote: { closePrice: 4100 } };
+    const peer = { requested: other, symbol: other, market: 'SH', latestQuote: { closePrice: 1800 } };
+    for (const colliding of [[positive, wrongMarket], [wrongMarket, positive]]) {
+      expect(await prices([sz, other], raw(...colliding, peer))).toEqual({ [other]: 1800 });
+    }
+    expect(await prices([sz], raw(positive, { ...positive, symbol: 'sz000001' }))).toEqual({ [sz]: 76 });
+    const different = { ...positive, latestQuote: { closePrice: 88 } };
+    for (const colliding of [[positive, different], [different, positive]]) {
+      expect(await prices([sz], raw(...colliding))).toEqual({});
+    }
+  });
+
+  it('业务不可用、显式缺价和非法价格都不会取到旧值', async () => {
+    expect(await prices([sz], { ...raw(positive), dataSource: 'unavailable' })).toEqual({});
+    expect(await prices([sz], { ...raw(positive), success: false })).toEqual({});
+    expect(await prices([sz], raw({ ...positive, latestQuote: null, price: 76 }))).toEqual({});
+    expect(await prices([sz], raw({ ...positive, latestQuote: { closePrice: true } }))).toEqual({});
+  });
+
+  it('可信同标的价格不变时保留真实的零收益', async () => {
+    const result = await prices([sz], raw(positive));
+    const outcome = computeOutcome(
+      makeSnapshot({ symbol: sz, priceAtSnapshot: 76 }),
+      { price: pickCurrentPrice(result, sz), benchmarkLevel: 3000 },
+    );
+    expect(outcome).toMatchObject({ stockChangePct: 0, excessReturnPct: 0, verdict: 'not_fulfilled' });
   });
 });
 

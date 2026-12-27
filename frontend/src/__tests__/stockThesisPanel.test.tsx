@@ -2,6 +2,7 @@ import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+import { ConfigProvider } from 'antd';
 import StockThesisPanel from '../components/Stock/StockThesisPanel';
 import { useThesisStore } from '../store/useThesisStore';
 import { clearAuthTokens, setAuthTokens, setStoredUser } from '../utils/authToken';
@@ -320,6 +321,134 @@ describe('观点卡草稿 · 缺项 · 旧版对比', () => {
     inputs: {},
     missing: {},
   } as unknown as FundamentalEvidence);
+
+  const pinned = 'a'.repeat(64);
+  const revised = 'b'.repeat(64);
+  function reply(id: string, symbol = '600519.SH', source = 'partial', roe = 0) {
+    const evidence = { ...makeRoeEvidence(id, '2026-12-24', roe), symbol };
+    return { ok: true, json: async () => ({ success: true, dataSource: source, data: { symbol, evidence } }) };
+  }
+
+  async function openDraft(latest: (signal?: AbortSignal | null) => Promise<unknown>, saved = false) {
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => url.includes('?version=') ? Promise.resolve(reply(pinned)) : latest(init?.signal)));
+    localStorage.setItem(DRAFT_KEY, JSON.stringify({
+      values: { stance: 'watch', confidence: 'medium', thesis: '保留个人记录', field: 'roe' }, at: Date.now(),
+    }));
+    // jsdom 不产生动画结束事件，避免已关闭的弹窗滞留在退出动画中。
+    render(
+      <ConfigProvider theme={{ token: { motion: false } }}>
+        <MemoryRouter initialEntries={[`/stocks/600519?evidence=${pinned}#stock-thesis`]}>
+          <StockThesisPanel symbol="600519" name="贵州茅台" />
+        </MemoryRouter>
+      </ConfigProvider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: saved ? /更新观点/ : /写观点卡/ }));
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(dialog.textContent).toContain(pinned.slice(0, 12)));
+    return within(dialog);
+  }
+
+  it.each(['pending', '503', 'unavailable', 'foreign', 'contradictory'])(
+    '当前版本未核实（%s），禁止从草稿新增旧字段，允许只保存文字',
+    async mode => {
+      const dialog = await openDraft(async () => {
+        if (mode === 'pending') return new Promise(() => {});
+        if (mode === '503') return { ok: false, status: 503, json: async () => ({ success: false }) };
+        if (mode === 'foreign') return reply(pinned, '000002.SZ');
+        if (mode === 'contradictory') return reply(pinned, '600519.SH', 'real', 18.7);
+        return reply(pinned, '600519.SH', 'unavailable');
+      });
+      expect(dialog.getByRole('combobox').hasAttribute('disabled')).toBe(true);
+      expect(dialog.queryByTestId('thesis-history-version-modal')).toBeNull();
+      fireEvent.click(dialog.getByRole('button', { name: '保存观点' }));
+      await waitFor(() => expect(useThesisStore.getState().cards[0]?.thesis).toBe('保留个人记录'));
+      expect(useThesisStore.getState().cards[0].evidence).toEqual([]);
+    },
+  );
+
+  it('同版合法零值允许写入，保存前再读当前版本', async () => {
+    const latest = vi.fn(async () => reply(pinned));
+    const dialog = await openDraft(latest);
+    fireEvent.click(dialog.getByRole('button', { name: '保存观点' }));
+    await waitFor(() => expect(useThesisStore.getState().cards[0]?.evidence[0]?.rawValue).toBe(0));
+    expect(latest).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([false, true])('保存复核挂起可取消，迟到的同版响应不落盘，重开只存文字（已有卡 %s）', async saved => {
+    const old = { type: 'data' as const, field: 'roe' as const, label: '原引用', evidenceId: 'c'.repeat(64), rawValue: 1 };
+    if (saved) useThesisStore.getState().upsert(thesisInput({ thesis: '旧判断', evidence: [old] }));
+    const original = structuredClone(useThesisStore.getState().cards);
+    // 故意忽略 abort，确认迟到的可用响应也不能写入或关掉新打开的编辑器。
+    let release!: (response: ReturnType<typeof reply>) => void;
+    const delayed = new Promise<ReturnType<typeof reply>>(resolve => { release = resolve; });
+    const latest = vi.fn().mockResolvedValueOnce(reply(pinned)).mockReturnValueOnce(delayed)
+      .mockResolvedValue(reply(pinned, '600519.SH', 'unavailable'));
+    const editor = await openDraft(latest, saved);
+    fireEvent.change(editor.getByPlaceholderText(/高端酒需求稳定/), { target: { value: '取消时保留文字' } });
+    fireEvent.click(editor.getByRole('button', { name: '保存观点' }));
+    await waitFor(() => expect(latest).toHaveBeenCalledTimes(2));
+    const signal = latest.mock.calls[1][0] as AbortSignal;
+    expect(signal.aborted).toBe(false);
+    fireEvent.click(editor.getByRole('button', { name: /取\s*消/ }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(signal.aborted).toBe(true);
+    expect(useThesisStore.getState().cards).toEqual(original);
+    expect(localStorage.getItem(DRAFT_KEY)).toContain('取消时保留文字');
+
+    fireEvent.click(screen.getByRole('button', { name: saved ? /更新观点/ : /写观点卡/ }));
+    const reopened = within(await screen.findByRole('dialog'));
+    expect(reopened.getByDisplayValue('取消时保留文字')).toBeTruthy();
+    await waitFor(() => expect(latest).toHaveBeenCalledTimes(3));
+    expect(reopened.getByRole('combobox').hasAttribute('disabled')).toBe(true);
+    release(reply(pinned));
+    await delayed;
+    await tick();
+    expect(useThesisStore.getState().cards).toEqual(original);
+    expect(reopened.queryByText('加权净资产收益率 0%')).toBeNull();
+    fireEvent.click(reopened.getByRole('button', { name: '保存观点' }));
+    await waitFor(() => expect(useThesisStore.getState().cards[0]?.thesis).toBe('取消时保留文字'));
+    expect(useThesisStore.getState().cards[0].evidence).toEqual(saved ? [old] : []);
+    expect(localStorage.getItem(DRAFT_KEY)).toBeNull();
+  });
+
+  it('复核通过后等待本地写锁时取消，解锁也不能落盘', async ({ onTestFinished }) => {
+    let unlock!: () => void;
+    const locked = new Promise<void>(resolve => { unlock = resolve; });
+    const request = vi.fn((_name: string, write: () => unknown) => locked.then(write));
+    const previous = Object.getOwnPropertyDescriptor(navigator, 'locks');
+    Object.defineProperty(navigator, 'locks', { value: { request }, configurable: true });
+    onTestFinished(() => {
+      if (previous) Object.defineProperty(navigator, 'locks', previous);
+      else Reflect.deleteProperty(navigator, 'locks');
+    });
+    const editor = await openDraft(async () => reply(pinned));
+    fireEvent.click(editor.getByRole('button', { name: '保存观点' }));
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+    fireEvent.click(editor.getByRole('button', { name: /取\s*消/ }));
+    unlock();
+    await request.mock.results[0].value;
+    await tick();
+    expect(useThesisStore.getState().cards).toHaveLength(0);
+    expect(localStorage.getItem(DRAFT_KEY)).toContain('保留个人记录');
+  });
+
+  it.each(['changed', 'failed'])('保存时重新核对为 %s，旧卡原引用和个人文字都保留', async mode => {
+    const old = { type: 'data' as const, label: '原引用', field: 'roe' as const, evidenceId: 'c'.repeat(64), rawValue: 1 };
+    useThesisStore.getState().upsert(thesisInput({ evidence: [old] }));
+    const latest = vi.fn().mockResolvedValueOnce(reply(pinned)).mockResolvedValue(
+      mode === 'changed' ? reply(revised) : reply(pinned, '600519.SH', 'unavailable'),
+    );
+    const dialog = await openDraft(latest, true);
+    fireEvent.click(dialog.getByRole('button', { name: '保存观点' }));
+    await waitFor(() => expect(latest).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(dialog.getByRole('combobox').hasAttribute('disabled')).toBe(true));
+    expect(!!dialog.queryByTestId('thesis-history-version-modal')).toBe(mode === 'changed');
+    expect(useThesisStore.getState().cards[0].evidence).toEqual([old]);
+    expect(localStorage.getItem(DRAFT_KEY)).toContain('保留个人记录');
+    fireEvent.click(dialog.getByRole('button', { name: '保存观点' }));
+    await waitFor(() => expect(useThesisStore.getState().cards[0]?.thesis).toBe('保留个人记录'));
+    expect(useThesisStore.getState().cards[0].evidence).toEqual([old]);
+  });
 
   it('已确认存在更新的快照时，历史版本页仅供对照、不可再引用旧字段建新卡', async () => {
     const oldId = 'c'.repeat(64);

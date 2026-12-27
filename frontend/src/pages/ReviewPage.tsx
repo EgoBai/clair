@@ -1,7 +1,12 @@
 import { accountId } from '../utils/authToken';
 import { withLocalWrite } from '../utils/accountStore';
+import type { WatchlistPanelProps } from '../hooks/useWatchlistData';
 import { watchlistKey } from '../hooks/useWatchlistGroups';
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useSyncExternalStore } from 'react';
+import { useSyncPageDataSource } from '../utils/pageDataSource';
+import { asRow, text, loadWatchlistBatch, type WatchlistBatch } from '../utils/watchlistBatches';
+import { toStockSymbol } from '../utils/symbolCode';
+import { safeGetItem } from '../utils/safeStorage';
 import {
   Table,
   Card,
@@ -78,24 +83,21 @@ interface StockRecord {
   key: string;
   symbol: string;
   name: string;
-  price: number;
-  changePct: number;
-  changeAmt: number;
-  volume: number;
+  price: number | null;
+  changeAmt: number | null;
+  volume: number | null;
   industry: string;
   // 区间涨跌幅（来自 /api/tech/batch 的 changeRange，按所选 dateRange 的交易日数计算）。
   // null = 缺口门控拒绝、历史样本不足或接口不可用，不能回退到当日涨跌幅。
   rangeChangePct: number | null;
   rangeUnavailableReason: string | null;
+  partialQuote: boolean;
+  partialRange: boolean;
 }
 
 interface WatchlistGroup {
   name: string;
   stocks: { symbol: string; name?: string }[];
-}
-
-interface _WatchlistData {
-  groups: WatchlistGroup[];
 }
 
 interface StatsResult {
@@ -113,28 +115,58 @@ interface StatsResult {
 /* ------------------------------------------------------------------ */
 /*  Helper: read watchlist from localStorage                           */
 /* ------------------------------------------------------------------ */
-const readWatchlistSymbols = (): { symbol: string }[] => {
+function subscribeWatchlist(update: () => void) {
+  window.addEventListener('storage', update);
+  window.addEventListener('clair-watchlist-changed', update);
+  return () => {
+    window.removeEventListener('storage', update);
+    window.removeEventListener('clair-watchlist-changed', update);
+  };
+}
+
+function readWatchlistSymbols(raw: string | null): WatchlistGroup['stocks'] {
+  if (!raw) return [];
   try {
-    const raw = localStorage.getItem(watchlistKey());
-    if (!raw) return [];
     const data = JSON.parse(raw);
-    
-    // 兼容两种格式：直接数组 或 {groups: [...]}
-    const groups = Array.isArray(data) ? data : (data.groups || []);
-    
-    const symbols: { symbol: string }[] = [];
-    for (const group of groups) {
-      if (Array.isArray(group.stocks)) {
-        for (const stock of group.stocks) {
-          if (stock.symbol) symbols.push({ symbol: stock.symbol });
-        }
-      }
-    }
-    return symbols;
+    const groups: WatchlistGroup[] = Array.isArray(data) ? data : data.groups;
+    return groups.flatMap(group => Array.isArray(group.stocks) ? group.stocks : [])
+      .filter(stock => typeof stock?.symbol === 'string' && stock.symbol.trim() !== '');
   } catch {
     return [];
   }
-};
+}
+
+function quoteNumber(v: unknown) {
+  if (typeof v !== 'number' && !text(v)) return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+// 以自选清单为准。行情与区间各自匹配市场和代码，保留任一侧的有效数据。
+function reviewRows(list: WatchlistGroup['stocks'], quotes?: WatchlistBatch, tech?: WatchlistBatch) {
+  return list.map(({ symbol, name }, i): StockRecord => {
+    const code = toStockSymbol(symbol);
+    const q = quotes?.rows.get(code) ?? {};
+    const latest = asRow(q.latestQuote);
+    const quoteRejected = latest.dataSource === 'unavailable';
+    const range = tech?.rows.get(code);
+    const change = range?.changeRange;
+    return {
+      key: String(i),
+      symbol,
+      name: text(q.name ?? q.stockName) ?? text(name) ?? symbol,
+      price: quoteRejected ? null : quoteNumber(latest.close_price ?? latest.closePrice ?? q.price ?? q.currentPrice),
+      changeAmt: quoteRejected ? null : quoteNumber(latest.change_amount ?? latest.changeAmount ?? latest.change ?? q.changeAmt ?? q.change),
+      volume: quoteRejected ? null : quoteNumber(latest.volume ?? q.volume),
+      industry: text(q.industry ?? q.sector) ?? '—',
+      rangeChangePct: range?.dataSource !== 'unavailable' && typeof change === 'number' && Number.isFinite(change)
+        ? change : null,
+      rangeUnavailableReason: text(range?.unavailableReason) ?? tech?.reason ?? null,
+      partialQuote: q.dataSource === 'partial' || latest.dataSource === 'partial',
+      partialRange: range?.dataSource === 'partial',
+    };
+  });
+}
 
 /* ------------------------------------------------------------------ */
 /*  Date-range helpers — 把按钮选项映射成交易日数 + 显示标签            */
@@ -240,7 +272,7 @@ const SectionTitle: React.FC<{ children: React.ReactNode; icon?: React.ReactNode
 /*  Main Component                                                     */
 /* ------------------------------------------------------------------ */
 
-const ReviewPage: React.FC = () => {
+const ReviewPage: React.FC<WatchlistPanelProps> = ({ onStatus }) => {
   const owner = accountId();
   const navigate = useNavigate();
   const [dateRange, setDateRange] = useState<string>('30days');
@@ -252,11 +284,21 @@ const ReviewPage: React.FC = () => {
    */
   const [aiAnalysisNotice, setAiAnalysisNotice] = useState<string | null>(null);
 
-  // Real data state
-  const [stocks, setStocks] = useState<StockRecord[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [hasWatchlist, setHasWatchlist] = useState<boolean | null>(null); // null = not checked yet
-  const [technicalNotice, setTechnicalNotice] = useState<string | null>(null);
+  const raw = useSyncExternalStore(subscribeWatchlist, () => safeGetItem(watchlistKey()));
+  const [revision, setRevision] = useState(0);
+  const query = useMemo(() => ({
+    list: readWatchlistSymbols(raw), days: dateRangeToDays(dateRange), revision, owner,
+  }), [raw, dateRange, revision, owner]);
+  const [result, setResult] = useState<{
+    query: typeof query;
+    signal: AbortSignal;
+    quotes: WatchlistBatch;
+    tech: WatchlistBatch;
+  } | null>(null);
+  const active = result?.query === query ? result : null;
+  const hasWatchlist = query.list.length > 0;
+  const loading = hasWatchlist && !active;
+  const stocks = useMemo(() => reviewRows(query.list, active?.quotes, active?.tech), [query, active]);
 
   // --- R0'-6 回头看：判断留档与兑现验证 ---------------------------------
   const [snapshots, setSnapshots] = useState<ReviewSnapshot[]>([]);
@@ -269,6 +311,17 @@ const ReviewPage: React.FC = () => {
   const [savingSnapshot, setSavingSnapshot] = useState(false);
 
   const stats = computeStats(stocks);
+  const priced = stocks.filter(s => s.price != null).length;
+  const quoteGap = active && (priced < stocks.length || active.quotes.source !== 'real' || stocks.some(s => s.partialQuote));
+  const technicalGap = active && (stats.unavailableStocks > 0 || active.tech.source !== 'real' || stocks.some(s => s.partialRange));
+  // 本页主指标是所选区间的表现，只有当日行情不能证明区间可用。
+  useSyncPageDataSource(!active ? null : !stats.availableStocks ? 'unavailable'
+    : quoteGap || technicalGap ? 'partial' : 'real');
+  // 仅在新一轮区间结果真正上屏时报告采用时间。摘要、预警等重渲染不推进时间。
+  React.useLayoutEffect(() => {
+    const updatedAt = active && stats.availableStocks ? new Date() : null;
+    onStatus?.({ totalCount: stocks.length, loading, updatedAt });
+  }, [onStatus, active, stats.availableStocks, stocks.length, loading]);
   const rangeLabel = dateRangeLabel(dateRange);
 
   // 逐条计算回看结果：个股当前价取自真实接口，基准点位取自真实接口；
@@ -312,154 +365,26 @@ const ReviewPage: React.FC = () => {
     void loadLookback();
   }, [loadLookback]);
 
-  /* --- Load watchlist and fetch real quotes ------------------------- */
-  const loadStockData = useCallback(async () => {
-    setLoading(true);
-    try {
-      const watchlistSymbols = readWatchlistSymbols();
-
-      if (watchlistSymbols.length === 0) {
-        setHasWatchlist(false);
-        setStocks([]);
-        setTechnicalNotice(null);
-        setLoading(false);
-        return;
-      }
-
-      setHasWatchlist(true);
-      const symbolList = watchlistSymbols.map((s) => s.symbol);
-      const days = dateRangeToDays(dateRange);
-      console.warn("[ReviewPage] watchlist symbols:", JSON.stringify(symbolList.slice(0, 5)), symbolList.length > 5 ? "...(" + symbolList.length + " total)" : "");
-
-      // 并行拉取：实时快照(价/名/行业) + 区间技术指标(经过缺口门控)
-      const [quotesResp, techResp] = await Promise.allSettled([
-        fetch('/api/stocks/batch/quotes', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ symbols: symbolList }),
-        }),
-        fetch('/api/tech/batch', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ symbols: symbolList, days }),
-        }),
-      ]);
-
-      if (quotesResp.status !== 'fulfilled' || !quotesResp.value.ok) {
-        const st =
-          quotesResp.status === 'fulfilled' ? quotesResp.value.status : 'network';
-        throw new Error(`HTTP ${st}`);
-      }
-
-      const data = await quotesResp.value.json();
-
-      // tech/batch 的缺口拒绝必须显式保留，禁止把当日涨跌幅冒充区间涨跌幅。
-      const rangeMap: Record<string, number> = {};
-      const rangeReasonMap: Record<string, string> = {};
-      let nextTechnicalNotice: string | null = null;
-      if (techResp.status !== 'fulfilled' || !techResp.value.ok) {
-        nextTechnicalNotice = '区间涨跌数据暂不可用，技术接口未返回可核验结果，未回退到当日涨跌幅。';
-      } else {
-        try {
-          const techData = await techResp.value.json() as Record<string, unknown>;
-          const envelope = (techData.data && typeof techData.data === 'object'
-            ? techData.data as Record<string, unknown>
-            : {}) as Record<string, unknown>;
-          const source = typeof techData.dataSource === 'string'
-            ? techData.dataSource
-            : typeof envelope.dataSource === 'string' ? envelope.dataSource : null;
-          const unavailableReason = typeof techData.unavailableReason === 'string'
-            ? techData.unavailableReason
-            : typeof envelope.unavailableReason === 'string' ? envelope.unavailableReason : null;
-          const rawRecords = envelope.data && typeof envelope.data === 'object'
-            ? envelope.data
-            : envelope;
-          const techRecords = rawRecords as Record<string, { changeRange?: number | null; dataSource?: string; unavailableReason?: string }>;
-          if (source === 'unavailable') {
-            nextTechnicalNotice = unavailableReason || (typeof envelope.message === 'string' ? envelope.message : null)
-              || '行情存在交易日缺口，区间涨跌与多日技术指标已停用。';
-          } else if (source === 'partial' && typeof envelope.message === 'string') {
-            nextTechnicalNotice = envelope.message;
-          }
-          for (const [sym, rec] of Object.entries(techRecords)) {
-            if (!rec || typeof rec !== 'object') continue;
-            if (rec.changeRange != null && Number.isFinite(rec.changeRange)) {
-              rangeMap[sym] = Number(rec.changeRange);
-            } else if (rec.dataSource === 'unavailable') {
-              rangeReasonMap[sym] = rec.unavailableReason || '该标的存在交易日缺口，已停用跨缺口多日指标。';
-            }
-          }
-        } catch {
-          nextTechnicalNotice = '区间涨跌响应无法解析，未回退到当日涨跌幅。';
-        }
-      }
-      setTechnicalNotice(nextTechnicalNotice);
-
-      // 区间涨跌幅查找：兼容带/不带交易所后缀的 symbol
-      const lookupRange = (symbol: string): number | null => {
-        if (symbol in rangeMap) return rangeMap[symbol];
-        const pure = symbol.replace(/\.(SH|SZ|BJ)$/i, '');
-        for (const [k, v] of Object.entries(rangeMap)) {
-          if (k.replace(/\.(SH|SZ|BJ)$/i, '') === pure) return v;
-        }
-        return null;
-      };
-      const lookupRangeReason = (symbol: string): string | null => {
-        if (symbol in rangeReasonMap) return rangeReasonMap[symbol];
-        const pure = symbol.replace(/\.(SH|SZ|BJ)$/i, '');
-        for (const [k, reason] of Object.entries(rangeReasonMap)) {
-          if (k.replace(/\.(SH|SZ|BJ)$/i, '') === pure) return reason;
-        }
-        return nextTechnicalNotice;
-      };
-
-      // Normalize the response into StockRecord[]
-      const stocksData = data.data?.stocks || data.stocks || data.quotes || data || [];
-      const records: StockRecord[] = stocksData
-        .filter((q: Record<string, unknown>) => q && (q.symbol || q.code))
-        .map((q: Record<string, unknown>, idx: number) => {
-          const latestQuote = q.latestQuote as Record<string, unknown> | undefined;
-          const symbol = (q.symbol || q.code || '') as string;
-          const name = (q.name || q.stockName || symbol) as string;
-          const price = Number(latestQuote?.close_price || latestQuote?.closePrice || q.price || q.currentPrice || 0);
-          const changePct = Number(latestQuote?.change_percent || latestQuote?.changePercent || q.changePct || q.changePercent || 0);
-          const changeAmt = Number(latestQuote?.change_amount || latestQuote?.changeAmount || q.changeAmt || q.change || 0);
-          const volume = Number(latestQuote?.volume || q.volume || 0);
-          const industry = (q.industry || q.sector || '-') as string;
-
-          return {
-            key: String(idx),
-            symbol,
-            name,
-            price,
-            changePct,
-            changeAmt,
-            volume,
-            industry,
-            rangeChangePct: lookupRange(symbol),
-            rangeUnavailableReason: lookupRangeReason(symbol),
-          };
-        });
-
-      setStocks(records);
-    } catch (err) {
-      console.error('Failed to load review stock data:', err);
-      const msg = err instanceof Error ? err.message : String(err);
-      message.warning(msg.includes('404') || msg.includes('Network')
-        ? '自选股数据接口暂不可用，请检查后端服务'
-        : '加载自选股数据失败，请稍后重试');
-      setStocks([]);
-    } finally {
-      setLoading(false);
-    }
-  }, [dateRange]);
-
   useEffect(() => {
-    loadStockData();
-  }, [loadStockData]);
+    setAiAnalysis('');
+    setAiAnalysisNotice(null);
+    setAiAnalysisLoading(false);
+    if (!query.list.length) return;
+    const ac = new AbortController();
+    const symbols = query.list.map(s => s.symbol);
+    Promise.all([
+      loadWatchlistBatch(symbols, ac.signal),
+      loadWatchlistBatch(symbols, ac.signal, { days: query.days }),
+    ]).then(([quotes, tech]) => {
+      if (!ac.signal.aborted && query.owner === accountId()) setResult({ query, quotes, tech, signal: ac.signal });
+    });
+    return () => ac.abort();
+  }, [query]);
 
   /* --- AI Analysis ------------------------------------------------- */
   const handleAiAnalysis = async () => {
+    if (!active || !stats.availableStocks) return;
+    const { signal } = active;
     setAiAnalysisLoading(true);
     setAiAnalysisNotice(null);
     try {
@@ -470,14 +395,16 @@ const ReviewPage: React.FC = () => {
         name: s.name,
         price: s.price,
         changePercent: s.rangeChangePct,
-        turnoverRate: 0, // ReviewPage不展示换手率
+        turnoverRate: null,
       }));
       const resp = await apiFetch('/api/ai/watchlist-summary', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal,
         body: JSON.stringify({ symbols, quotes }),
       });
       const data = await resp.json();
+      if (signal.aborted) return;
       // 结构化判据：后端 success/dataSource/code 决定成败；
       // 失败时**不渲染**后端文案（那可能是运维配置指令，不是业务内容），
       // 改显示本地兜底的诚实中文提示。
@@ -493,11 +420,12 @@ const ReviewPage: React.FC = () => {
         setAiAnalysisNotice(verdict.message);
       }
     } catch {
+      if (signal.aborted) return;
       // 请求本身失败：给出真实原因，绝不静默
       setAiAnalysis('');
       setAiAnalysisNotice('AI 复盘请求失败，暂时无法生成复盘分析。');
     } finally {
-      setAiAnalysisLoading(false);
+      if (!signal.aborted) setAiAnalysisLoading(false);
     }
   };
 
@@ -517,7 +445,7 @@ const ReviewPage: React.FC = () => {
   const handleSaveSnapshot = async () => {
     if (!recordTarget) return;
     const price = recordTarget.price;
-    if (!Number.isFinite(price) || price <= 0) {
+    if (price == null || !Number.isFinite(price) || price <= 0) {
       // 诚实红线：没有真实价格就不留档，绝不用假价/当前价反推填充。
       message.warning('当前无有效行情价，无法留档（不会用假数填充）');
       return;
@@ -580,15 +508,15 @@ const ReviewPage: React.FC = () => {
       dataIndex: 'price',
       key: 'price',
       width: 100,
-      render: (v: number) => (
+      render: (v: number | null) => (
         <Text style={{ color: THEME.text, fontSize: 13, fontWeight: 600 }}>
-          ¥{v.toFixed(2)}
+          {v == null ? '—' : `¥${v.toFixed(2)}`}
         </Text>
       ),
     },
     {
       title: `${rangeLabel}涨跌幅`,
-      dataIndex: 'changePct',
+      dataIndex: 'rangeChangePct',
       key: 'changePct',
       width: 110,
       render: (_v: number, record: StockRecord) => {
@@ -616,7 +544,8 @@ const ReviewPage: React.FC = () => {
       dataIndex: 'changeAmt',
       key: 'changeAmt',
       width: 100,
-      render: (v: number) => {
+      render: (v: number | null) => {
+        if (v == null) return '—';
         const color = v > 0 ? THEME.up : v < 0 ? THEME.down : THEME.textSecondary;
         return (
           <Text style={{ color, fontSize: 13 }}>
@@ -630,9 +559,9 @@ const ReviewPage: React.FC = () => {
       dataIndex: 'volume',
       key: 'volume',
       width: 120,
-      render: (v: number) => (
+      render: (v: number | null) => (
         <Text style={{ color: THEME.textSecondary, fontSize: 13 }}>
-          {v >= 10000 ? `${(v / 10000).toFixed(1)}万` : v.toLocaleString()}
+          {v == null ? '—' : v >= 10000 ? `${(v / 10000).toFixed(1)}万` : v.toLocaleString()}
         </Text>
       ),
     },
@@ -641,7 +570,7 @@ const ReviewPage: React.FC = () => {
       dataIndex: 'industry',
       key: 'industry',
       width: 120,
-      render: (v: string) => (
+      render: (v: string) => v === '—' ? v : (
         <Space size={4}>
           <Tag
             style={{
@@ -682,6 +611,7 @@ const ReviewPage: React.FC = () => {
           type="link"
           size="small"
           icon={<HistoryOutlined />}
+          disabled={record.price == null || record.price <= 0}
           onClick={(e) => {
             e.stopPropagation();
             handleOpenRecord(record);
@@ -705,7 +635,7 @@ const ReviewPage: React.FC = () => {
   };
 
   /* --- Empty state ------------------------------------------------- */
-  if (!loading && hasWatchlist === false) {
+  if (!hasWatchlist) {
     return (
       <div
         style={{
@@ -801,7 +731,7 @@ const ReviewPage: React.FC = () => {
           <Button
             size="small"
             icon={<ReloadOutlined />}
-            onClick={loadStockData}
+            onClick={() => setRevision(n => n + 1)}
             loading={loading}
             style={{
               background: 'transparent',
@@ -816,7 +746,16 @@ const ReviewPage: React.FC = () => {
         </Space>
       </div>
 
-      {technicalNotice && (
+      {quoteGap && (
+        <div role="status" data-testid="review-quote-gap" style={{ marginBottom: 16, color: THEME.textSecondary }}>
+          {priced < stocks.length
+            ? `最新价仅覆盖 ${priced}/${stocks.length} 只，缺价股票以 — 显示，暂时无法记录判断。`
+            : '行情来源仅部分可用。'}
+          {active.quotes.reason}
+        </div>
+      )}
+
+      {technicalGap && (
         <div
           data-testid="review-technical-gap"
           style={{
@@ -830,7 +769,8 @@ const ReviewPage: React.FC = () => {
             lineHeight: 1.7,
           }}
         >
-          区间涨跌暂不可用。{technicalNotice} 页面不会用当日涨跌幅替代区间结果。
+          {stats.availableStocks ? `区间涨跌仅部分可用，有效样本 ${stats.availableStocks}/${stats.totalStocks}。` : '区间涨跌暂不可用。'}
+          {active.tech.reason} 页面不会用当日涨跌幅替代区间结果。
         </div>
       )}
 
@@ -1052,7 +992,7 @@ const ReviewPage: React.FC = () => {
                     cv > 0 ? THEME.up : cv < 0 ? THEME.down : THEME.textSecondary;
                   return (
                     <div
-                      key={s.symbol}
+                      key={s.key}
                       style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 6 }}
                     >
                       <div
@@ -1108,7 +1048,7 @@ const ReviewPage: React.FC = () => {
                     background: THEME.up,
                   }}
                 />
-                <Text style={{ color: THEME.textSecondary, fontSize: 12 }}>上涨 ({stats.upCount})</Text>
+                <Text style={{ color: THEME.textSecondary, fontSize: 12 }}>上涨 ({stats.availableStocks ? stats.upCount : '—'})</Text>
               </Space>
               <Space size={6}>
                 <div
@@ -1119,7 +1059,7 @@ const ReviewPage: React.FC = () => {
                     background: THEME.down,
                   }}
                 />
-                <Text style={{ color: THEME.textSecondary, fontSize: 12 }}>下跌 ({stats.downCount})</Text>
+                <Text style={{ color: THEME.textSecondary, fontSize: 12 }}>下跌 ({stats.availableStocks ? stats.downCount : '—'})</Text>
               </Space>
               <Space size={6}>
                 <div
@@ -1130,7 +1070,7 @@ const ReviewPage: React.FC = () => {
                     background: THEME.textSecondary,
                   }}
                 />
-                <Text style={{ color: THEME.textSecondary, fontSize: 12 }}>平盘 ({stats.flatCount})</Text>
+                <Text style={{ color: THEME.textSecondary, fontSize: 12 }}>平盘 ({stats.availableStocks ? stats.flatCount : '—'})</Text>
               </Space>
             </div>
 
@@ -1159,7 +1099,7 @@ const ReviewPage: React.FC = () => {
                 },
                 {
                   label: '涨跌家数',
-                  value: stats.availableStocks > 0 ? `${stats.upCount}:${stats.downCount}` : '不可用',
+                  value: stats.availableStocks > 0 ? `${stats.availableStocks ? stats.upCount : '—'}:${stats.availableStocks ? stats.downCount : '—'}` : '不可用',
                   desc: stats.unavailableStocks > 0 ? '存在缺口，未跨缺口统计' : '多空对比',
                 },
               ].map((m) => (
@@ -1237,7 +1177,7 @@ const ReviewPage: React.FC = () => {
               }}
               onClick={handleAiAnalysis}
               loading={aiAnalysisLoading}
-              disabled={stocks.length === 0}
+              disabled={!active || !stats.availableStocks}
             >
               {aiAnalysisLoading ? '分析中...' : '开始分析'}
             </Button>
@@ -1352,7 +1292,7 @@ const ReviewPage: React.FC = () => {
                 {recordTarget.symbol}
               </Text>
               <Text style={{ color: THEME.textSecondary, fontSize: 12 }}>
-                当前价 ¥{recordTarget.price.toFixed(2)}
+                当前价 {recordTarget.price == null ? '—' : `¥${recordTarget.price.toFixed(2)}`}
               </Text>
             </Space>
             <div style={{ marginBottom: 14 }}>

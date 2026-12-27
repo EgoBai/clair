@@ -9,7 +9,8 @@ import { watchlistKey } from '../hooks/useWatchlistGroups';
  */
 
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useNavigationType, useSearchParams } from 'react-router-dom';
+import { alignScreenEntry, rememberScreen, restoreScreenFocus, screenPosition, screenTable, type ScreenPosition } from './screenerReturn';
 import { ScreenEvidence, ScreenCoverage, type ScreenInfo } from '../components/Stock/ScreenEvidence';
 import type { FundamentalEvidence } from '@shared/fundamentals';
 import { apiFetch } from '../utils/api';
@@ -487,7 +488,18 @@ function usePageTechnicals(page: StockData[], enabled: boolean, prior: boolean, 
   return { current, retry: () => { if (current?.missing.length && !current.busy) void load(current); } };
 }
 
+function filterTemplate(rows: StockData[], search: string) {
+  if (!search) return rows;
+  const q = search.toLowerCase();
+  return rows.filter(s => s.symbol.toLowerCase().includes(q) || s.name.includes(q) || s.industry?.includes(q));
+}
+
 const ScreenerPage: React.FC = () => {
+  const { key } = useLocation();
+  const action = useNavigationType();
+  const root = useRef<HTMLDivElement>(null);
+  const returning = useRef<{ saved: ScreenPosition; focused?: HTMLElement; y?: number } | null>(null);
+  const [returnChanged, setReturnChanged] = useState(false);
   const navigate = useNavigate();
   const [searchParams,setSearchParams] = useSearchParams();
 
@@ -521,7 +533,7 @@ const ScreenerPage: React.FC = () => {
   const [honesty, setHonesty] = useState<ScreenerHonesty>(REAL_HONESTY);
   /** 同一 template 只跑一次，避免 searchParams 引用变化导致请求回环 */
   const templateSequence=useRef(0);
-  const [screenInfo,setScreenInfo]=useState<ScreenInfo|null>(null);
+  const [screenInfo,setScreenInfo]=useState<(ScreenInfo & { batch?: string }) | null>(null);
   const [selected,setSelected]=useState<StockData|null>(null);
   const templateRanRef = useRef<string | null>(null);
 
@@ -606,7 +618,9 @@ const ScreenerPage: React.FC = () => {
    * dataSource（顶层与 data 内同值）/ data.unsupportedFields / unavailableReason。
    */
   // 只在本次模板内保留选择。切换模板、离开筛选页和浏览器重载均恢复严格模式。
-  const runTemplate = useCallback(async (id: string, allowPrior = false) => {
+  const runTemplate = useCallback(async (id: string, allowPrior = false, returnKey?: string) => {
+    returning.current = null;
+    setReturnChanged(false);
     setAllowPriorSnapshot(allowPrior);
     setHonesty(REAL_HONESTY);
     const request=++templateSequence.current;
@@ -691,7 +705,9 @@ const ScreenerPage: React.FC = () => {
       const limitedSample = !!coverage && Object.values(coverage.valid ?? {}).some(
         n => Number.isInteger(n) && n > 0 && n < coverage.universe,
       );
-      setScreenInfo({coverage,conditions:data.template?.conditions || []});
+      const conditions = data.template?.conditions || [];
+      const batch = data.coverage?.batch;
+      setScreenInfo({ coverage, conditions, batch });
       setHonesty({
         dataSource: rawDs === 'real' && limitedSample ? 'partial' : rawDs,
         limitedSample,
@@ -702,7 +718,25 @@ const ScreenerPage: React.FC = () => {
         fundamentalsAsOf: typeof data?.fundamentalsAsOf === 'string' ? data.fundamentalsAsOf : null,
         fundamentalsLagDays: typeof data?.fundamentalsLagDays === 'number' ? data.fundamentalsLagDays : null,
       });
-      setTemplateStocks(toStockData(all,'元'));
+      const rows = toStockData(all, '元');
+      setTemplateStocks(rows);
+      // 严格模式重取并核完所有分页，按标识定位，不沿用旧页下标或旧对象。
+      const saved = returnKey && screenPosition(returnKey, id);
+      if (saved) {
+        const matches = filterTemplate(rows, saved.search);
+        const index = matches.findIndex(row => row.symbol === saved.symbol);
+        const current = matches[index];
+        if (rawDs === 'unavailable' || !batch || batch !== saved.batch ||
+            JSON.stringify(conditions) !== saved.conditions || !current ||
+            current.proof?.id !== saved.version || current.tradeDate !== saved.tradeDate) {
+          setReturnChanged(true);
+        } else {
+          setSearchText(saved.search);
+          setPage(Math.floor(index / pageSize) + 1);
+          if (saved.showProof) setSelected(current);
+          returning.current = { saved };
+        }
+      }
     } catch (error) {
       if (templateSequence.current!==request) return;
       if (error instanceof Error && error.message==='快照已变化') {
@@ -806,8 +840,10 @@ const ScreenerPage: React.FC = () => {
     else if (industry) setActiveMetrics(['hot_industry']);
     // StrategyTemplatesPage 跳转带 ?template=<id>：改前被静默忽略，页面照旧显示全市场。
     // 现在真正去后端跑模板，并把诚实标注（dataSource 等）带回来决定空态怎么说。
-    if (template && templateRanRef.current !== template) runTemplate(template);
-  }, [searchParams, runTemplate]);
+    if (template && templateRanRef.current !== template) {
+      runTemplate(template, false, action === 'POP' ? key : undefined);
+    }
+  }, [searchParams, runTemplate, action, key]);
 
   const toggleWatchlist = (symbol: string, name?: string) => {
     const added = watchlistStore.toggle({ symbol, name: name || symbol });
@@ -903,11 +939,7 @@ const ScreenerPage: React.FC = () => {
     if (aiFilterSymbols.length > 0) return stocks.filter(s => aiFilterSymbols.includes(s.symbol));
     // 服务端模板结果：后端已按模板条件筛过，不再叠加前端指标/策略谓词
     //（前端谓词的单位口径与后端字段不同，叠加会把后端结论改写成另一份事实）
-    if (templateStocks) {
-      if (!searchText) return templateStocks;
-      const tq = searchText.toLowerCase();
-      return templateStocks.filter(s => s.symbol.toLowerCase().includes(tq) || s.name.includes(tq) || s.industry?.includes(tq));
-    }
+    if (templateStocks) return filterTemplate(templateStocks, searchText);
     let result = [...stocks];
     if (activeStrategy) {
       const strategy = STRATEGY_TEMPLATES.find(s => s.id === activeStrategy);
@@ -954,6 +986,44 @@ const ScreenerPage: React.FC = () => {
     paged, !loading && !templateLoading && !templateError && (!templateId || templateStocks !== null),
     usingPrior, honesty.quotesLatestDate ?? templateStocks?.[0]?.tradeDate,
   );
+  useEffect(() => {
+    if (!returnChanged) return;
+    searchInputRef.current?.focus({ preventScroll: true });
+    searchInputRef.current?.scrollIntoView?.({ block: 'center' });
+  }, [returnChanged]);
+
+  useEffect(() => {
+    // 依据先于技术指标可用。先回原入口，技术列落地时只校正位置，不抢回用户已移走的焦点。
+    const pending = returning.current;
+    if (!pending || !templateId || !root.current || !tech) return;
+    const { saved, focused } = pending;
+    if (!tech.busy) returning.current = null;
+    if (screenPosition(key, templateId) !== saved || !paged.some(row => row.symbol === saved.symbol)) return;
+    if (focused) {
+      if (document.activeElement === focused && window.scrollY === pending.y) alignScreenEntry(focused, saved.top);
+    } else {
+      pending.focused = restoreScreenFocus(root.current, saved);
+      pending.y = window.scrollY;
+    }
+  }, [key, templateId, paged, tech]);
+
+  function rememberEntry(event: React.MouseEvent<HTMLDivElement>) {
+    if (!templateId || !screenInfo || !(event.target instanceof Element) || event.button !== 0) return;
+    const link = event.target.closest('section[aria-label="命中证据"] a');
+    if (link && (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey)) return;
+    const button = event.target.closest<HTMLButtonElement>('button[data-stock-detail]');
+    const origin = link ?? button;
+    const row = link ? selected : paged.find(item => item.symbol === button?.dataset.stockDetail);
+    if (!origin || !row) return;
+    rememberScreen(key, {
+      template: templateId, batch: screenInfo.batch, conditions: JSON.stringify(screenInfo.conditions),
+      symbol: row.symbol, version: row.proof?.id, tradeDate: row.tradeDate, search: searchText,
+      showProof: selected === row, expanded: !!event.currentTarget.querySelector('section[aria-label="命中证据"] details[open]'),
+      entry: link ? 'cite' : 'detail', top: origin.getBoundingClientRect().top,
+      left: screenTable(event.currentTarget)?.scrollLeft ?? 0,
+    });
+  }
+
   const techData = tech?.rows ?? NO_TECH;
   // 筛选是否可评估与整页能否供聊天引用是两个范围。缺项不能升级为 real，
   // 无命中时没有技术列要加载，也不应把已确认的空结果降为 partial。
@@ -1067,6 +1137,7 @@ const ScreenerPage: React.FC = () => {
           <Button
             type="link"
             size="small"
+            data-stock-detail={r.symbol}
             onClick={() => navigate(
               r.proof?.id
                 ? `/stocks/${r.symbol}?evidence=${encodeURIComponent(r.proof.id)}#stock-thesis`
@@ -1081,7 +1152,7 @@ const ScreenerPage: React.FC = () => {
   ], [techData, watchlistStore, navigate, toggleWatchlist, screenInfo,selected,usingPrior,honesty.fundamentalsLagDays]);
 
   return (
-    <div className="screener-page" style={{ background: BG, minHeight: '100vh', padding: '24px' }}>
+    <div ref={root} onClickCapture={rememberEntry} className="screener-page" style={{ background: BG, minHeight: '100vh', padding: '24px' }}>
       <div style={{ maxWidth: 1300, margin: '0 auto' }}>
 
         {/* 页面标题 */}
@@ -1247,6 +1318,10 @@ const ScreenerPage: React.FC = () => {
               loading={loading || templateLoading}>刷新</Button>
           </div>
         </section>
+
+        {templateId && returnChanged && (
+          <p role="status">筛选结果已变化或无法核对原批次，请按当前结果重新核对命中依据。</p>
+        )}
 
         {/* AI筛选结果 */}
         {aiFilterResult && (

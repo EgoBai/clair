@@ -22,7 +22,7 @@ async function setup(page:Page,change=false,missing=false) {
       }
       return route.fulfill({json});
     }
-    if (url.pathname.includes('/screener/evidence/') && url.searchParams.get('version')===id) {
+    if (url.pathname === '/api/screener/evidence/' + first.symbol && (!url.searchParams.has('version') || url.searchParams.get('version') === id)) {
       return route.fulfill({json:folder?fixture('high_dividend-version'):{
         success:true,dataSource:'real',data:{symbol:first.symbol,evidence:first.fundamentalEvidence},
       }});
@@ -131,3 +131,48 @@ test('追问固定引用要核对版本，再展示流式回复',async({page})=>
   await expect(page.getByText(/快照已变化或版本无法核对/)).toHaveCount(2);
   await expect(page.getByText('错误版本')).toHaveCount(0);
 });
+
+for (const width of [375, 540, 541]) {
+  test(`从指定版本首次到达时可直接点写观点卡，旧行情提示不溢出 · ${width}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await page.clock.setFixedTime(new Date('2026-12-27T16:15:00+08:00'));
+    await setup(page);
+    const quote = { closePrice: 15, change: 0.15, changePercent: 1, tradeDate: '2026-12-15' };
+    let release!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    await page.route('**/api/stocks/' + first.symbol.slice(0, 6), async route => {
+      await hold;
+      await route.fulfill({
+        json: { success: true, data: { symbol: first.symbol, name: '合成样本', latestQuote: quote } },
+      });
+    });
+    await page.goto('/stocks/' + first.symbol + '?evidence=' + id + '#stock-thesis');
+    await expect(page.locator('#stock-thesis')).toBeAttached();
+    release();
+    const stale = page.getByText(/非最新行情/).first();
+    await expect(stale).toBeVisible();
+    const button = page.locator('#stock-thesis').getByRole('button', { name: '写观点卡' });
+    await expect(button).toBeVisible();
+    const center = await button.evaluate(async el => {
+      await document.fonts.ready;
+      await new Promise(requestAnimationFrame);
+      const r = el.getBoundingClientRect();
+      const x = r.left + r.width / 2, y = r.top + r.height / 2;
+      return { x, y, hit: el.contains(document.elementFromPoint(x, y)), theme: document.documentElement.dataset.theme };
+    });
+    expect(center.hit).toBe(true);
+    expect(await stale.evaluate(el => {
+      const text = document.createRange();
+      text.selectNodeContents(el);
+      return Array.from(text.getClientRects()).every(r => r.left >= 0 && r.right <= innerWidth);
+    })).toBe(true);
+    // Locator.click 会自动补滚动，掩盖首次到达时被顶栏遮挡的问题。
+    await page.mouse.click(center.x, center.y);
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+    await expect.poll(() => dialog.evaluate(el => el.contains(document.activeElement))).toBe(true);
+    expect(await page.locator('html').getAttribute('data-theme')).toBe(center.theme);
+    await page.keyboard.press('Escape');
+    await expect(button).toBeFocused();
+  });
+}

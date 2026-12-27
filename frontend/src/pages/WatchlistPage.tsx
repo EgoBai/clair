@@ -25,9 +25,12 @@ import {
 import { useWatchlistGroups } from '../hooks/useWatchlistGroups';
 import { toast } from '../components/ui/toast';
 import { apiFetch } from '../utils/api';
-import { readDataSource } from '../utils/apiStatus';
+import { asRow, text, loadWatchlistBatch } from '../utils/watchlistBatches';
+import { accountId } from '../utils/authToken';
+import { toStockSymbol } from '../utils/symbolCode';
 import { useSyncPageDataSource } from '../utils/pageDataSource';
 import {
+  type WatchlistPanelProps,
   fetchAlertsForSymbols,
   describeAlertsOutcome,
   alertTypeLabel,
@@ -113,7 +116,7 @@ function getDefaultGroups(): WatchlistGroup[] {
 
 /* ─── Helper: format market cap ─── */
 function finiteNumberOrNull(value: unknown): number | null {
-  if (value === null || value === undefined || value === '') return null;
+  if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return null;
   const n = Number(value);
   return Number.isFinite(n) ? n : null;
 }
@@ -511,25 +514,62 @@ const CreateGroupModal: React.FC<{
 };
 
 /* ─── Main Component ─── */
-const WatchlistPage: React.FC = () => {
-  const navigate = useNavigate();
-
-  /* State */
+const WatchlistPage: React.FC<WatchlistPanelProps> = ({ onStatus }) => {
   const [groups, setGroups] = useWatchlistGroups(getDefaultGroups);
   const [activeGroup, setActiveGroup] = useState('default');
   const [addModalOpen, setAddModalOpen] = useState(false);
+  const currentGroup = groups.find(g => g.id === activeGroup) || groups[0];
+  // 切组或增删标的时，连同行情、预警及衍生总结一起隔离。跨组添加弹窗由外层保留。
+  const key = JSON.stringify([accountId(), currentGroup?.id, currentGroup?.stocks.map(s => s.symbol).sort()]);
+  return (
+    <TrackingGroup
+      key={key}
+      onStatus={onStatus}
+      groups={groups}
+      setGroups={setGroups}
+      currentGroup={currentGroup}
+      activeGroup={activeGroup}
+      setActiveGroup={setActiveGroup}
+      addModalOpen={addModalOpen}
+      setAddModalOpen={setAddModalOpen}
+    />
+  );
+};
+
+interface TrackingGroupProps extends WatchlistPanelProps {
+  groups: WatchlistGroup[];
+  setGroups: React.Dispatch<React.SetStateAction<WatchlistGroup[]>>;
+  currentGroup?: WatchlistGroup;
+  activeGroup: string;
+  setActiveGroup: (id: string) => void;
+  addModalOpen: boolean;
+  setAddModalOpen: (open: boolean) => void;
+}
+
+const TrackingGroup: React.FC<TrackingGroupProps> = ({
+  onStatus, groups, setGroups, currentGroup, activeGroup, setActiveGroup, addModalOpen, setAddModalOpen,
+}) => {
+  const navigate = useNavigate();
   const [createGroupModalOpen, setCreateGroupModalOpen] = useState(false);
-  const [quotes, setQuotes] = useState<Record<string, StockQuote>>({});
+  const [{ quotes, source, quotesNotice }, setBatch] = useState<{
+    quotes: Record<string, StockQuote>;
+    source: 'partial' | 'real' | 'unavailable' | null;
+    quotesNotice: string | null;
+  }>({ quotes: {}, source: null, quotesNotice: null });
   const [quotesLoading, setQuotesLoading] = useState(false);
-  /** 行情查询失败说明；null = 请求完整成功。失败时必须显式提示，不得静默当空态（P0 诚实红线） */
-  const [quotesNotice, setQuotesNotice] = useState<string | null>(null);
+  const quoteRequest = useRef<AbortController>();
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
   const [alertsLoading, setAlertsLoading] = useState(false);
   /** 部分标的查询失败 / 截断的说明；null = 查询完整成功（P0-ALERTFE 诚实红线） */
   const [alertsNotice, setAlertsNotice] = useState<string | null>(null);
   // P0-DEADLINK：signals 恒空（死链已删），signalsNotice 恒为「未接入」说明。
   // 二者均在下方 fetchSignals 原位置以常量声明，见该处注释。
-  const [lastRefresh, setLastRefresh] = useState<Date>(new Date());
+  const [lastRefresh, setLastRefresh] = useState<Date | null>(null);
+  const updatedAt = source === 'real' || source === 'partial' ? lastRefresh : null;
+  const alertRequest = useRef<AbortController>();
+  const recommendationRequest = useRef<AbortController>();
+  const analyzedQuotes = useRef<typeof quotes>();
+  const fetchTimerRef = useRef<ReturnType<typeof setInterval>>();
   const [aiSummary, setAiSummary] = useState<string>('');
   const [aiSummaryLoading, setAiSummaryLoading] = useState(false);
   /**
@@ -543,20 +583,14 @@ const WatchlistPage: React.FC = () => {
   );
   const [aiRecommendationsLoading, setAiRecommendationsLoading] = useState(false);
 
-  const fetchTimerRef = useRef<ReturnType<typeof setInterval>>();
-  const _refreshIconRef = useRef<HTMLDivElement>(null);
-
   /* Derived state */
-  const currentGroup = useMemo(
-    () => groups.find(g => g.id === activeGroup) || groups[0],
-    [groups, activeGroup],
-  );
   const symbols = useMemo(() => currentGroup?.stocks?.map(s => s.symbol) || [], [currentGroup]);
   const totalCount = useMemo(() => groups.reduce((s, g) => s + g.stocks.length, 0), [groups]);
 
-  useSyncPageDataSource(
-    quotesLoading ? null : quotesNotice ? 'unavailable' : symbols.length === 0 ? null : Object.keys(quotes).length > 0 ? 'real' : null,
-  );
+  useSyncPageDataSource(quotesLoading ? null : source);
+  React.useLayoutEffect(() => {
+    onStatus?.({ totalCount, loading: quotesLoading, updatedAt });
+  }, [onStatus, totalCount, quotesLoading, updatedAt]);
 
   /* ─── Stats ─── */
   const stats = useMemo(() => {
@@ -573,72 +607,80 @@ const WatchlistPage: React.FC = () => {
 
   /* ─── Fetch quotes ─── */
   const fetchQuotes = useCallback(async () => {
-    if (symbols.length === 0) { setQuotes({}); setQuotesNotice(null); return; }
+    if (!symbols.length) return;
+    quoteRequest.current?.abort();
+    const request = new AbortController();
+    quoteRequest.current = request;
+    const owner = accountId();
     setQuotesLoading(true);
     try {
-      const resp = await apiFetch('/api/stocks/batch/quotes', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ symbols }),
-      });
-      const data = await resp.json();
-      // HTTP 200 但业务失败或后端标 unavailable 同样是「没取到行情」，不能伪装成空态。
-      if (!data?.success || readDataSource(data) === 'unavailable') {
-        setQuotes({});
-        setQuotesNotice(QUOTES_FETCH_FAILED_NOTICE);
+      const batch = await loadWatchlistBatch(symbols, request.signal, { tracking: true });
+      if (request.signal.aborted || owner !== accountId()) return;
+      const map: Record<string, StockQuote> = {};
+      for (const symbol of symbols) {
+        const s = batch.rows.get(toStockSymbol(symbol));
+        if (!s) continue;
+        const q = asRow(s.latestQuote ?? s);
+        const quote = {
+          symbol,
+          name: text(s.name) ?? symbol,
+          price: finiteNumberOrNull(q.closePrice ?? q.close_price ?? q.price) ?? undefined,
+          changePercent: finiteNumberOrNull(q.changePercent ?? q.change_percent) ?? undefined,
+          change: finiteNumberOrNull(q.change ?? q.change_amount) ?? undefined,
+          volume: finiteNumberOrNull(q.volume) ?? undefined,
+          turnoverRate: finiteNumberOrNull(q.turnoverRate ?? q.turnover_rate) ?? undefined,
+          industry: text(q.industry ?? s.industry) ?? undefined,
+          peRatio: finiteNumberOrNull(q.peRatio ?? q.pe_ratio) ?? undefined,
+          pbRatio: finiteNumberOrNull(q.pbRatio ?? q.pb_ratio) ?? undefined,
+          marketCap: finiteNumberOrNull(q.marketCap ?? q.market_cap) ?? undefined,
+        };
+        if (quote.price != null || quote.changePercent != null) map[symbol] = quote;
+      }
+      const rows = Object.values(map);
+      const complete = rows.length === symbols.length
+        && rows.every(q => q.price != null && q.changePercent != null)
+        && batch.source === 'real';
+      if (!rows.length) {
+        setBatch({ quotes: {}, source: 'unavailable', quotesNotice: batch.reason ? QUOTES_FETCH_FAILED_NOTICE : '当前分组暂无可用行情。' });
         return;
       }
-      const map: Record<string, StockQuote> = {};
-      if (data.success && data.data?.stocks) {
-        for (const s of data.data.stocks) {
-          const q = s.latestQuote || s;
-          map[s.symbol] = {
-            symbol: s.symbol,
-            name: s.name,
-            price: finiteNumberOrNull(q.closePrice ?? q.close_price ?? q.price) ?? undefined,
-            changePercent: finiteNumberOrNull(q.changePercent ?? q.change_percent) ?? undefined,
-            change: finiteNumberOrNull(q.change ?? q.change_amount) ?? undefined,
-            volume: finiteNumberOrNull(q.volume) ?? undefined,
-            turnoverRate: finiteNumberOrNull(q.turnoverRate ?? q.turnover_rate) ?? undefined,
-            industry: q.industry || s.industry,
-            peRatio: finiteNumberOrNull(q.peRatio ?? q.pe_ratio) ?? undefined,
-            pbRatio: finiteNumberOrNull(q.pbRatio ?? q.pb_ratio) ?? undefined,
-            marketCap: finiteNumberOrNull(q.marketCap ?? q.market_cap) ?? undefined,
-          };
-        }
-      }
-      setQuotes(map);
-      setQuotesNotice(null);
+      setBatch({
+        quotes: map,
+        source: complete ? 'real' : 'partial',
+        quotesNotice: complete ? null : '当前分组行情仅部分可用，缺失的价格或涨跌幅以 — 显示。',
+      });
       setLastRefresh(new Date());
     } catch {
-      // 不能用空 quotes 伪装成「没有行情」：请求未能完成时显式提示。
-      setQuotesNotice(QUOTES_FETCH_FAILED_NOTICE);
+      if (request.signal.aborted || owner !== accountId()) return;
+      setBatch({ quotes: {}, source: 'unavailable', quotesNotice: QUOTES_FETCH_FAILED_NOTICE });
     } finally {
-      setQuotesLoading(false);
+      if (!request.signal.aborted) setQuotesLoading(false);
     }
-  }, [symbols.join(',')]);
+  }, [symbols]);
 
   /* ─── Fetch alerts ─── */
   // P0-ALERTFE：后端 /api/alerts 只支持单个 ?symbol=<code>（复数形态显式 400）。
   // 原先这里拼复数 ?symbols=a,b,c，在 stripUnknown 下过滤条件整个消失 → 静默返回
   // 该用户全量预警。改为逐标的请求后合并，合并口径见 fetchAlertsForSymbols 注释。
-  const fetchAlerts = useCallback(async () => {
+  const fetchAlerts = useCallback(async (signal: AbortSignal) => {
     if (symbols.length === 0) { setAlerts([]); setAlertsNotice(null); return; }
     setAlertsLoading(true);
     try {
       const nameOf = (sym: string) =>
         (currentGroup?.stocks || []).find((s) => s.symbol === sym)?.name || sym;
-      const outcome = await fetchAlertsForSymbols(symbols, nameOf);
+      const outcome = await fetchAlertsForSymbols(symbols, nameOf, signal);
+      if (signal.aborted) return;
       setAlerts(outcome.items);
       setAlertsNotice(describeAlertsOutcome(outcome));
     } catch {
+      if (signal.aborted) return;
       // 不能用空数组伪装成「无预警」
       setAlerts([]);
       setAlertsNotice('预警查询失败：请求未能完成，无法判断这些股票是否有预警。');
     } finally {
-      setAlertsLoading(false);
+      if (!signal.aborted) setAlertsLoading(false);
     }
-  }, [symbols.join(','), currentGroup]);
+  }, [symbols, currentGroup]);
 
   /* ─── 策略信号：后端无此能力，恒定不可用（P0-DEADLINK）───
  * 原实现在此 fetch `/api/stocks/${sym}/strategy`，但后端 routeAutoRegistry
@@ -650,14 +692,12 @@ const WatchlistPage: React.FC = () => {
   const signalsNotice = STRATEGY_SIGNALS_UNAVAILABLE_NOTICE;
 
   /* ─── Fetch AI summary (with rule-based fallback) ─── */
-  const fetchAiSummary = useCallback(async () => {
+  const fetchAiSummary = useCallback(async (signal: AbortSignal) => {
     if (symbols.length === 0) { setAiSummary(''); setAiSummaryNotice(null); return; }
     setAiSummaryLoading(true);
     setAiSummaryNotice(null);
 
-    // Generate rule-based fallback immediately
-    const fallbackSummary = generateRuleBasedSummary(symbols, quotes, signals, alerts);
-    setAiSummary(fallbackSummary);
+    setAiSummary('');
 
     try {
       const quoteData = symbols.map(sym => {
@@ -674,11 +714,13 @@ const WatchlistPage: React.FC = () => {
         };
       });
       const resp = await apiFetch('/api/ai/watchlist-summary', {
+        signal,
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ symbols, quotes: quoteData }),
       });
       const data = await resp.json();
+      if (signal.aborted) return;
       // 结构化判据：后端 success/dataSource/code 决定成败。
       // 失败时**不渲染**任何后端文案里的运维指令（那不是业务内容），
       // 只显示本地兜底的诚实提示，并保留上面的规则化总结。
@@ -693,12 +735,13 @@ const WatchlistPage: React.FC = () => {
         setAiSummaryNotice(verdict.message);
       }
     } catch {
+      if (signal.aborted) return;
       // 请求本身失败：保留规则化总结，并说明真实原因
       setAiSummaryNotice('AI 总结请求失败，暂时无法生成 AI 总结。下方显示的是基于实时行情的规则化总结。');
     } finally {
-      setAiSummaryLoading(false);
+      if (!signal.aborted) setAiSummaryLoading(false);
     }
-  }, [symbols.join(','), JSON.stringify(quotes), JSON.stringify(signals), JSON.stringify(alerts)]);
+  }, [symbols, quotes]);
 
   /* ─── Fetch AI recommendations (with rule-based fallback) ─── */
   const fetchAiRecommendations = useCallback(async () => {
@@ -707,6 +750,10 @@ const WatchlistPage: React.FC = () => {
       setAiRecommendationsNotice('暂无自选股，无法生成 AI 推荐。');
       return;
     }
+    recommendationRequest.current?.abort();
+    const request = new AbortController();
+    recommendationRequest.current = request;
+    const { signal } = request;
     setAiRecommendationsLoading(true);
 
     const fallbackRecs = generateRuleBasedRecommendations(symbols, quotes);
@@ -724,6 +771,7 @@ const WatchlistPage: React.FC = () => {
       }).join('、');
 
       const resp = await apiFetch('/api/ai/chat', {
+        signal,
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -739,6 +787,7 @@ const WatchlistPage: React.FC = () => {
         }),
       });
       const data = await resp.json();
+      if (signal.aborted) return;
       const verdict = readAiResponse(data, {
         field: 'content',
         httpStatus: resp.status,
@@ -753,47 +802,57 @@ const WatchlistPage: React.FC = () => {
         setAiRecommendationsNotice(`${verdict.message}；以下为基于本地行情规则生成的结果，非 AI 回答。`);
       }
     } catch {
+      if (signal.aborted) return;
       setAiRecommendationsNotice('AI 推荐请求失败，未生成任何 AI 推荐。以下为基于本地行情规则生成的结果，非 AI 回答。');
     } finally {
-      setAiRecommendationsLoading(false);
+      if (!signal.aborted) setAiRecommendationsLoading(false);
     }
-  }, [symbols.join(','), JSON.stringify(quotes)]);
+  }, [symbols, quotes]);
 
-  /* ─── Initial fetch + auto-refresh (30s) ─── */
+  // 预警与本轮摘要随刷新和卸载一起失效。行情由 fetchQuotes 独立校验。
+  const refresh = useCallback(() => {
+    if (!symbols.length) return;
+    alertRequest.current?.abort();
+    recommendationRequest.current?.abort();
+    const request = new AbortController();
+    alertRequest.current = request;
+    void fetchQuotes();
+    void fetchAlerts(request.signal);
+  }, [symbols, fetchQuotes, fetchAlerts]);
+
   useEffect(() => {
-    fetchQuotes();
-    fetchAlerts();
-
-    fetchTimerRef.current = setInterval(() => {
-      fetchQuotes();
-      fetchAlerts();
-    }, 30000);
+    refresh();
+    fetchTimerRef.current = setInterval(refresh, 30_000);
 
     return () => {
+      quoteRequest.current?.abort();
       if (fetchTimerRef.current) clearInterval(fetchTimerRef.current);
+      alertRequest.current?.abort();
+      recommendationRequest.current?.abort();
     };
-  }, [fetchQuotes, fetchAlerts]);
+  }, [refresh]);
 
-  /* ─── Auto-fetch AI recommendations after quotes load ─── */
+  // 只在本组采用新行情时触发。预警变化只影响本地规则摘要。
   useEffect(() => {
-    if (symbols.length > 0 && Object.keys(quotes).length > 0) {
-      fetchAiRecommendations();
+    // 同组重排时新请求已发出，旧行情仍在表格中，不能用它再次请求分析。
+    if (analyzedQuotes.current === quotes) return;
+    analyzedQuotes.current = quotes;
+    const signal = alertRequest.current?.signal;
+    if (Object.keys(quotes).length && signal && !signal.aborted) {
+      void fetchAiRecommendations();
+      void fetchAiSummary(signal);
+    } else {
+      setAiSummary('');
+      setAiSummaryNotice(null);
+      setAiSummaryLoading(false);
+      setAiRecommendations('');
+      setAiRecommendationsNotice('当前展示基于本地行情规则生成的结果，非 AI 回答。');
+      setAiRecommendationsLoading(false);
     }
-  }, [quotes, fetchAiRecommendations]);
+  }, [quotes, fetchAiRecommendations, fetchAiSummary]);
 
-  /* ─── Fetch AI summary when quotes update ─── */
-  useEffect(() => {
-    if (symbols.length > 0 && Object.keys(quotes).length > 0) {
-      fetchAiSummary();
-    }
-  }, [quotes, fetchAiSummary]);
-
-  /* ─── Manual refresh ─── */
-const handleManualRefresh = () => {
- fetchQuotes();
-    fetchAlerts();
-    message.success('已刷新');
-  };
+  const displayedSummary = aiSummary || (aiSummaryNotice
+    ? generateRuleBasedSummary(symbols, quotes, signals, alerts) : '');
 
   /* ─── Group management ─── */
   const handleCreateGroup = (name: string) => {
@@ -846,14 +905,13 @@ const handleManualRefresh = () => {
     }));
     setAddModalOpen(false);
     toast('已添加到自选股', { type: 'success' });
-  }, [activeGroup, setGroups]);
+  }, [activeGroup, setGroups, setAddModalOpen]);
 
   const handleRemoveStock = useCallback((symbol: string, stockName: string) => {
     setGroups(prev => prev.map(g => ({
       ...g,
       stocks: g.stocks.filter(s => s.symbol !== symbol),
     })));
-    setQuotes(prev => { const n = { ...prev }; delete n[symbol]; return n; });
     // P0-DEADLINK：原先这里还 setSignals(...) 清理缓存，
     // 但 signals 已是恒空常量、无 setter（死链删除后不再有信号缓存可清），故移除。
     toast('已从自选股移除', { type: 'info' });
@@ -1179,9 +1237,9 @@ const handleManualRefresh = () => {
                 <Title level={3} style={{ color: TEXT, margin: 0, fontWeight: 700 }}>
                   追踪中心
                 </Title>
-                <Text style={{ color: TEXT_SEC, fontSize: 13 }}>
-                  {lastRefresh.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })} 更新
-                </Text>
+                {updatedAt && <Text style={{ color: TEXT_SEC, fontSize: 13 }}>
+                  {updatedAt.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })} 更新
+                </Text>}
               </Space>
             </Col>
             <Col>
@@ -1189,7 +1247,7 @@ const handleManualRefresh = () => {
                 <WatchlistCompare />
                 <Button
                   icon={<ReloadOutlined spin={quotesLoading} />}
-                  onClick={handleManualRefresh}
+                  onClick={refresh}
                   style={{
                     background: CARD_BG,
                     borderColor: CARD_BORDER,
@@ -1602,7 +1660,7 @@ const handleManualRefresh = () => {
                         color: '#d48806',
                         fontSize: 13,
                         lineHeight: 1.8,
-                        marginBottom: aiSummary ? 10 : 0,
+                        marginBottom: displayedSummary ? 10 : 0,
                       }}
                     >
                       {aiSummaryNotice}
@@ -1610,7 +1668,7 @@ const handleManualRefresh = () => {
                   )}
                   <div
                     style={{ color: TEXT, fontSize: 13, lineHeight: 1.8 }}
-                    dangerouslySetInnerHTML={{ __html: renderMarkdown(aiSummary) }}
+                    dangerouslySetInnerHTML={{ __html: renderMarkdown(displayedSummary) }}
                   />
                 </>
               )}
@@ -1643,7 +1701,7 @@ const handleManualRefresh = () => {
                   size="small"
                   loading={aiRecommendationsLoading}
                   onClick={fetchAiRecommendations}
-                  disabled={symbols.length === 0}
+                  disabled={quotesLoading || symbols.length === 0}
                   style={{ background: '#8b5cf6', borderColor: '#8b5cf6' }}
                 >
                   {aiRecommendations ? '重新推荐' : '获取推荐'}
