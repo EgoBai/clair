@@ -49,6 +49,20 @@ export interface TailRiskAnalysis {
   alerts: string[];
 }
 
+/** 按时间顺序复合简单收益率，返回相对历史峰值的最深回撤，范围为 [-1, 0]。 */
+export function maxDrawdownFromReturns(returns: readonly number[]): number {
+  if (!returns.length) throw new Error('收益率序列不能为空');
+  // 初始净值和峰值都为 1。只保留净值 / 峰值，创新高时比值重置为 1。
+  let relativeNav = 1;
+  let minimum = 1;
+  for (const rate of returns) {
+    if (!Number.isFinite(rate) || rate < -1) throw new Error('日收益率缺失或低于 -100%');
+    relativeNav = Math.min(1, relativeNav * (1 + rate));
+    minimum = Math.min(minimum, relativeNav);
+  }
+  return minimum - 1;
+}
+
 export function analyzeTailRisk(
   returns: ReturnSeries[],
   _confidence: number = 0.95
@@ -57,6 +71,9 @@ export function analyzeTailRisk(
 
   // 组合收益率
   const n = returns[0].returns.length;
+  if (returns.some(r => r.returns.length !== n || !Number.isFinite(r.weights))) {
+    throw new Error('持仓收益序列未对齐或权重无效');
+  }
   const portfolioReturns = new Array(n);
   for (let i = 0; i < n; i++) {
     portfolioReturns[i] = returns.reduce((s, r) => s + r.returns[i] * r.weights, 0);
@@ -125,9 +142,9 @@ export function analyzeTailRisk(
 }
 
 function computeTailMetrics(returns: number[]): TailRiskMetrics {
+  const maxDrawdown = maxDrawdownFromReturns(returns);
   const sorted = [...returns].sort((a, b) => a - b);
   const n = sorted.length;
-  if (n === 0) return { var95: 0, var99: 0, cvar95: 0, cvar99: 0, maxDrawdown: 0, tailRisk: 0, skewness: 0, kurtosis: 0, expectedShortfall: 0 };
   const mean = sorted.reduce((s, v) => s + v, 0) / n;
   const stdVal = Math.sqrt(sorted.reduce((s, v) => s + (v - mean) ** 2, 0) / n);
   const stdSafe = stdVal === 0 ? 1 : stdVal;
@@ -141,24 +158,12 @@ function computeTailMetrics(returns: number[]): TailRiskMetrics {
   const cvar95 = tail95.length > 0 ? tail95.reduce((s, v) => s + v, 0) / tail95.length : var95;
   const cvar99 = tail99.length > 0 ? tail99.reduce((s, v) => s + v, 0) / tail99.length : var99;
 
-  // 最大回撤 — 使用原始顺序（时间序），注意 returns 是收益率而非价格
-  // 使用累计收益率序列计算回撤
-  let cumPeak = 0;
-  let maxDD = 0;
-  let cum = 0;
-  for (const r of returns) {
-    cum += r;
-    if (cum > cumPeak) cumPeak = cum;
-    const dd = cum - cumPeak;
-    if (dd < maxDD) maxDD = dd;
-  }
-
   const skewness = sorted.reduce((s, r) => s + ((r - mean) / stdSafe) ** 3, 0) / n;
   const kurtosis = sorted.reduce((s, r) => s + ((r - mean) / stdSafe) ** 4, 0) / n;
 
   return {
     var95, var99, cvar95, cvar99,
-    maxDrawdown: maxDD,
+    maxDrawdown,
     tailRisk: Math.abs(cvar95 - var95),
     skewness,
     kurtosis,

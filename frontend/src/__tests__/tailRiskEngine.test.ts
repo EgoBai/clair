@@ -86,3 +86,53 @@ describe('尾部风险管理引擎', () => {
     expect(result.portfolio.tailRisk).toBeGreaterThanOrEqual(0);
   });
 });
+
+describe('最大回撤按日收益原始顺序与历史峰值计算', () => {
+  const single = (returns: number[]) => analyzeTailRisk([{ code: 'A', weights: 1, returns }]);
+
+  it.each([
+    { name: '首日下跌从初始净值 1 起算', returns: [-0.2, 0.25], expected: -0.2 },
+    { name: '400 → 380 → 361', returns: [380 / 400 - 1, 361 / 380 - 1], expected: -0.0975 },
+    { name: '先涨后连续跌，相对于峰值', returns: [0.5, -0.1, -0.2], expected: -0.28 },
+    { name: '恢复创新高后按新高重新计算', returns: [-0.1, 0.5, -0.2, -0.1], expected: -0.28 },
+    { name: '恢复后仍保留此前更大回撤', returns: [-0.2, -0.1, 0.5, -0.1], expected: -0.28 },
+    { name: '平盘', returns: [0, 0, 0], expected: 0 },
+    { name: '持续上涨', returns: [0.1, 0.2], expected: 0 },
+    { name: '净值归零后不再跌破零', returns: [-0.2, -1, -0.5, 1], expected: -1 },
+  ])('$name', ({ returns, expected }) => {
+    const result = single(returns);
+    expect(result.portfolio.maxDrawdown).toBeCloseTo(expected, 12);
+    expect(result.individual[0].metrics.maxDrawdown).toBeCloseTo(expected, 12);
+  });
+
+  it('同一组日收益不同次序只改变回撤，不改变分位数和尾部均值', () => {
+    const together = single([0.25, -0.1, -0.1]).portfolio;
+    const apart = single([-0.1, 0.25, -0.1]).portfolio;
+    expect(together.maxDrawdown).toBeCloseTo(-0.19, 12);
+    expect(apart.maxDrawdown).toBeCloseTo(-0.1, 12);
+    expect(together).toEqual({ ...apart, maxDrawdown: together.maxDrawdown });
+    expect(together).toMatchObject({ var95: -0.1, var99: -0.1, cvar95: -0.1, cvar99: -0.1 });
+  });
+
+  it('先合成每天的组合收益，逐日复合，不平均单个标的回撤', () => {
+    const result = analyzeTailRisk([
+      { code: 'A', weights: 0.5, returns: [-0.1, 0] },
+      { code: 'B', weights: 0.5, returns: [0, -0.1] },
+    ]);
+    expect(result.portfolio.maxDrawdown).toBeCloseTo(-0.0975, 12);
+    for (const asset of result.individual) expect(asset.metrics.maxDrawdown).toBeCloseTo(-0.1, 12);
+    expect(result.portfolio.var95).toBe(-0.05);
+    expect(result.portfolio.cvar95).toBe(-0.05);
+  });
+
+  it.each([[], [NaN], [Infinity], [-1.01], [0, null], [-1, NaN]].map(returns => ({ returns })))(
+    '无效序列 $returns 不补零', ({ returns }) => {
+      expect(() => single(returns as number[])).toThrow();
+    });
+
+  it('不截断错位的日收益或隐式接受无效权重', () => {
+    const a = { code: 'A', weights: 0.5, returns: [0] };
+    expect(() => analyzeTailRisk([a, { code: 'B', weights: 0.5, returns: [0, -0.1] }])).toThrow();
+    expect(() => analyzeTailRisk([{ ...a, weights: NaN }])).toThrow();
+  });
+});

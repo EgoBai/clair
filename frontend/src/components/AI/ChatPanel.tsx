@@ -1,5 +1,11 @@
 import { accountId } from '../../utils/authToken';
 import { withLocalWrite } from '../../utils/accountStore';
+import {
+  idleRecoveryConversation,
+  resolveRecoveryTurn,
+  useRecoveryReport,
+  type RecoveryConversation,
+} from '../../utils/riskRecovery';
 /**
  * ChatPanel — AI对话界面组件（上下文感知版）
  * 
@@ -55,6 +61,7 @@ export interface DataSourceRef {
 
 interface Message {
   id: string;
+  localOnly?: boolean;
   role: 'user' | 'assistant';
   content: string;
   timestamp: Date;
@@ -191,10 +198,16 @@ function formatSourceLine(sources: DataSourceRef[]): string | null {
   return `数据来源：${labels.join(' · ')} · 截至 ${t}`;
 }
 
-const ChatPanel: React.FC<ChatPanelProps> = ({ pageContext, suggestedQuestions = [], prefilledQuestion, contextSources = [] }) => {
+function ChatPanel({ pageContext, suggestedQuestions = [], prefilledQuestion, contextSources = [], recovery }:
+  ChatPanelProps & { recovery: ReturnType<typeof useRecoveryReport> }) {
   const owner = accountId();
   const companion = useCompanion();
-  const [messages, setMessages] = useState<Message[]>([]);
+  const [timeline, setMessages] = useState<Message[]>([]);
+  // 本地复述和对应的问题都不能进入后续模型上下文。
+  const messages = useMemo(() => timeline.filter(m => !m.localOnly), [timeline]);
+  const limited = recovery === null || recovery?.short;
+  const [conversation, setConversation] = useState<RecoveryConversation>(idleRecoveryConversation);
+  const explaining = conversation.subject === 'estimate';
   const [inputValue, setInputValue] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [savingMsgId, setSavingMsgId] = useState<string | null>(null);
@@ -232,7 +245,7 @@ const ChatPanel: React.FC<ChatPanelProps> = ({ pageContext, suggestedQuestions =
 
   useEffect(() => {
     scrollToBottom();
-  }, [messages, scrollToBottom]);
+  }, [timeline, scrollToBottom]);
 
   // 初始化欢迎消息（根据页面变化）
   useEffect(() => {
@@ -261,7 +274,7 @@ ${pageContext?.page === 'stock-detail' ? '- 🔍 深度诊断当前股票\n- �
   }, [pageContext?.page, pageContext?.symbol]);
 
   // 统一的流式发送入口：新增用户消息 + 占位 AI 消息，逐 chunk 追加（打字机）
-  const startChat = useCallback(async (rawPrompt: string) => {
+  const startChat = useCallback(async (rawPrompt: string, riskClause?: string) => {
     const content = rawPrompt.trim();
     if (!content || isLoading) return; // 防重复发送：发送中直接忽略
 
@@ -308,6 +321,8 @@ ${pageContext?.page === 'stock-detail' ? '- 🔍 深度诊断当前股票\n- �
       ...(ragNoteCount > 0 ? { ragNoteCount } : {}),
       ...(sourcesSnapshot ? { sources: sourcesSnapshot } : {}),
     };
+    // 风控普通对话也不使用本地研究，不能把本地命中显示为模型已参考。
+    if (riskClause !== undefined && 'ragNoteCount' in aiMessage) delete aiMessage.ragNoteCount;
     setMessages(prev => [...prev, aiMessage]);
 
     // 固定证据的追问只发送股票代码、快照 ID 和本页对话，由服务端核验，不附本地研究资料。
@@ -319,6 +334,12 @@ ${pageContext?.page === 'stock-detail' ? '- 🔍 深度诊断当前股票\n- �
       ...(ragContext ? [{ role: 'system' as const, content: ragContext }] : []),
       ...messages.filter(m=>m.id!=='welcome' && !m.isFallback).slice(-5).map(m => ({ role: m.role, content: m.content })),
     ];
+
+    // 风控页仅保留可用性和普通对话，剔除系统前缀中的自选与笔记。
+    if (riskClause !== undefined) {
+      while (context[0]?.role === 'system') context.shift();
+      if (riskClause) context.unshift({ role: 'system', content: riskClause });
+    }
 
     // F12/A-07：采集首字时延与完整响应时延（本地聚合，无第三方 SDK）
     const timer = startAiTimer('ai/chat');
@@ -363,15 +384,30 @@ ${pageContext?.page === 'stock-detail' ? '- 🔍 深度诊断当前股票\n- �
     }
   }, [isLoading, messages, systemHint, pageContext?.symbol, pageContext?.evidenceId, contextSources]);
 
+  // 输入框和建议问题共用同一入口，先判断本页是否只允许复述。
+  const handleSendWithPrompt = useCallback((rawPrompt: string) => {
+    const content = rawPrompt.trim();
+    if (!content || isLoading) return;
+    const turn = resolveRecoveryTurn(recovery, content, conversation);
+    setConversation(turn.conversation);
+    const reply = turn.reply;
+    if (reply === undefined) {
+      void startChat(content, recovery === undefined ? undefined : buildDataAvailabilityClause(pageContext?.dataSource));
+      return;
+    }
+    const timestamp = new Date();
+    setMessages(prev => [...prev,
+      { id: 'question-' + prev.length, role: 'user', content, timestamp, localOnly: true },
+      { id: 'recovery-' + prev.length, role: 'assistant', content: reply, timestamp, localOnly: true },
+    ]);
+    setInputValue('');
+    inputRef.current?.focus();
+  }, [isLoading, recovery, startChat, conversation, pageContext?.dataSource]);
+
   // 输入框发送
   const handleSend = useCallback(() => {
-    startChat(inputValue);
-  }, [startChat, inputValue]);
-
-  // 直接发送指定 prompt（用于猜你想问点击）
-  const handleSendWithPrompt = useCallback((prompt: string) => {
-    startChat(prompt);
-  }, [startChat]);
+    handleSendWithPrompt(inputValue);
+  }, [handleSendWithPrompt, inputValue]);
 
   // 快捷指令点击
   const handleQuickCommand = useCallback((command: QuickCommand) => {
@@ -409,21 +445,24 @@ ${pageContext?.page === 'stock-detail' ? '- 🔍 深度诊断当前股票\n- �
           <span className="ai-icon">🤖</span>
           <span>澄观 AI</span>
           {pageContext && (
-            <span className="page-badge">{pageContext.pageName}</span>
+            <span className="page-badge">{recovery !== undefined ? '组合风控中心' : pageContext.pageName}</span>
           )}
           <span className="page-badge" style={{ background: 'rgba(251,191,36,0.18)', color: '#fbbf24' }}>
             {COMPANION_MOOD_EMOJI[companion.mood]} {companion.name}
           </span>
         </div>
         <div className="chat-status">
-          {isLoading ? '生成中...' : '在线'}
+          {limited || explaining ? '本地说明' : isLoading ? '生成中...' : '在线'}
         </div>
       </div>
 
       {/* 消息列表 */}
       <div className="chat-messages">
         {/* 猜你想问 — 仅首次打开无消息时显示 */}
-        {messages.length === 0 && suggestedQuestions.length > 0 && (
+        {limited && <div style={{ padding: 12 }}>{recovery
+          ? '短样本下仅复述本页恢复期公式输出、实际期数与局限。'
+          : '暂无可核对的恢复期估算。'}</div>}
+        {!limited && timeline.length === 0 && suggestedQuestions.length > 0 && (
           <div style={{ padding: '12px 16px 8px' }}>
             <div style={{ fontSize: 12, color: '#94a3b8', marginBottom: 8, fontWeight: 600 }}>
               💡 猜你想问
@@ -449,7 +488,7 @@ ${pageContext?.page === 'stock-detail' ? '- 🔍 深度诊断当前股票\n- �
             </div>
           </div>
         )}
-        {messages.map(message => (
+        {timeline.filter(m => !limited || m.id !== 'welcome').map(message => (
           <div
             key={message.id}
             className={`message ${message.role}`}
@@ -486,7 +525,7 @@ ${pageContext?.page === 'stock-detail' ? '- 🔍 深度诊断当前股票\n- �
                 ) : null;
               })()}
               {/* AI消息的保存按钮 */}
-              {message.role === 'assistant' && !message.isStreaming && message.content && !message.isFallback && (
+              {message.role === 'assistant' && !message.localOnly && !message.isStreaming && message.content && !message.isFallback && (
                 <div style={{ marginTop: 6 }}>
                   {savingMsgId === message.id ? (
                     <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
@@ -517,7 +556,7 @@ ${pageContext?.page === 'stock-detail' ? '- 🔍 深度诊断当前股票\n- �
       </div>
 
       {/* 快捷指令 — 页面感知 */}
-      {messages.length <= 1 && filteredCommands.length > 0 && (
+      {!limited && timeline.length <= 1 && filteredCommands.length > 0 && (
         <div className="quick-commands">
           {filteredCommands.map((cmd, index) => (
             <button
@@ -529,6 +568,16 @@ ${pageContext?.page === 'stock-detail' ? '- 🔍 深度诊断当前股票\n- �
               <span className="command-label">{cmd.label}</span>
             </button>
           ))}
+        </div>
+      )}
+
+      {explaining && !limited && (
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6, padding: '8px 12px' }}>
+          <span role="status">恢复期本地说明</span>
+          <button type="button" className="quick-command-btn" onClick={() => {
+            setConversation(idleRecoveryConversation);
+            inputRef.current?.focus();
+          }}>切换到普通对话</button>
         </div>
       )}
 
@@ -807,6 +856,11 @@ ${pageContext?.page === 'stock-detail' ? '- 🔍 深度诊断当前股票\n- �
       `}</style>
     </div>
   );
-};
+}
 
-export default ChatPanel;
+export default function ScopedChatPanel(props: ChatPanelProps) {
+  const recovery = useRecoveryReport();
+  // 刷新、换号或离开风控页时销毁旧会话，迟到的流式回复也不会落入新报告。
+  return <ChatPanel key={recovery === undefined ? 'general' : recovery?.revision ?? 'pending'}
+    {...props} recovery={recovery} />;
+}

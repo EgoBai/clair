@@ -27,7 +27,7 @@ export interface StressTestResult {
   worstHoldings: Array<{ code: string; loss: number }>;
   varImpact: number;
   cvarImpact: number;
-  estimatedRecoveryDays: number;
+  estimatedRecoveryDays: number | null;
   liquidityImpact: number;
 }
 
@@ -41,11 +41,67 @@ export interface PortfolioStressAnalysis {
   recommendations: string[];
 }
 
+type WeightedReturns = Pick<PortfolioHolding, 'returns' | 'weight'>;
+
+// 二进制双精度连续 k 次舍入的相对误差界 γ(k)。
+function roundingBound(k: number) {
+  const ku = k * (Number.EPSILON / 2);
+  return ku / (1 - ku);
+}
+
+function portfolioReturns(holdings: WeightedReturns[], totalWeight: number) {
+  const priceError = roundingBound(3); // 两个十进制价格转为浮点，再相除
+  // 减一、市值和权重计算、加权乘积及累加、归一化。公共分母各日相同。
+  const sumError = roundingBound(holdings.length + 5);
+  let lower = -Infinity, upper = Infinity;
+  const returns = holdings[0].returns.map((_, i) => {
+    let sum = 0, magnitude = 0, inputError = 0;
+    for (const h of holdings) {
+      const rate = h.returns[i];
+      const term = h.weight * rate;
+      sum += term;
+      magnitude += Math.abs(term);
+      // 只有能由价格比减一得到的收益才带有该比值的舍入误差。
+      const ratio = 1 + rate;
+      if (rate !== 0 && ratio - 1 === rate) inputError += Math.abs(h.weight * ratio) * priceError;
+    }
+    const error = inputError + magnitude * sumError;
+    // 仅在正负贡献相抵且无法分辨剩余量时归零，保留单向的微小收益。
+    const nearZero = Math.abs(sum) <= error;
+    const value = nearZero && magnitude > Math.abs(sum) ? 0 : sum / totalWeight;
+    const radius = nearZero ? 0 : error / totalWeight;
+    lower = Math.max(lower, value - radius);
+    upper = Math.min(upper, value + radius);
+    return value;
+  });
+  // 全部日期的误差区间须有共同交集，避免逐日比较抹去累积变化。
+  if (lower <= upper) returns.fill(lower + (upper - lower) / 2);
+  return returns;
+}
+
+/** 同一连续区间内，先按市值权重合成逐日收益，再计算未年化的样本标准差。 */
+export function portfolioDailyStats(holdings: WeightedReturns[]) {
+  const count = holdings[0]?.returns.length ?? 0;
+  const totalWeight = holdings.reduce((sum, h) => sum + h.weight, 0);
+  if (count < 2 || !Number.isFinite(totalWeight) || totalWeight <= 0 ||
+      holdings.some(h => h.returns.length !== count || !h.returns.every(Number.isFinite))) {
+    throw new Error('组合权重无效或持仓缺少对齐的日收益');
+  }
+  const portRet = portfolioReturns(holdings, totalWeight);
+
+  // 以首日为原点，避免常数序列直接求和再取均值产生舍入残差。
+  const offsets = portRet.map(r => r - portRet[0]);
+  const mean = offsets.reduce((sum, r) => sum + r, 0) / count;
+  const variance = offsets.reduce((sum, r) => sum + (r - mean) ** 2, 0) / (count - 1);
+  return { portRet, dailyVolatility: Math.sqrt(variance) };
+}
+
 export function stressTestPortfolio(
   holdings: PortfolioHolding[],
   scenarios: StressScenario[]
 ): PortfolioStressAnalysis {
   if (holdings.length === 0 || scenarios.length === 0) throw new Error('输入数据不能为空');
+  const { dailyVolatility } = portfolioDailyStats(holdings);
 
   const results: StressTestResult[] = scenarios.map(scenario => {
     // 计算每只股票的损失
@@ -61,20 +117,20 @@ export function stressTestPortfolio(
     const worstHoldings = [...holdingLosses].sort((a, b) => a.loss - b.loss).slice(0, 5);
 
     // VaR/CVaR影响
-    const baseVol = holdings.reduce((s, h) => {
-      const vol = Math.sqrt(h.returns.reduce((ss, r) => ss + r * r, 0) / h.returns.length);
-      return s + h.weight * vol;
-    }, 0);
-    const stressedVol = baseVol * scenario.volatilityMultiplier;
+    const stressedVol = dailyVolatility * scenario.volatilityMultiplier;
     const varImpact = -1.65 * stressedVol;
     const cvarImpact = varImpact * 1.3;
 
-    // 恢复时间估计 (基于历史波动率)
-    const avgDailyVol = stressedVol / Math.sqrt(252);
-    const recoveryTarget = Math.abs(portfolioLoss);
-    const estimatedRecoveryDays = avgDailyVol > 0
-      ? Math.ceil(recoveryTarget / (avgDailyVol * 0.5))
-      : 999;
+    // 压力波动率已是日尺度，仅估算情景亏损的恢复期。
+    const recoveryTarget = Math.max(0, -portfolioLoss);
+    // 恢复目标为零时无需等待。存在损失但没有波动依据时无法估计天数。
+    let estimatedRecoveryDays: number | null = null;
+    if (recoveryTarget === 0) {
+      estimatedRecoveryDays = 0;
+    } else if (Number.isFinite(stressedVol) && stressedVol > 0) {
+      const estimate = Math.ceil(recoveryTarget / (stressedVol * 0.5));
+      if (Number.isFinite(estimate)) estimatedRecoveryDays = estimate;
+    }
 
     // 流动性冲击
     const illiquidHoldings = holdingLosses.filter(h => h.weight > 0.1);
@@ -114,7 +170,9 @@ export function stressTestPortfolio(
   if (Math.abs(averageStressLoss) > 0.1) recommendations.push('组合在压力下损失较大，考虑降低集中度');
   if (worstCase.liquidityImpact > 0.2) recommendations.push('增加高流动性资产配置');
   if (diversificationBenefit < 0.02) recommendations.push('分散化效果有限，考虑增加低相关资产');
-  if (worstCase.estimatedRecoveryDays > 90) recommendations.push('恢复期过长，考虑增加防御性仓位');
+  if (worstCase.estimatedRecoveryDays != null && worstCase.estimatedRecoveryDays > 90) {
+    recommendations.push('恢复期过长，考虑增加防御性仓位');
+  }
 
   return { results, worstCase, averageStressLoss, maxDrawdownUnderStress, diversificationBenefit, resilientScore, recommendations };
 }

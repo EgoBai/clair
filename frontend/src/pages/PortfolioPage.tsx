@@ -25,7 +25,7 @@ import { LoadingStateDetail, EmptyState, ErrorState } from '../components/Common
 import { ApiStatusNotice } from '../components/Common/ApiStatusNotice';
 import { type ApiStatus, readDataSource } from '../utils/apiStatus';
 import { statusFromFailure } from '../services/apiGateway';
-import { statusToDataSource, useSyncPageDataSource } from '../utils/pageDataSource';
+import { useSyncPageDataSource } from '../utils/pageDataSource';
 
 const { Title, Text } = Typography;
 
@@ -54,8 +54,15 @@ interface ContinuityGap {
 }
 
 interface PortfolioRisk {
+  success: boolean;
   dataSource?: string;
-  data?: { notes?: string; continuity?: { gaps?: ContinuityGap[] } };
+  data?: {
+    dataSource?: string;
+    notes?: string;
+    continuity?: { gaps?: ContinuityGap[] };
+    holdings?: { symbol: string; quantity: number; currentPrice: number | null; returns: number[] }[];
+    priceDates?: string[];
+  };
 }
 
 interface Portfolio {
@@ -76,6 +83,47 @@ interface Portfolio {
   createdAt: string;
 }
 
+function valuationStatus(portfolio: Portfolio) {
+  const { positions, totalValue, totalMarketValue, totalProfit, cashBalance } = portfolio;
+  const missingPrice = positions.some(({ currentPrice }) =>
+    currentPrice == null || !Number.isFinite(currentPrice) || currentPrice <= 0);
+  const incomplete = ![totalValue, totalMarketValue, totalProfit, cashBalance].every(Number.isFinite) ||
+    (positions.length > 0 && (!portfolio.quoteDate || !Number.isFinite(portfolio.totalProfitPercent) ||
+      positions.some(p => ![p.marketValue, p.profit, p.profitPercent].every(Number.isFinite))));
+  const notice = missingPrice
+    ? '部分持仓缺少当日价格，仅展示已知持仓，暂不汇总市值、盈亏与资产配置。'
+    : incomplete ? '组合估值或行情日期不完整，请核对缺失项。' : null;
+  return { missingPrice, notice };
+}
+
+function historyNotice(portfolio: Portfolio, risk: PortfolioRisk | null): string | null {
+  if (!portfolio.positions.length) return null;
+  const data = risk?.data;
+  const gaps = data?.continuity?.gaps;
+  const holdings = data?.holdings;
+  const dates = data?.priceDates;
+  const invalidDates = dates != null && (!Array.isArray(dates) || dates[dates.length - 1] !== portfolio.quoteDate ||
+    dates.some((day, i) => typeof day !== 'string' || !day || (i > 0 && day <= dates[i - 1])));
+  // 早期缺口不影响服务端已核对的最近连续段。日期、持仓与收益须对应当前组合。
+  const usable = risk?.success && readDataSource(risk) === 'real' && (!data?.dataSource || data.dataSource === 'real') &&
+    !invalidDates && Array.isArray(holdings) && holdings.length === portfolio.positions.length &&
+    portfolio.positions.every(p => {
+      const holding = holdings.find(h => h?.symbol === p.symbol);
+      const series = holding?.returns;
+      return holding && holding.quantity === p.quantity && Number.isFinite(p.quantity) && p.quantity > 0 &&
+        holding.currentPrice === p.currentPrice && p.currentPrice != null && Number.isFinite(p.currentPrice) &&
+        p.currentPrice > 0 && Array.isArray(series) && series.length >= 2 &&
+        series.every(Number.isFinite) && (!dates || series.length === dates.length - 1);
+    });
+  if (gaps?.length) {
+    return `历史行情存在 ${gaps.length} 个交易日缺口，${usable && dates ? '仅按最近连续段计算' : '连续收益已暂停'}。`;
+  }
+  if (!usable) {
+    return '历史行情不完整或暂不可用，无法确认连续收益。';
+  }
+  return null;
+}
+
 // ==================== 颜色 ====================
 
 const PIE_COLORS = ['#3B82F6', '#F97316', '#14B8A6', '#F59E0B', '#8B5CF6', '#EC4899', '#06B6D4', '#84CC16', '#6366F1', '#6B7280'];
@@ -84,7 +132,7 @@ const PIE_COLORS = ['#3B82F6', '#F97316', '#14B8A6', '#F59E0B', '#8B5CF6', '#EC4
 
 function PortfolioPage() {
   const owner = accountId();
-  const loadingId = useRef(0);
+  const loadingId = useRef<symbol | null>(null);
   const writeError = useCallback((error: unknown) => {
     if (owner === accountId() && error instanceof Error) message.warning(error.message || '提交失败，请先核对组合');
   }, [owner]);
@@ -93,8 +141,12 @@ function PortfolioPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [loadStatus, setLoadStatus] = useState<ApiStatus | null>(null);
-  const [dataSourceState, setDataSourceState] = useState<string | null>(null);
-  useSyncPageDataSource(loading ? null : (dataSourceState ?? statusToDataSource(loadStatus)));
+  const [partialSource, setPartialSource] = useState(false);
+  const valuation = portfolio && valuationStatus(portfolio);
+  const history = useMemo(() => portfolio && historyNotice(portfolio, risk), [portfolio, risk]);
+  const notice = [valuation?.notice, history, partialSource && '组合数据源仅返回部分数据。'].filter(Boolean).join('');
+  const source = loadStatus?.kind !== 'ok' ? 'unavailable' : notice ? 'partial' : 'real';
+  useSyncPageDataSource(loading ? null : source);
   const [creating, setCreating] = useState(false);
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [editModalOpen, setEditModalOpen] = useState(false);
@@ -104,10 +156,13 @@ function PortfolioPage() {
 
   // 加载投资组合
   const loadPortfolio = useCallback(async () => {
-    const current = ++loadingId.current;
+    if (owner !== accountId()) return;
+    const current = Symbol();
+    loadingId.current = current;
     setLoading(true);
     setError(null);
     setLoadStatus(null);
+    setRisk(null);
     try {
       // 先获取列表
       const listRes = await apiService.getPortfolios();
@@ -116,15 +171,13 @@ function PortfolioPage() {
       if (!listRes.success) {
         setPortfolio(null);
         setLoadStatus({ kind: listDs === 'unavailable' ? 'unavailable' : 'failed', reason: '后端返回 success=false' });
-        setDataSourceState(listDs ?? 'unavailable');
         setError('投资组合加载失败：后端返回 success=false');
         return;
       }
       if (listDs === 'unavailable') {
         setPortfolio(null);
-        setRisk(null);
         setLoadStatus({ kind: 'unavailable', reason: '投资组合数据源暂不可用' });
-        setDataSourceState('unavailable');
+        setError('投资组合数据源暂不可用');
         return;
       }
       const listData = listRes.data as { portfolios?: Portfolio[] };
@@ -133,17 +186,16 @@ function PortfolioPage() {
       if (list.length === 0) {
         // 真实接口返回空组合 → 如实置空；这是「没有组合」，不是接口失败
         setPortfolio(null);
-        setRisk(null);
         setLoadStatus({ kind: 'ok' });
-        setDataSourceState(listDs ?? 'real');
+        setPartialSource(listDs != null && listDs !== 'real');
         return;
       }
       const detailRes = await apiService.getPortfolio(list[0].id);
       if (current !== loadingId.current || owner !== accountId()) return;
-      if (!detailRes.success || !detailRes.data) {
+      const detailDs = readDataSource(detailRes);
+      if (!detailRes.success || !detailRes.data || detailDs === 'unavailable') {
         setPortfolio(null);
-        setLoadStatus({ kind: 'failed', reason: '组合详情接口未返回数据' });
-        setDataSourceState('unavailable');
+        setLoadStatus({ kind: detailDs === 'unavailable' ? 'unavailable' : 'failed', reason: '组合详情接口未返回数据' });
         setError('投资组合加载失败：组合详情接口未返回数据');
         return;
       }
@@ -152,7 +204,8 @@ function PortfolioPage() {
         throw Error('组合标识、版本或持仓缺失，请刷新核对');
       setPortfolio(detail);
       setLoadStatus({ kind: 'ok' });
-      setDataSourceState(readDataSource(detailRes) ?? listDs ?? 'real');
+      setPartialSource([listDs, detailDs].some(ds => ds != null && ds !== 'real'));
+      if (!detail.positions.length) return;
       try {
         const riskRes = await apiService.getPortfolioRisk();
         if (current === loadingId.current && owner === accountId()) setRisk(riskRes as PortfolioRisk);
@@ -164,18 +217,18 @@ function PortfolioPage() {
       // 接口失败要区分于「空组合」：失败显示错误态与原因，不伪装成未接入/无数据
       setPortfolio(null);
       setRisk(null);
-      setLoadStatus(statusFromFailure(err, '/api/portfolios'));
-      setDataSourceState('unavailable');
+      setLoadStatus(statusFromFailure(err, '/api/portfolio'));
       const reason = err instanceof Error && err.message ? err.message : '后端接口不可用';
       setError(`投资组合加载失败：${reason}`);
     } finally {
-      if (current === loadingId.current) setLoading(false);
+      if (current === loadingId.current && owner === accountId()) setLoading(false);
     }
   }, [owner]);
 
   useEffect(() => {
     loadPortfolio();
-  }, [loadPortfolio, owner]);
+    return () => { loadingId.current = null; };
+  }, [loadPortfolio]);
 
   async function createFirst(values: {name:string; cashBalance:number}) {
     if (creating) return;
@@ -236,7 +289,7 @@ function PortfolioPage() {
       title: '股票',
       key: 'stock',
       width: 140,
-      render: (_: unknown, r: Position) => r.profit == null || r.profitPercent == null ? '—' : (
+      render: (_: unknown, r: Position) => (
         <Space direction="vertical" size={0}>
           <Text strong>{r.name}</Text>
           <Text type="secondary" style={{ fontSize: 12 }}>{r.symbol}</Text>
@@ -347,6 +400,7 @@ function PortfolioPage() {
       </Title>
       <ApiStatusNotice status={loadStatus} moduleName="投资组合" onRetry={loadPortfolio} style={{ marginBottom: 12 }} />
 
+      {source === 'partial' && <p role="status" style={{ color: 'var(--color-warning)' }}>{notice}</p>}
       {error ? (
         <Card>
           <ErrorState message={error} onRetry={loadPortfolio} />
@@ -372,18 +426,11 @@ function PortfolioPage() {
           <p>{portfolio.name} · {portfolio.storageNote}
             {portfolio.quoteDate && ` · 行情日 ${portfolio.quoteDate}`}
           </p>
-          {risk?.data?.continuity?.gaps?.length ? (
-            <p role="status" style={{ color: '#B45309' }}>
-              连续收益已暂停：历史行情存在 {risk.data.continuity.gaps.length} 个交易日缺口。
-              {risk.data.notes ?? '请核对缺价、停牌或数据未同步原因。'}
-            </p>
-          ) : null}
-          {portfolio.totalValue == null && <p role="status">部分持仓缺少当日价格，仅展示已知持仓，暂不汇总市值、盈亏与资产配置。</p>}
           {/* 组合概览 */}
           <Row gutter={16} style={{ marginBottom: 16 }}>
             <Col span={4}>
               <Card>
-                {portfolio.totalValue == null ? <Statistic title="总资产" value="—" /> : (
+                {valuation?.missingPrice || portfolio.totalValue == null ? <Statistic title="总资产" value="—" /> : (
                 <Statistic
                   title="总资产"
                   value={portfolio.totalValue}
@@ -395,7 +442,7 @@ function PortfolioPage() {
             </Col>
             <Col span={4}>
               <Card>
-                {portfolio.totalMarketValue == null ? <Statistic title="持仓市值" value="—" /> : (
+                {valuation?.missingPrice || portfolio.totalMarketValue == null ? <Statistic title="持仓市值" value="—" /> : (
                 <Statistic
                   title="持仓市值"
                   value={portfolio.totalMarketValue}
@@ -407,17 +454,17 @@ function PortfolioPage() {
             </Col>
             <Col span={4}>
               <Card>
-                <Statistic
+                {Number.isFinite(portfolio.cashBalance) ? <Statistic
                   title="现金余额"
                   value={portfolio.cashBalance}
                   prefix="¥"
                   formatter={(v) => String(Number(v).toLocaleString())}
-                />
+                /> : <Statistic title="现金余额" value="—" />}
               </Card>
             </Col>
             <Col span={4}>
               <Card>
-                {portfolio.totalProfit == null ? <Statistic title="总盈亏" value="—" /> : (
+                {valuation?.missingPrice || portfolio.totalProfit == null ? <Statistic title="总盈亏" value="—" /> : (
                 <Statistic
                   title="总盈亏"
                   value={portfolio.totalProfit}
@@ -431,7 +478,7 @@ function PortfolioPage() {
             </Col>
             <Col span={4}>
               <Card>
-                {portfolio.totalProfitPercent == null ? <Statistic title="收益率" value="—" /> : (
+                {valuation?.missingPrice || portfolio.totalProfitPercent == null ? <Statistic title="收益率" value="—" /> : (
                 <Statistic
                   title="收益率"
                   value={portfolio.totalProfitPercent}
@@ -475,7 +522,7 @@ function PortfolioPage() {
             {/* 资产配置饼图 */}
             <Col span={7}>
               <Card title={<><PieChartOutlined style={{ marginRight: 6 }} />资产配置</>}>
-                {pieData.length > 0 ? (
+                {!valuation?.missingPrice && pieData.length > 0 ? (
                   <>
                     <ResponsiveContainer width="100%" height={260}>
                       <PieChart>

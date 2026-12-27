@@ -1,0 +1,103 @@
+.risk-center {
+  container: risk-center / inline-size;
+  min-width: 0;
+  padding: clamp(12px, 3vw, 24px);
+}
+
+.risk-center-header,
+.risk-center .ant-card-head-wrapper,
+.risk-center .risk-stress-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+
+.risk-center-header {
+  justify-content: space-between;
+  margin-bottom: 16px;
+}
+
+.risk-center .ant-card-head-wrapper {
+  padding-block: 12px;
+}
+
+.risk-center .ant-card-head-title {
+  flex: 1 0 max-content;
+  white-space: normal;
+}
+
+.risk-center .ant-card-extra {
+  margin-inline-start: 0;
+}
+
+.risk-center .ant-card-head .ant-tag,
+.risk-center .risk-table-scroll .ant-tag {
+  margin-inline-end: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.risk-center .risk-overview,
+.risk-center .risk-panels,
+.risk-center .risk-tail-stats {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.risk-center .risk-tail-stats {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 144px), 1fr));
+}
+
+.risk-center .ant-statistic-content {
+  white-space: nowrap;
+}
+
+.risk-center .risk-stress-summary {
+  margin-top: 12px;
+}
+
+/* 焦点落在实际滚动的容器上，避免宽表撑开页面或出现双层滚动。 */
+.risk-center .risk-table-scroll {
+  overflow-x: auto;
+  scroll-margin-block: 120px;
+}
+
+.risk-center .risk-table-scroll:focus-visible {
+  outline: 2px solid var(--color-primary, #3b82f6);
+  outline-offset: 2px;
+}
+
+.risk-center .risk-table-scroll .ant-table-wrapper {
+  overflow: visible;
+}
+
+@container risk-center (max-width: 719px) {
+  .risk-center .ant-card-head {
+    padding-inline: 12px;
+  }
+
+  .risk-center .ant-card-body {
+    padding: 12px;
+  }
+}
+
+@container risk-center (min-width: 320px) {
+  .risk-center .risk-overview {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container risk-center (min-width: 720px) {
+  .risk-center .risk-overview {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@container risk-center (min-width: 1120px) {
+  .risk-center .risk-panels {
+    grid-template-columns: minmax(0, 1fr) 34%;
+  }
+}
