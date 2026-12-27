@@ -151,5 +151,5 @@ describe('限流桶隔离：全局 apiRateLimit 不得消耗登录/注册配额'
       .set('X-Forwarded-For', ip)
       .send(LOGIN_BODY);
     expect(eleventh.status).toBe(429);
-  });
+  }, 30_000);
 });

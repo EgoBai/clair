@@ -263,6 +263,122 @@ describe('龙虎榜 API（诚实契约）', () => {
     });
   });
 
+  describe('席位排行只使用买卖两侧都完整的报表', () => {
+    const seat = {
+      ...BUY_SEAT_ROWS[0], OPERATEDEPT_NAME: '合成席位', BUY: 120000, SELL: 120000,
+    };
+    const report = (data: unknown, meta = {}) => jsonResponse({ success: true, result: { data, ...meta } });
+    const full = report([seat], { pages: 1, count: 1 });
+    const empty = report([], { pages: 0, count: 0 });
+    const missing = report(null);
+
+    async function rank(buy: Response | Error, sell: Response | Error) {
+      const requests: string[] = [];
+      global.fetch = async input => {
+        const params = new URL(String(input)).searchParams;
+        const name = params.get('reportName');
+        if (name === 'RPT_DAILYBILLBOARD_DETAILSNEW') return report(DETAIL_ROWS);
+        requests.push(`${name}:${params.get('filter')}`);
+        const result = name === 'RPT_BILLBOARD_DAILYDETAILSBUY' ? buy : sell;
+        if (result instanceof Error) throw result;
+        return result;
+      };
+      const res = await request(app).get('/api/top-traders/seat/rank?count=1');
+      expect(requests.sort()).toEqual([
+        "RPT_BILLBOARD_DAILYDETAILSBUY:(TRADE_DATE='2026-09-22')",
+        "RPT_BILLBOARD_DAILYDETAILSSELL:(TRADE_DATE='2026-09-22')",
+      ]);
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      return res.body.data;
+    }
+
+    it.each([
+      { name: '卖表 data 为 null', buy: full, sell: missing, sides: '卖' },
+      { name: '买表 data 为 null', buy: missing, sell: full, sides: '买' },
+      { name: '双表均失败', buy: new Error('network down'), sell: missing, sides: '买卖' },
+      { name: '买表返回失败，卖表有效空', buy: jsonResponse({ success: false, result: null }), sell: empty, sides: '买' },
+      { name: '买表有效空，卖表 HTTP 503', buy: empty, sell: { ok: false, status: 503 } as Response, sides: '卖' },
+      { name: '卖表 data 非数组', buy: full, sell: report({}), sides: '卖' },
+      { name: '卖表响应体被截断', buy: full, sell: new Response('{"success":true,"result":'), sides: '卖' },
+    ])('$name 时不生成净额或排名，原因只标出故障侧', async ({ buy, sell, sides }) => {
+      const data = await rank(buy, sell);
+      expect(data).toMatchObject({ dataSource: 'unavailable', rank: [] });
+      expect(data.notes).toMatch(/不可得|不可用/);
+      expect(data.notes.includes('买入席位')).toBe(sides.includes('买'));
+      expect(data.notes.includes('卖出席位')).toBe(sides.includes('卖'));
+    });
+
+    it.each([
+      { name: '还有下一页', buy: full, sell: report([seat], { pages: 2 }), side: '卖出' },
+      { name: '行数小于声明总数', buy: report([seat], { count: 2 }), sell: full, side: '买入' },
+      { name: '声明有记录却给出空页', buy: full, sell: report([], { count: 1 }), side: '卖出' },
+      { name: '买入金额为空', buy: report([{ ...seat, BUY: null }]), sell: full, side: '买入' },
+      { name: '卖出金额缺失', buy: full, sell: report([{ ...seat, SELL: '--' }]), side: '卖出' },
+      { name: '买表有一行缺少席位名', buy: report([seat, { ...seat, OPERATEDEPT_NAME: ' ' }]), sell: full, side: '买入' },
+    ])('$name 时不能用不完整数据排名', async ({ buy, sell, side }) => {
+      const data = await rank(buy, sell);
+      expect(data).toMatchObject({ dataSource: 'unavailable', rank: [] });
+      expect(data.notes).toContain(side + '席位');
+      expect(data.notes).toMatch(/未取全|不完整/);
+    });
+
+    it('满页缺乏总数和页数时，说明无法确认完整性，不断言还有下一页', async () => {
+      const data = await rank(report(Array(500).fill(seat)), full);
+      expect(data).toMatchObject({ dataSource: 'unavailable', rank: [] });
+      expect(data.notes).toMatch(/买入席位.*无法确认.*完整/);
+    });
+
+    it.each([{ count: true }, { count: 0 }, { pages: 0 }])('分页信息无效或与记录矛盾时拒绝排名 %j', async meta => {
+      const data = await rank(full, report([seat], meta));
+      expect(data).toMatchObject({ dataSource: 'unavailable', rank: [] });
+      expect(data.notes).toMatch(/卖出席位.*分页/);
+    });
+
+    it('卖表明示的交易日不同时不跨日生成净额', async () => {
+      const data = await rank(full, report([{ ...seat, TRADE_DATE: '2026-09-21' }]));
+      expect(data).toMatchObject({ dataSource: 'unavailable', rank: [] });
+      expect(data.notes).toMatch(/卖出席位.*交易日/);
+    });
+
+    it('恰好 500 行且总数吻合时仍先汇总完整报表，再截取排行', async () => {
+      const rows = Array.from({ length: 500 }, (_, i) => ({ ...seat, TRADE_ID: String(i), BUY: 240 }));
+      const data = await rank(report(rows, { count: '500' }), full);
+      expect(data).toMatchObject({
+        dataSource: 'eastmoney', rank: [{ totalBuyAmount: 120000, netAmount: 0, appearCount: 501 }],
+      });
+    });
+
+    it.each([120000, 0])('两侧金额均为 %i 时保留真实零净额和成功结构', async amount => {
+      const data = await rank(
+        report([{ ...seat, BUY: amount, SELL: null }]),
+        report([{ ...seat, BUY: null, SELL: String(amount) }]),
+      );
+      expect(data).toEqual({
+        tradeDate: '2026-09-22', dataSource: 'eastmoney',
+        rank: [{
+          rank: 1, seatName: '合成席位', totalBuyAmount: amount, totalSellAmount: amount,
+          netAmount: 0, appearCount: 1, isOrganizational: true,
+        }],
+      });
+    });
+
+    it('两侧都是有效空列表时返回有日期的空排行', async () => {
+      expect(await rank(empty, report([], { pages: 1 }))).toEqual({
+        tradeDate: '2026-09-22', dataSource: 'eastmoney', rank: [],
+      });
+    });
+
+    it.each([
+      { name: '买入', buy: full, sell: empty, net: 120000 },
+      { name: '卖出', buy: empty, sell: full, net: -120000 },
+    ])('只有$name侧有记录，另一侧有效空时仍按已披露席位排名', async ({ buy, sell, net }) => {
+      const data = await rank(buy, sell);
+      expect(data).toMatchObject({ dataSource: 'eastmoney', rank: [{ seatName: '合成席位', netAmount: net }] });
+      expect(data.notes).toBeUndefined();
+    });
+  });
+
   describe('e) history 端点', () => {
     beforeEach(() => {
       global.fetch = vi.fn(async (url: string | URL) => {
