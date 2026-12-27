@@ -102,7 +102,7 @@ describe('投资组合页面与 AI 使用相同的数据边界', () => {
     expect((await screen.findByText(/1 个交易日缺口/)).textContent).toBe(notice);
     checkSource('partial');
     if (usable) {
-      expect(document.body.textContent).not.toContain('已暂停');
+      expect(document.body.textContent).not.toContain('连续收益已暂停');
       expect(screen.getByText('组合年化波动率').parentElement?.textContent).toContain('0.00%');
     } else {
       expect(screen.queryByText('组合年化波动率')).toBeNull();

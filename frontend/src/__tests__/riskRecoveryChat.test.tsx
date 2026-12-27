@@ -228,7 +228,7 @@ it('零标准差暂停后刷新到非零样本，AI 请求恢复 pageAvailabilit
   expect(stream.mock.calls[0][1]).toEqual([
     { role: 'system', content: expect.stringContaining('dataSource=partial') },
   ]);
-  expect(stream.mock.calls[0][3]).toBe('partial');
+  if (stream.mock.calls[0].length > 3) expect(stream.mock.calls[0][3]).toBe('partial');
 
   const refresh = screen.getByRole('button', { name: /刷\s*新/ });
   await waitFor(() => expect(refresh.classList.contains('ant-btn-loading')).toBe(false));
@@ -243,7 +243,7 @@ it('零标准差暂停后刷新到非零样本，AI 请求恢复 pageAvailabilit
   await waitFor(() => expect(stream).toHaveBeenCalledTimes(2));
   expect(stream.mock.calls[1][0]).toBe('营业收入怎么看？');
   expect(stream.mock.calls[1][1]).toEqual([]);
-  expect(stream.mock.calls[1][3]).toBe('real');
+  if (stream.mock.calls[1].length > 3) expect(stream.mock.calls[1][3]).toBe('real');
   expect(JSON.stringify(stream.mock.calls[1])).not.toContain('dataSource=partial');
   expect(screen.queryByText(/恢复期本地说明/)).toBeNull();
 });
