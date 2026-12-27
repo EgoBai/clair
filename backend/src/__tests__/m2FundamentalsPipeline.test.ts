@@ -72,7 +72,10 @@ vi.mock('../db/dbFactory', () => {
         if (counts?.rsi) h.tiCounts.push(counts.rsi);
         return query;
       },
-      first: async () => ({ total: '1', universe: h.universe, roe: '1', rsi: h.tiValid, batch: 'm2-test', ...h.sampleCounts }),
+      first: async () => ({
+        universe: h.universe, roe: '1', rsi: h.tiValid, batch: 'm2-test', ...h.sampleCounts,
+        total: h.forcedEmpty ? '0' : h.sampleCounts.total ?? '1',
+      }),
       orderBy: () => query,
       orderByRaw: (sql:string,bindings?:string[])=>{h.orders.push([sql,...(bindings??[])].join(' '));return query;},
       select: () => query,
@@ -590,6 +593,51 @@ describe('筛选样本不足和真实零命中', () => {
     expect(rows.headers['x-field-coverage']).toBe('roe=1/3');
     expect(rows.text.trim().split('\n')).toHaveLength(2);
     expect(rows.text).toContain('000002.SZ');
+  });
+
+  const rsi = { field: 'rsi', operator: 'lt', value: 30 };
+  const price = { field: 'price', operator: 'lt', value: 11 };
+  it.each([
+    { name: '只有 RSI', logic: 'and', filters: [rsi], source: 'unavailable' },
+    { name: '价格 AND RSI', logic: 'and', filters: [price, rsi], source: 'unavailable' },
+    { name: 'RSI OR 价格', logic: 'or', filters: [rsi, price], source: 'partial' },
+    { name: 'OR 全部不支持', logic: 'or', filters: [rsi], source: 'unavailable' },
+  ])('普通筛选 $name 的未映射条件不能扩大命中范围', async ({ logic, filters, source }) => {
+    h.sampleCounts = { price: '3', total: '1' };
+    h.resultRows = [{ symbol: '000001.SZ', price: '10', trade_date: h.quoteDay }];
+    const res = await post('filter', { logic, conditions: filters });
+    const partial = source === 'partial';
+    expect(res.status).toBe(200);
+    expect(res.body.dataSource).toBe(source);
+    expect(res.body.unavailableReason).toContain('rsi');
+    expect(res.body.data).toMatchObject({
+      dataSource: source, unsupportedFields: ['rsi'],
+      stocks: partial ? [{ symbol: '000001.SZ', price: 10 }] : [],
+      pagination: { totalCount: partial ? 1 : 0, totalPages: partial ? 1 : 0 },
+      coverage: { universe: 3 },
+    });
+    expect(res.body.data.coverage.valid).toEqual(filters.includes(price) ? { price: 3 } : {});
+    expect(h.forcedEmpty).toBe(!partial);
+  });
+
+  it('普通筛选保留合法零命中，无条件和仅排序不会被误作缺列条件', async () => {
+    h.sampleCounts.price = '3';
+    const empty = await post('filter', { conditions: [{ ...price, value: 0 }] });
+    expect(empty.body.data).toMatchObject({
+      dataSource: 'real', unsupportedFields: [], stocks: [], pagination: { totalCount: 0, totalPages: 0 },
+      coverage: { universe: 3, valid: { price: 3 } },
+    });
+    expect(h.forcedEmpty).toBe(false);
+
+    h.sampleCounts.total = '1';
+    h.resultRows = [{ symbol: '000001.SZ', price: '10', trade_date: h.quoteDay }];
+    for (const params of [{}, { sortBy: 'rsi' }]) {
+      const res = await post('filter', params);
+      expect(res.body.data).toMatchObject({
+        dataSource: 'real', unsupportedFields: [], stocks: [{ symbol: '000001.SZ' }],
+      });
+      expect(h.forcedEmpty).toBe(false);
+    }
   });
 
   it('全部不可核时仍不可用，不使用 ROE 的条件不受影响', async () => {

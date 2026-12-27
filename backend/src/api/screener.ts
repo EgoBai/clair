@@ -529,9 +529,10 @@ function applyConditionToQuery(
   blockedFields: Set<string> = new Set(),
 ): any {
   const dbField = FIELD_MAP[cond.field];
-  if (!dbField) return query;
-  // 缺列或双时钟错位时，条件不可满足。调用方已在响应中说明原因。
-  if (blockedFields.has(cond.field) || !columnExists(dbField, schema)) return query.whereRaw('1 = 0');
+  // AND 中未映射、缺列或双时钟错位的条件均不可满足。响应仍标明不可用原因。
+  if (!dbField || blockedFields.has(cond.field) || !columnExists(dbField, schema)) {
+    return query.whereRaw('1 = 0');
+  }
 
   return filterBy(query, dbField, cond);
 }
