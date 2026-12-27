@@ -4,7 +4,8 @@
  */
 
 import React, { useState, useEffect, useCallback, useMemo, Suspense } from 'react';
-import { Link, useParams, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useParams, useNavigate, useSearchParams } from 'react-router-dom';
+import { sectorOrigin } from './discoverSectorReturn';
 import {
   Typography, Breadcrumb, Card, Row, Col, Space, Tag, Alert,
   Spin, Button, Segmented, Divider, Tooltip, Skeleton, Tabs,
@@ -137,6 +138,11 @@ const StockDetailPage: React.FC = () => {
   useEffect(() => () => setPageDataSource(null), []);
   const { symbol } = useParams<{ symbol: string }>();
   const navigate = useNavigate();
+  const { state, hash } = useLocation();
+  const origin = sectorOrigin(state, symbol);
+  React.useLayoutEffect(() => {
+    if (origin && !hash) window.scrollTo({ top: 0, behavior: 'instant' });
+  }, [origin, symbol, hash]);
   const [searchParams, setSearchParams] = useSearchParams();
   const tabParam = searchParams.get('tab');
   const activeTab: StockTabKey = isStockTabKey(tabParam) ? tabParam : 'overview';
@@ -145,8 +151,8 @@ const StockDetailPage: React.FC = () => {
     // overview 是默认页：不带参数能让链接更短，也避免 ?tab=overview 与裸链接并存
     if (key === 'overview') next.delete('tab');
     else next.set('tab', key);
-    setSearchParams(next, { replace: true });
-  }, [searchParams, setSearchParams]);
+    setSearchParams(next, { replace: true, state });
+  }, [searchParams, setSearchParams, state]);
   const watchlist = useWatchlistStore();
 
   const [stockInfo, setStockInfo] = useState<StockInfo | null>(null);
@@ -546,7 +552,10 @@ const StockDetailPage: React.FC = () => {
                 <Button size="small" icon={<ReloadOutlined />} onClick={() => { fetchStockData(); fetchKlineData(); }}>刷新</Button>
                 <Button size="small" type="primary" icon={<FundProjectionScreenOutlined />} onClick={() => navigate(`/backtest?symbol=${displaySymbol}`)}>回测</Button>
                 <Button size="small" icon={<LineChartOutlined />} onClick={() => navigate(`/financials/${displaySymbol}`)}>财务三表</Button>
-                <Button size="small" icon={<LineChartOutlined />} onClick={() => navigate('/stocks')}>返回列表</Button>
+                <Button size="small" icon={<LineChartOutlined />}
+                  title={origin ? `返回${origin}的原阅读位置` : '查看全市场列表'}
+                  onClick={() => sectorOrigin(state, symbol) ? navigate(-1) : navigate('/stocks')}>返回列表</Button>
+                {origin && <Button size="small" onClick={() => navigate('/stocks')}>全市场列表</Button>}
               </div>
             </Col>
           </Row>
