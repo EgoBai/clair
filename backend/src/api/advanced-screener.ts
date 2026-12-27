@@ -552,12 +552,11 @@ function buildAdvancedQuery(
     query = query.joinRaw(fundamentalJoin);
     if (priorDate) query = query.whereRaw('f.evidence_id IS NOT NULL');
   }
-  // technical_indicators 表在真实库中不存在时不 JOIN，ti.* 列不选取
-  if (schema.tiDate) {
-    query = query.joinRaw(`
-      LEFT JOIN technical_indicators ti ON ti.stock_id = s.id
-      AND ti.${schema.tiDate} = dq.trade_date
-    `);
+  // 两套建表使用不同日期列。固定 SQL，始终对齐筛选日 dq，不使用最新行情日。
+  if (schema.tiDate === 'trade_date') {
+    query = query.joinRaw('LEFT JOIN technical_indicators ti ON ti.stock_id = s.id AND ti.trade_date = dq.trade_date');
+  } else if (schema.tiDate === 'calc_date') {
+    query = query.joinRaw('LEFT JOIN technical_indicators ti ON ti.stock_id = s.id AND ti.calc_date = dq.trade_date');
   }
   return query.where('s.is_active', true);
 }

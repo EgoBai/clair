@@ -432,8 +432,10 @@ it('CSV 的响应头和文件列都标明旧快照及滞后，空结果仍保留
 it.each([
   {cols:['stock_id','rsi','trade_date'],date:'trade_date'},
   {cols:['stock_id','rsi','calc_date'],date:'calc_date'},
+  {cols:['stock_id','rsi','calc_date','trade_date'],date:'trade_date'},
   {cols:['stock_id','rsi'],date:null},
   {cols:['trade_date','rsi'],date:null},
+  {cols:null,date:null},
 ])('高级筛选只关联可按证券和交易日对齐的技术指标 $cols',async({cols,date})=>{
   vi.resetModules();
   Object.assign(h,{tiColumns:cols,quoteDay:'2026-12-25',snapshotDay:'2026-12-24',universe:'2',matched:'0',
@@ -447,9 +449,12 @@ it.each([
     const res=await post('roe');
     expect(res.status).toBe(200);
     expect(res.body.data.fundamentalsMode).toBe('prior_aligned_snapshot');
-    const sql=h.joinSql.join(' ');
-    if(date) expect(sql).toContain('ti.'+date+' = dq.trade_date');
-    else expect(sql).not.toContain('JOIN technical_indicators');
+    const joins = h.joinSql.filter(sql => sql.includes('JOIN technical_indicators'));
+    expect(joins).toHaveLength(date ? 1 : 0);
+    if (date) {
+      expect(joins[0]).toContain('ti.stock_id = s.id');
+      expect(joins[0]).toContain('ti.' + date + ' = dq.trade_date');
+    }
     const ti=await post('rsi');
     expect(ti.status).toBe(200);
     if(!date) expect(ti.body.data).toMatchObject({dataSource:'unavailable',unsupportedFields:['rsi']});
