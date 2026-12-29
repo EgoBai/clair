@@ -139,7 +139,9 @@ function readWatchlistSymbols(raw: string | null): WatchlistGroup['stocks'] {
 }
 
 function quoteNumber(v: unknown) {
-  if (typeof v !== 'number' && !text(v)) return null;
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  // 与服务端的行情十进制规则一致，避免 Number("0x10") 等转换生成虚假涨跌。
+  if (typeof v !== 'string' || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(v.trim())) return null;
   const n = Number(v);
   return Number.isFinite(n) ? n : null;
 }

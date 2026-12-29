@@ -7,11 +7,12 @@ import type { Knex } from 'knex';
 import { Router, Response, type Request } from 'express';
 import { db, getDbStatus } from '../db/dbFactory';
 import { isRemotePostgresAllowed, LOCAL_PG_QUERY, requireConfiguredPostgres } from '../db/localPostgres';
-import { StockSearchParams } from '../models/Stock';
+import { StockSearchParams, validateStockSymbol } from '../models/Stock';
 import { validateQuery, validateBody, validateParams, schemas } from '../middleware/validation';
 import { asyncHandler, sendPaginated, sendNotFound, sendHonest } from '../utils/apiResponse';
 import { queryCache } from '../utils/queryCache';
-import { normalizeSymbol } from '../utils/symbolUtils';
+import { normalizeSymbol, toBareCode } from '../utils/symbolUtils';
+import { quoteNumber } from '../utils/quoteNumber';
 import { dataSyncService } from '../data-sync/DataSyncService';
 import { AppError } from '../middleware/errorHandler';
 import {
@@ -783,6 +784,16 @@ function unavailableTechnicalResult(symbol: string, reason: string): TechnicalRe
   };
 }
 
+// 查库兼容历史裸码。读取行情前，必须由库中记录本身证明代码和交易所。
+function matchesTechnicalStock(requested: string, stock: { symbol: string; market?: string }): boolean {
+  const expected = normalizeSymbol(requested.trim());
+  if (!validateStockSymbol(expected) || typeof stock.symbol !== 'string') return false;
+  const stored = stock.symbol.trim();
+  const market = stock.market?.trim().toUpperCase();
+  if (stored === toBareCode(expected)) return `${stored}.${market}` === expected;
+  return normalizeSymbol(stored) === expected && (!market || expected.endsWith(`.${market}`));
+}
+
 router.post('/tech/batch', asyncHandler(async (req, res) => {
   const { symbols, days: rawDays } = req.body;
   const parsedDays = Number(rawDays);
@@ -828,7 +839,8 @@ router.post('/tech/batch', asyncHandler(async (req, res) => {
   const stockInfos = await Promise.all(
     symbolList.map(async (sym) => {
       const stock = await db.getStockBySymbol(sym);
-      return { symbol: sym, stockId: stock?.id ?? null };
+      const stockId = stock && matchesTechnicalStock(sym, stock) ? stock.id : null;
+      return { symbol: sym, stockId };
     })
   );
 
@@ -838,7 +850,7 @@ router.post('/tech/batch', asyncHandler(async (req, res) => {
     const batch = stockInfos.slice(i, i + batchSize);
     const batchResults = await Promise.all(
       batch.map(async ({ symbol, stockId }): Promise<TechnicalResult> => {
-        if (!stockId) return unavailableTechnicalResult(symbol, '未找到该标的，无法核对其技术指标窗口');
+        if (!stockId) return unavailableTechnicalResult(symbol, '未找到匹配的标的或无法核实其市场，未读取行情');
         try {
           const quotes = await db.getDailyQuotes(
             stockId,
@@ -850,17 +862,17 @@ router.post('/tech/batch', asyncHandler(async (req, res) => {
           const duplicateDays = new Set<string>();
           for (const quote of quotes ?? []) {
             const day = toTradeDateKey(quote.tradeDate);
-            const close = Number(quote.closePrice);
+            const close = quoteNumber(quote.closePrice);
             if (asOf && historicalDays) {
               if (day && (day < firstDay || day > asOf)) continue;
               if (!day || !historicalDays.has(day)) {
                 return unavailableTechnicalResult(symbol, '历史窗口内包含无法核实的行情日期');
               }
-              if (!Number.isFinite(close) || close <= 0) {
+              if (close === null || close <= 0) {
                 return unavailableTechnicalResult(symbol, day + ' 收盘价无效，已停用跨缺口多日指标');
               }
             }
-            if (!day || !Number.isFinite(close) || close <= 0) continue;
+            if (!day || close === null || close <= 0) continue;
             if (byDate.has(day)) duplicateDays.add(day);
             byDate.set(day, close);
           }
@@ -926,10 +938,11 @@ router.post('/tech/batch', asyncHandler(async (req, res) => {
     for (const result of batchResults) results[result.symbol] = result;
   }
 
-  const unavailableCount = Object.values(results).filter((r) => r.dataSource === 'unavailable').length;
-  const dataSource = unavailableCount === 0 ? 'real' : unavailableCount === symbolList.length ? 'unavailable' : 'partial';
+  const rows = Object.values(results);
+  const unavailableCount = rows.filter((r) => r.dataSource === 'unavailable').length;
+  const dataSource = unavailableCount === 0 ? 'real' : unavailableCount === rows.length ? 'unavailable' : 'partial';
   const partialReason = unavailableCount > 0
-    ? `${unavailableCount} 个标的因自身交易日缺口未计算跨缺口多日指标`
+    ? `${unavailableCount} 个标的因代码、市场或行情窗口无法核实，未计算多日指标`
     : undefined;
   sendHonest(res, dataSource, {
     data: results,

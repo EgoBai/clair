@@ -102,6 +102,26 @@ describe('POST /api/tech/batch：N0-3 缺口门控', () => {
     expect(state.db.getStockBySymbol).not.toHaveBeenCalled();
   });
 
+  it('当前窗口也不允许沪市请求借用同号深市裸码', async () => {
+    const stock = { id: 1, symbol: '000001', market: 'SZ' };
+    state.db.getStockBySymbol.mockResolvedValueOnce(stock);
+    const res = await request(app).post('/api/tech/batch')
+      .send({ symbols: ['sh.000001'], days: 20 }).expect(200);
+    expect(res.body.dataSource).toBe('unavailable');
+    expect(res.body.data.data['sh.000001'].unavailableReason).toContain('市场');
+    expect(state.db.getDailyQuotes).not.toHaveBeenCalled();
+  });
+
+  it('重复请求同一个市场不符的代码，不把全部缺失降为部分可用', async () => {
+    const stock = { id: 1, symbol: '000001', market: 'SZ' };
+    state.db.getStockBySymbol.mockResolvedValueOnce(stock).mockResolvedValueOnce(stock);
+    const res = await request(app).post('/api/tech/batch')
+      .send({ symbols: ['000001.SH', '000001.SH'], days: 20 }).expect(200);
+    expect(res.body.dataSource).toBe('unavailable');
+    expect(res.body.data.data['000001.SH'].dataSource).toBe('unavailable');
+    expect(state.db.getDailyQuotes).not.toHaveBeenCalled();
+  });
+
   it('窗口完整 → 输出真实 change5d/change20d/changeRange/MA/RSI/volatility', async () => {
     const res = await request(app)
       .post('/api/tech/batch')
@@ -140,7 +160,7 @@ describe('POST /api/tech/batch：N0-3 缺口门控', () => {
   });
 });
 
-type FixtureQuote = { tradeDate: string; closePrice: number };
+type FixtureQuote = { tradeDate: string; closePrice: number | string };
 const historicalDates = [
   '11-09', '11-10', '11-11', '11-12', '11-13', '11-16', '11-17', '11-18', '11-19', '11-20',
   '11-23', '11-24', '11-25', '11-26', '11-27', '11-30', '12-01', '12-02', '12-03', '12-04',
@@ -215,6 +235,47 @@ describe('POST /api/tech/batch：显式历史截止日', () => {
   function post(body: Record<string, unknown>, query = '', symbols = [historicalSymbol]) {
     return request(app).post('/api/tech/batch' + query).send({ symbols, days: 30, ...body }).expect(200);
   }
+
+  it('裸码只供同市场使用，深市有价时同号沪市仍缺失', async () => {
+    const stock = { id: 2, symbol: '000001', market: 'SZ' };
+    state.db.getStockBySymbol.mockResolvedValueOnce(stock).mockResolvedValueOnce(stock);
+    const res = await post({ asOf: cutoff }, '', ['000001.SZ', '000001.SH']);
+    expect(res.body.dataSource).toBe('partial');
+    expect(res.body.data.data['000001.SZ']).toMatchObject({ dataSource: 'real', changeRange: 442.86 });
+    expect(res.body.data.data['000001.SH']).toMatchObject({
+      dataSource: 'unavailable', unavailableReason: expect.stringContaining('市场'),
+      change5d: null, change20d: null, changeRange: null, ma20: null, rsi14: null,
+    });
+    expect(state.db.getDailyQuotes).toHaveBeenCalledTimes(1);
+    expect(state.db.getDailyQuotes.mock.calls[0][0]).toBe(2);
+  });
+
+  it.each([
+    ['000001', '000001', 'sz'],
+    ['sz.000001', '000001.SZ', 'SZ'],
+    ['000001.SH', '000001', 'SH'],
+    ['920001.BJ', '920001', 'BJ'],
+  ])('同一标的保留请求键 %s，兼容库中 %s 和市场 %s', async (requested, symbol, market) => {
+    const stock = { id: 2, symbol, market };
+    state.db.getStockBySymbol.mockResolvedValueOnce(stock);
+    const res = await post({ endDate: cutoff }, '', [requested]);
+    expect(res.body.dataSource).toBe('real');
+    expect(res.body.data.data[requested]).toMatchObject({ symbol: requested, changeRange: 442.86 });
+  });
+
+  it.each([
+    ['000001', undefined], ['000001', ''], ['000001', 'XX'],
+    ['000001.SH', 'SZ'], ['000001.SZ', 'SH'], ['000002.SZ', 'SZ'],
+  ])('市场无法确认或标的不符时拒绝 %s / %s，不读取行情', async (symbol, market) => {
+    const stock = { id: 2, symbol, market };
+    state.db.getStockBySymbol.mockResolvedValueOnce(stock);
+    const res = await post({ asOf: cutoff });
+    expect(res.body.dataSource).toBe('unavailable');
+    expect(res.body.data.data[historicalSymbol]).toMatchObject({
+      dataSource: 'unavailable', changeRange: null, unavailableReason: expect.stringContaining('市场'),
+    });
+    expect(state.db.getDailyQuotes).not.toHaveBeenCalled();
+  });
 
   it.each([
     ['请求体 asOf', { asOf: cutoff }, ''],
@@ -326,6 +387,16 @@ describe('POST /api/tech/batch：显式历史截止日', () => {
     const bad = res.body.data.data['600519.SH'];
     expect(bad.unavailableReason).toContain('2026-12-16');
     expect(metrics.map(field => bad[field])).toEqual(Array(7).fill(null));
+  });
+
+  it('历史收盘接受十进制数值串，但不将 0x10 当成行情', async () => {
+    const quote = allQuotes.find(q => q.tradeDate === '2026-12-18')!;
+    quote.closePrice = '61.00';
+    expect((await post({ asOf: cutoff })).body.dataSource).toBe('real');
+    quote.closePrice = '0x10';
+    const rejected = await post({ asOf: cutoff });
+    expect(rejected.body.dataSource).toBe('unavailable');
+    expect(rejected.body.data.data[historicalSymbol].unavailableReason).toContain('收盘价无效');
   });
 
   it('同一应到日重复或收盘价为零时，历史窗口拒算', async () => {
