@@ -467,16 +467,20 @@ describe('分页技术列与本次筛选同刷新，失败只由用户触发重�
   },45000);
   it('旧日技术列标出独立截止日，同日最新价从 11 降至 9 时已成功指标也刷新',async()=>{
     const {requests,quotes}=fixture(1,(symbols,i)=>tech(symbols,i===1?11:9),true);
-    fireEvent.click(await screen.findByRole('checkbox',{name:/允许使用旧快照/}));
+    const priorSwitch=await screen.findByRole('checkbox',{name:/允许使用旧快照/});
+    // 两轮都等模板响应、技术请求和 React 提交完成，不在按钮仍处于加载态时点刷新。
+    await React.act(async()=>{ fireEvent.click(priorSwitch); });
     const note=await screen.findByTestId('screener-tech-clock');
     expect(note.textContent).toContain(latest);
     expect(note.textContent).toContain(prior);
     expect(getPageDataSource()).toBe('partial');
     expect(columns('样本1')).toEqual(before);
+    expect(requests).toEqual([['000001.SZ']]);
     quotes.price=9;
-    refresh();
+    await React.act(async()=>{ refresh(); });
     await waitFor(()=>expect(columns('样本1')).toEqual(after));
     expect(requests).toHaveLength(2);
+    expect(requests[1]).toEqual(['000001.SZ']);
   });
   it('旧日指标缺日期或日期超前则隐藏，网络失败后能恢复，不影响快照价',async()=>{
     const {requests}=fixture(1,(symbols,i)=>{
