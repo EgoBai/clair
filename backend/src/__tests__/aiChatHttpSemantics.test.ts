@@ -291,6 +291,90 @@ describe('ai-chat 端点状态码语义：业务性不可用 ≠ 服务端崩溃
 
       expect(res.status).toBe(400);
     });
+
+    it('缺失/非有限/异常数值写「不可用」且绝不拼出 0%、不可用% 或 NaN', async () => {
+      (aiService.chat as any).mockResolvedValue({ content: '部分行情缺失，无法判断。' });
+
+      const res = await request(buildApp())
+        .post('/api/ai/watchlist-summary')
+        .send({
+          symbols: ['600519.SH', '000001.SZ', '300750.SZ'],
+          quotes: [
+            { price: null, changePercent: null, turnoverRate: null },
+            { price: 0, changePercent: '76x', turnoverRate: -1 },
+            { price: -5, changePercent: ' ', turnoverRate: false },
+          ],
+        });
+
+      expect(res.status).toBe(200);
+      const prompt = String((aiService.chat as any).mock.calls[0][0].messages[0].content);
+      expect(prompt).toContain('- 600519.SH: 价格不可用, 当日涨跌幅不可用, 换手率不可用');
+      expect(prompt).toContain('- 000001.SZ: 价格不可用, 当日涨跌幅不可用, 换手率不可用');
+      expect(prompt).toContain('- 300750.SZ: 价格不可用, 当日涨跌幅不可用, 换手率不可用');
+      expect(prompt).not.toMatch(/0%|0\.00%|不可用%|NaN|Infinity|undefined|null/);
+      expect(prompt).not.toContain('区间涨跌幅');
+    });
+
+    it('保留合法 0 并兼容 WatchlistPage 旧载荷', async () => {
+      (aiService.chat as any).mockResolvedValue({ content: '合成平盘。' });
+
+      const res = await request(buildApp())
+        .post('/api/ai/watchlist-summary')
+        .send({
+          symbols: ['600519.SH', '000001.SZ'],
+          quotes: [
+            { price: 1500, changePercent: 0, turnoverRate: 0 },
+            { price: '12.5', changePercent: '1.5', turnoverRate: '2.3' },
+          ],
+        });
+
+      expect(res.status).toBe(200);
+      const prompt = String((aiService.chat as any).mock.calls[0][0].messages[0].content);
+      expect(prompt).toContain('- 600519.SH: 价格1500.00, 当日涨跌幅0.00%, 换手率0.00%');
+      expect(prompt).toContain('- 000001.SZ: 价格12.50, 当日涨跌幅+1.50%, 换手率2.30%');
+      expect(prompt).not.toContain('区间涨跌幅');
+      expect(prompt).not.toContain('不可用%');
+    });
+
+    it('ReviewPage 有 rangeChangePct 且缺当日涨跌幅时标注「区间涨跌幅」，不混用两口径', async () => {
+      (aiService.chat as any).mockResolvedValue({ content: '区间复盘完成。' });
+
+      const res = await request(buildApp())
+        .post('/api/ai/watchlist-summary')
+        .send({
+          symbols: ['600519.SH', '000001.SZ', '300750.SZ'],
+          periodLabel: '近30天',
+          rangeDays: 30,
+          quotes: [
+            { price: 1500, changePercent: null, rangeChangePct: -3.5, turnoverRate: null },
+            { price: 10, changePercent: 2.5, rangeChangePct: 0, turnoverRate: null },
+            { price: 20, rangeChangePct: null },
+          ],
+        });
+
+      expect(res.status).toBe(200);
+      const prompt = String((aiService.chat as any).mock.calls[0][0].messages[0].content);
+      expect(prompt).toContain('复盘周期：近30天');
+      expect(prompt).toContain('- 600519.SH: 价格1500.00, 当日涨跌幅不可用, 区间涨跌幅（近30天）-3.50%, 换手率不可用');
+      expect(prompt).toContain('- 000001.SZ: 价格10.00, 当日涨跌幅+2.50%, 区间涨跌幅（近30天）0.00%, 换手率不可用');
+      expect(prompt).toContain('- 300750.SZ: 价格20.00, 当日涨跌幅不可用, 区间涨跌幅（近30天）不可用, 换手率不可用');
+      expect(prompt).not.toContain('涨跌幅-3.50%');
+      expect(prompt).not.toContain('当日涨跌幅-3.50%');
+      expect(prompt).not.toMatch(/不可用%|NaN/);
+    });
+
+    it('仅传 rangeDays 时补出区间文案，缺 quotes 数组仍安全标不可用', async () => {
+      (aiService.chat as any).mockResolvedValue({ content: '区间缺失。' });
+
+      const res = await request(buildApp())
+        .post('/api/ai/watchlist-summary')
+        .send({ symbols: ['600519.SH'], rangeDays: 7 });
+
+      expect(res.status).toBe(200);
+      const prompt = String((aiService.chat as any).mock.calls[0][0].messages[0].content);
+      expect(prompt).toContain('- 600519.SH: 价格不可用, 当日涨跌幅不可用, 区间涨跌幅（近7天）不可用, 换手率不可用');
+      expect(prompt).not.toMatch(/0%|0\.00%|不可用%|NaN/);
+    });
   });
 
   describe('回归：状态码语义在源文件中不得回退', () => {

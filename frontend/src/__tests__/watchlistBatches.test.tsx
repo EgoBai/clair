@@ -82,9 +82,9 @@ it('第 101 只缺价且中间技术批次 503，保留其它批次与摘要中�
   await act(async () => { fireEvent.click(screen.getByText('开始分析')); });
   const summary = vi.mocked(fetch).mock.calls.find(([url]) => url === '/api/ai/watchlist-summary');
   const rows = JSON.parse(String(summary?.[1]?.body)).quotes;
-  expect(rows[0].changePercent).toBe(0);
-  expect(rows[40]).toMatchObject({ price: 41, changePercent: null });
-  expect(rows[100]).toMatchObject({ price: null, changePercent: 10 });
+  expect(rows[0]).toMatchObject({ symbol: symbols[0], price: 1, changePercent: 9, rangeChangePct: 0 });
+  expect(rows[40]).toMatchObject({ symbol: symbols[40], price: 41, changePercent: 9, rangeChangePct: null });
+  expect(rows[100]).toMatchObject({ symbol: symbols[100], price: null, changePercent: null, rangeChangePct: 10 });
 });
 
 it('追踪 101 只只取当前组，末批 503 保留前 100 只', async () => {

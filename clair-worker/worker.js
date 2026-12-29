@@ -5576,6 +5576,72 @@ ${stockLines}
 //   · 失败 → { success:false, dataSource:'unavailable', code:'UPSTREAM_UNAVAILABLE',
 //              error:<内部诊断>, message:<面向用户的中文>, timestamp }
 // error 字段保留运维诊断（便于排查），message 字段是前端唯一应展示给用户的内容。
+// ==================== 自选股 AI 追踪总结（/api/ai/watchlist-summary） ====================
+
+function parseStrictSummaryNumber(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? (value === 0 ? 0 : value) : null;
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(trimmed)) return null;
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) ? (parsed === 0 ? 0 : parsed) : null;
+}
+
+function formatSummaryPrice(value) {
+  const n = parseStrictSummaryNumber(value);
+  if (n === null || n <= 0) return '不可用';
+  return n.toFixed(2);
+}
+
+function formatSummaryPercent(value, signed) {
+  const n = parseStrictSummaryNumber(value);
+  if (n === null) return '不可用';
+  const normalized = n === 0 ? 0 : n;
+  const sign = signed && normalized > 0 ? '+' : '';
+  return `${sign}${normalized.toFixed(2)}%`;
+}
+
+function formatSummaryTurnover(value) {
+  const n = parseStrictSummaryNumber(value);
+  if (n === null || n < 0) return '不可用';
+  const normalized = n === 0 ? 0 : n;
+  return `${normalized.toFixed(2)}%`;
+}
+
+function resolveSummaryPeriodTag(body) {
+  if (body && typeof body.periodLabel === 'string') {
+    const clean = body.periodLabel.replace(/[\r\n\t]+/g, ' ').trim().slice(0, 32);
+    if (clean) return clean;
+  }
+  const days = body ? parseStrictSummaryNumber(body.rangeDays) : null;
+  if (days !== null && Number.isInteger(days) && days >= 1 && days <= 3650) {
+    return `近${days}天`;
+  }
+  return null;
+}
+
+function buildWatchlistSummaryData(symbols, quotes, body) {
+  const periodTag = resolveSummaryPeriodTag(body);
+  const safeQuotes = Array.isArray(quotes) ? quotes : [];
+  const hasRangePayload = periodTag !== null || safeQuotes.some(
+    (q) => q && typeof q === 'object' && Object.prototype.hasOwnProperty.call(q, 'rangeChangePct'),
+  );
+  const rangeLabel = periodTag ? `区间涨跌幅（${periodTag}）` : '区间涨跌幅';
+  const lines = symbols.map((sym, i) => {
+    const q = safeQuotes[i] && typeof safeQuotes[i] === 'object' ? safeQuotes[i] : {};
+    const parts = [
+      `价格${formatSummaryPrice(q.price)}`,
+      `当日涨跌幅${formatSummaryPercent(q.changePercent, true)}`,
+    ];
+    if (hasRangePayload) {
+      parts.push(`${rangeLabel}${formatSummaryPercent(q.rangeChangePct, true)}`);
+    }
+    parts.push(`换手率${formatSummaryTurnover(q.turnoverRate)}`);
+    return `- ${sym}: ${parts.join(', ')}`;
+  });
+  return { periodTag, hasRangePayload, stockSummary: lines.join('\n') };
+}
+
 async function handleAiWatchlistSummary(request, env) {
   try {
     const body = await request.json().catch(() => ({}));
@@ -5604,18 +5670,21 @@ async function handleAiWatchlistSummary(request, env) {
       }, 200);
     }
 
-    const stockSummary = symbols.map((sym, i) => {
-      const q = quotes[i] || {};
-      const cp = Number(q.changePercent || 0);
-      const price = q.price != null ? Number(q.price).toFixed(2) : 'N/A';
-      return `- ${sym}: 价格${price}, 涨跌幅${cp >= 0 ? '+' : ''}${cp.toFixed(2)}%, 换手率${Number(q.turnoverRate || 0).toFixed(2)}%`;
-    }).join('\n');
+    const { periodTag, hasRangePayload, stockSummary } = buildWatchlistSummaryData(symbols, quotes, body);
+    const intro = periodTag
+      ? `请为以下自选股组合生成${periodTag}区间复盘追踪总结报告。`
+      : '请为以下自选股组合生成追踪总结报告。';
+    const dataHeading = periodTag ? `## 自选股数据（复盘周期：${periodTag}）` : '## 自选股数据';
+    const rangeConstraint = hasRangePayload ? '严禁把区间涨跌幅当作当日涨跌幅，也严禁把当日涨跌幅当作区间涨跌幅。' : '';
 
-    const sys = '你是澄观智能投顾的资深A股分析师。基于用户自选股组合的真实行情数据生成追踪总结，语言简洁专业，使用A股红涨绿跌语境。';
-    const usr = `请为以下自选股组合生成追踪总结报告。
+    const sys = '你是澄观智能投顾的资深A股分析师。基于用户自选股组合的真实行情数据生成追踪总结，语言简洁专业，使用A股红涨绿跌语境。仅依据已提供的数值作答；标注为「不可用」的字段表示数据缺失，不得推测、补零、称作平盘或编造数据；严禁把区间涨跌幅当作当日涨跌幅，也严禁把当日涨跌幅当作区间涨跌幅。';
+    const usr = `${intro}
 
-## 自选股数据
+${dataHeading}
 ${stockSummary}
+
+## 约束
+仅依据上方已提供的数值作答；标注为「不可用」的字段表示数据缺失，不得推测、补零、称作平盘或编造数据。${rangeConstraint}
 
 ## 输出要求
 请从以下维度分析（中文，200字以内，关键结论用 **加粗** 标注）：

@@ -158,8 +158,53 @@ it('部分行情与区间各自保留真实零，缺失值在复盘摘要请求�
   fireEvent.click(screen.getByText('开始分析'));
   await screen.findByTestId('ai-analysis-notice');
   const call = vi.mocked(fetch).mock.calls.find(([path]) => path === '/api/ai/watchlist-summary');
-  expect(JSON.parse(String(call?.[1]?.body)).quotes).toMatchObject([
-    { price: 8, changePercent: 0, turnoverRate: null },
-    { price: null, changePercent: null, turnoverRate: null },
+  const payload = JSON.parse(String(call?.[1]?.body));
+  expect(payload.periodLabel).toBe('近30天');
+  expect(payload.rangeDays).toBe(30);
+  expect(payload.quotes).toMatchObject([
+    { price: 8, changePercent: 9, rangeChangePct: 0, turnoverRate: null },
+    { price: null, changePercent: null, rangeChangePct: null, turnoverRate: null },
+  ]);
+});
+
+it.each([
+  ['0x0', '0x10', null, null],
+  ['0b11', '0o10', null, null],
+  [' +0.0 ', '-1.25e1', 0, -12.5],
+])('复盘日涨跌只接受有限十进制值，区间独立保留（%s，%s）', async (first, second, a, b) => {
+  const entries = [
+    { ...list[0], latestQuote: { closePrice: '8.00', changePercent: first } },
+    { ...list[1], latestQuote: { closePrice: 9, change_percent: second } },
+  ];
+  mount(() => batch(entries), () => tech([0, -3.5]));
+  await waitForReview('real', () => screen.getByText('-3.50%', { selector: 'td span' }));
+  fireEvent.click(screen.getByText('开始分析'));
+  await screen.findByTestId('ai-analysis-notice');
+  const call = vi.mocked(fetch).mock.calls.find(([path]) => path === '/api/ai/watchlist-summary');
+  const payload = JSON.parse(String(call?.[1]?.body));
+  expect(payload.quotes).toMatchObject([
+    { price: 8, changePercent: a, rangeChangePct: 0 },
+    { price: 9, changePercent: b, rangeChangePct: -3.5 },
+  ]);
+});
+
+it('有区间涨跌但无当日涨跌幅时，复盘摘要请求体不把 rangeChangePct 冒充为 changePercent', async () => {
+  const customQuotes = [
+    { ...list[0], latestQuote: { closePrice: 12, changePercent: null, turnoverRate: null } },
+    { ...list[1], latestQuote: { closePrice: 15, changePercent: 0 } },
+  ];
+  mount(() => batch(customQuotes), () => tech([-3.5, 0]));
+  await waitForReview('real', () => screen.getByText('-3.50%', { selector: 'td span' }));
+  fireEvent.click(screen.getByText('近7天', { selector: 'button span' }));
+  await waitForReview('real', () => screen.getByText('近7天涨跌幅', { selector: 'th' }));
+  fireEvent.click(screen.getByText('开始分析'));
+  await screen.findByTestId('ai-analysis-notice');
+  const call = vi.mocked(fetch).mock.calls.find(([path]) => path === '/api/ai/watchlist-summary');
+  const payload = JSON.parse(String(call?.[1]?.body));
+  expect(payload.periodLabel).toBe('近7天');
+  expect(payload.rangeDays).toBe(7);
+  expect(payload.quotes).toMatchObject([
+    { price: 12, changePercent: null, rangeChangePct: -3.5, turnoverRate: null },
+    { price: 15, changePercent: 0, rangeChangePct: 0, turnoverRate: null },
   ]);
 });

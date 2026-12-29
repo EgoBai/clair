@@ -1,8 +1,8 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-19",
+  "generatedAt": "2026-12-29",
   "note": "规则 C 棘轮基线（存量放行，新增阻断）。修完存量后用 node scripts/guard/honesty-scan.mjs --update-rulec-baseline 收缩。删除测试或改行文本都需同步更新本文件。",
-  "total": 179,
+  "total": 177,
   "entries": [
     {
       "file": "backend/src/api/ai-analysis.ts",
@@ -546,11 +546,6 @@
     },
     {
       "file": "clair-worker/worker.js",
-      "text": "const cp = Number(q.changePercent || 0);",
-      "count": 1
-    },
-    {
-      "file": "clair-worker/worker.js",
       "text": "const cp = Number(q.changePercent) || 0;",
       "count": 1
     },
@@ -737,11 +732,6 @@
     {
       "file": "clair-worker/worker.js",
       "text": "return `- ${s.name || ''}(${s.symbol || ''}) 现价${price} 涨跌${Number(cp) >= 0 ? '+' : ''}${Number(cp || 0).toFixed(2)}% 行业…",
-      "count": 1
-    },
-    {
-      "file": "clair-worker/worker.js",
-      "text": "return `- ${sym}: 价格${price}, 涨跌幅${cp >= 0 ? '+' : ''}${cp.toFixed(2)}%, 换手率${Number(q.turnoverRate || 0).toFixed(2)}%`;",
       "count": 1
     },
     {

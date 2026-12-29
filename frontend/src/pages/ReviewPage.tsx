@@ -87,6 +87,8 @@ interface StockRecord {
   changeAmt: number | null;
   volume: number | null;
   industry: string;
+  // 当日涨跌幅仅用于复盘摘要请求体，绝不参与区间统计或替代区间涨跌幅渲染。
+  dailyChangePercent: number | null;
   // 区间涨跌幅（来自 /api/tech/batch 的 changeRange，按所选 dateRange 的交易日数计算）。
   // null = 缺口门控拒绝、历史样本不足或接口不可用，不能回退到当日涨跌幅。
   rangeChangePct: number | null;
@@ -137,7 +139,9 @@ function readWatchlistSymbols(raw: string | null): WatchlistGroup['stocks'] {
 }
 
 function quoteNumber(v: unknown) {
-  if (typeof v !== 'number' && !text(v)) return null;
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  // 与服务端的行情十进制规则一致，避免 Number("0x10") 等转换生成虚假涨跌。
+  if (typeof v !== 'string' || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(v.trim())) return null;
   const n = Number(v);
   return Number.isFinite(n) ? n : null;
 }
@@ -159,6 +163,7 @@ function reviewRows(list: WatchlistGroup['stocks'], quotes?: WatchlistBatch, tec
       changeAmt: quoteRejected ? null : quoteNumber(latest.change_amount ?? latest.changeAmount ?? latest.change ?? q.changeAmt ?? q.change),
       volume: quoteRejected ? null : quoteNumber(latest.volume ?? q.volume),
       industry: text(q.industry ?? q.sector) ?? '—',
+      dailyChangePercent: quoteRejected ? null : quoteNumber(latest.change_percent ?? latest.changePercent ?? q.changePercent ?? q.change_pct),
       rangeChangePct: range?.dataSource !== 'unavailable' && typeof change === 'number' && Number.isFinite(change)
         ? change : null,
       rangeUnavailableReason: text(range?.unavailableReason) ?? tech?.reason ?? null,
@@ -388,20 +393,26 @@ const ReviewPage: React.FC<WatchlistPanelProps> = ({ onStatus }) => {
     setAiAnalysisLoading(true);
     setAiAnalysisNotice(null);
     try {
-      // 构建自选股复盘摘要数据 (对齐 watchlist-summary 端点)
+      // 构建自选股复盘摘要数据（区分当日涨跌幅与区间涨跌幅，缺失保持 null）
       const symbols = stocks.map(s => s.symbol);
       const quotes = stocks.map(s => ({
         symbol: s.symbol,
         name: s.name,
         price: s.price,
-        changePercent: s.rangeChangePct,
+        changePercent: s.dailyChangePercent,
+        rangeChangePct: s.rangeChangePct,
         turnoverRate: null,
       }));
       const resp = await apiFetch('/api/ai/watchlist-summary', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal,
-        body: JSON.stringify({ symbols, quotes }),
+        body: JSON.stringify({
+          symbols,
+          quotes,
+          periodLabel: rangeLabel,
+          rangeDays: query.days,
+        }),
       });
       const data = await resp.json();
       if (signal.aborted) return;
