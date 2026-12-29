@@ -6,7 +6,8 @@
 
 import { useState, useEffect } from 'react';
 import type { ApiResponse } from '@shared/types';
-import { apiService } from '../services/api';
+import { apiService, reportCoverage } from '../services/api';
+import { readAttachedStatus } from '../services/apiGateway';
 import { useParams } from 'react-router-dom';
 import { Breadcrumb, Card, Tabs, Table, Row, Col, Statistic, Tag, Spin, Alert, Progress, Descriptions, List, Divider, Button } from 'antd';
 import { ArrowUpOutlined, ArrowDownOutlined, WarningOutlined, RobotOutlined, CompassOutlined, StockOutlined } from '@ant-design/icons';
@@ -135,16 +136,28 @@ async function fetchFinancials(symbol: string) {
   // Express 在 data 内标记降级，Worker 也会在外层标记。任何一层不可用都不消费残值。
   function read<T extends Payload<object>>(result: PromiseSettledResult<ApiResponse<T> & { dataSource?: string }>, label: string) {
     if (result.status === 'rejected' || !result.value) {
-      issues.push(label + '请求失败');
+      const status = result.status === 'rejected' ? readAttachedStatus(result.reason) : undefined;
+      issues.push(status?.kind === 'unavailable'
+        ? label + '不可用' + (status.reason ? '（' + status.reason + '）' : '')
+        : label + '请求失败');
       return null;
     }
     const { success, data, dataSource } = result.value;
-    const sources = [dataSource, data?.dataSource];
-    if (!success || !data || sources.includes('unavailable') || (data.symbol && data.symbol !== symbol)) {
+    const fields = data as Partial<SummaryPayload> & { periods?: unknown[] };
+    const parts = [fields?.balanceSheet, fields?.incomeStatement, fields?.cashFlow, fields?.indicators,
+      ...(Array.isArray(fields?.periods) ? fields.periods : [])];
+    const coverage = reportCoverage(dataSource, data?.dataSource, ...parts.map(part =>
+      (part as { dataSource?: unknown } | null)?.dataSource));
+    if (coverage === 'stale' || coverage === 'unknown') {
+      issues.push(label + (coverage === 'stale' ? '已过期' : '来源未确认'));
+      return null;
+    }
+    if (!success || !data || coverage === 'unavailable' || (data.symbol && data.symbol !== symbol)) {
       issues.push(label + '不可用');
       return null;
     }
-    if (sources.includes('partial')) issues.push(label + '仅有部分数据');
+    if (coverage === 'unmarked') issues.push(label + '未标明来源，仅供参考');
+    if (coverage === 'partial') issues.push(label + '仅有部分数据');
     return data;
   }
   function belongs<T extends Report>(row: T | null): row is T {

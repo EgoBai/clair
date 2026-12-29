@@ -5,6 +5,7 @@
 
 import axios, { AxiosInstance, AxiosRequestConfig, AxiosResponse } from 'axios';
 import logger from '../utils/logger';
+import { normalizeDataSource } from '../utils/aiDataAvailability';
 import { API_BASE_URL as AXIOS_BASE_URL } from '../config/apiBase';
 import { classifyAxiosError, normalizeApiPath, recordNotDeployed } from './apiGateway';
 import { getAuthToken, handleUnauthorized, accountStorageKey } from '../utils/authToken';
@@ -133,6 +134,22 @@ class ApiCache {
 
 const cache = new ApiCache();
 
+/**
+ * 财报与解禁在 Express 的 data 层、Worker 的信封层都可能声明来源。
+ * 任一层的限制优先。缺省一层兼容旧信封，两层都没有时无法确认真实性。
+ */
+export function reportCoverage(...marks: unknown[]) {
+  const declared = marks.filter(source => source !== undefined);
+  if (!declared.length) return 'unmarked';
+  if (declared.some(source => typeof source === 'string' && source.trim().toLowerCase() === 'stale')) {
+    return 'stale';
+  }
+  const sources = declared.map(normalizeDataSource);
+  if (sources.includes('unavailable')) return 'unavailable';
+  if (sources.includes('unknown')) return 'unknown';
+  return sources.includes('partial') ? 'partial' : 'real';
+}
+
 // ==================== API 配置 ====================
 
 /**
@@ -211,6 +228,20 @@ class ApiService {
         }
 
         if (!response.data.success) {
+          // Worker 的 unavailable() 返回 HTTP 200。继续 reject，保留判别信息，
+          // 不把占位 data 交给正常消费方，也不把已确认的缺数当成可重试的网络故障。
+          const body = response.data as ApiResponse & { dataSource?: unknown; message?: unknown; notes?: unknown };
+          if (body.success === false && [body.dataSource, body.data?.dataSource].includes('unavailable')) {
+            const notes = [body.message, body.error, body.data?.message, body.data?.notes, body.notes]
+              .filter((note): note is string => typeof note === 'string' && !!note.trim());
+            const reason = [...new Set(notes)].join('。') || '暂无可用数据';
+            return Promise.reject(Object.assign(new Error(reason), {
+              __clairApiStatus: {
+                kind: 'unavailable', reason, httpStatus: response.status,
+                endpoint: normalizeApiPath(response.config.url),
+              },
+            }));
+          }
           const errorMsg = response.data.error || '请求失败';
           logger.error(`[API] 业务错误: ${errorMsg}`);
           return Promise.reject(new Error(errorMsg));

@@ -166,3 +166,44 @@ describe('解禁日历面板与查询年月同步', () => {
     expect(getPageDataSource()).toBe('real');
   });
 });
+
+it.each([
+  ['stale', 'real'], ['real', ' STALE '], ['real', 'mock'], ['demo', 'real'],
+  ['real', 'unknown'], ['real', 'unavailable'], ['unverified', 'real'],
+])('来源 %s / %s 不展示残余记录或总量，不广播 real', async (outer, inner) => {
+  const body = await records('2026-12').json();
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+    ...body, dataSource: outer, data: { ...body.data, dataSource: inner },
+  })));
+  const page = render(<MemoryRouter><LockupCalendarPage /></MemoryRouter>);
+  await waitFor(() => expect(getPageDataSource()).not.toBeNull());
+  expect(getPageDataSource()).toBe('unavailable');
+  expect(screen.queryByText('合成2026-12')).toBeNull();
+  expect(page.container.querySelector('.ant-statistic')).toBeNull();
+  expect(page.container.textContent).not.toContain('确实没有');
+  if ((outer + inner).toLowerCase().includes('stale')) expect(page.container.textContent).toContain('过期');
+});
+
+it.each([['partial', 'real'], ['real', 'degraded']])(
+  '解禁 %s / %s 只显示已确认记录与真零，不显示全月合计', async (outer, inner) => {
+    const body = await records('2026-12').json();
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+      ...body, dataSource: outer, data: { ...body.data, dataSource: inner },
+    })));
+    const page = render(<MemoryRouter><LockupCalendarPage /></MemoryRouter>);
+    await screen.findByText('合成2026-12');
+    expect(getPageDataSource()).toBe('partial');
+    expect(screen.getByText('0.00%')).toBeTruthy();
+    expect(page.container.textContent).toContain('仅覆盖部分');
+    expect(page.container.querySelector('.ant-statistic')).toBeNull();
+  },
+);
+
+it('部分来源的空数组不能宣称确实没有解禁', async () => {
+  const body = await records('2026-12', true).json();
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ...body, dataSource: 'partial' })));
+  const page = render(<MemoryRouter><LockupCalendarPage /></MemoryRouter>);
+  await waitFor(() => expect(getPageDataSource()).not.toBeNull());
+  expect(getPageDataSource()).toBe('unavailable');
+  expect(page.container.textContent).not.toContain('确实没有');
+});

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+import type { AxiosInstance, InternalAxiosRequestConfig } from 'axios';
 import TopTradersPage from '../pages/TopTradersPage';
 import { apiService, fetchTopTraderOverviewTyped, fetchTopTraderSeatRank } from '../services/api';
 import { clearNotDeployed, recordNotDeployed, wasEndpointNotDeployed } from '../services/apiGateway';
@@ -307,4 +308,29 @@ describe('龙虎榜双来源与 H7', () => {
     get.mockResolvedValue({ success: true, data: {} });
     expect(await fetchTopTraderSeatRank()).toBeUndefined();
   });
+});
+
+it.each([true, false])('真实 axios 拦截器区分 Worker 200 不可用与业务失败（声明不可用 %s）', async unavailable => {
+  const client = (apiService as unknown as { client: AxiosInstance }).client;
+  const saved = client.defaults.adapter;
+  const adapter = vi.fn(async (config: InternalAxiosRequestConfig) => ({
+    config, status: 200, statusText: 'OK', headers: {},
+    data: unavailable
+      ? { success: false, dataSource: 'unavailable', code: 'DATA_UNAVAILABLE', data: { ...seats, notes: '席位报表等待发布' } }
+      : { success: false, error: '业务处理失败' },
+  }));
+  client.defaults.adapter = adapter;
+  try {
+    const page = mount();
+    expect(await settle()).toBe('unavailable');
+    expect(adapter).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText('合成席位')).toBeNull();
+    expect(page.container.querySelectorAll(unavailable ? '[data-status="unavailable"]' : '[data-status="failed"]')).toHaveLength(2);
+    if (unavailable) {
+      expect(page.container.textContent).toContain('席位报表等待发布');
+      expect(page.container.textContent).not.toContain('请求失败');
+    }
+  } finally {
+    client.defaults.adapter = saved;
+  }
 });

@@ -6,6 +6,7 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import logger from '../utils/logger';
+import { reportCoverage } from '../services/api';
 import { readResponseStatus, statusFromFailure } from '../services/apiGateway';
 import { classifyApiResponse, type ApiStatus } from '../utils/apiStatus';
 import { EmptyState } from '../components/Common/StateComponents';
@@ -13,7 +14,7 @@ import { ApiStatusNotice } from '../components/Common/ApiStatusNotice';
 import { statusToDataSource, useSyncPageDataSource } from '../utils/pageDataSource';
 import {
   Card, Table, Tag, Calendar, Space, Typography, Row, Col, Statistic,
-  Button, Badge, Modal,
+  Button, Badge, Modal, Alert,
 } from 'antd';
 import {
   LockOutlined, CalendarOutlined, DollarOutlined, ReloadOutlined,
@@ -56,6 +57,7 @@ export type LockupView =
     expiries: LockupExpiry[];
     byDate: Record<string, LockupExpiry[]>;
     summary: LockupSummary | null;
+    partial: boolean;
     status: ApiStatus;
   }
   | { kind: 'empty'; status: ApiStatus }
@@ -134,6 +136,17 @@ export function resolveLockupView(body: unknown, httpStatus: number): LockupView
     };
   }
 
+  const coverage = reportCoverage(
+    (body as { dataSource?: unknown }).dataSource,
+    (data as { dataSource?: unknown }).dataSource,
+  );
+  if (coverage !== 'real' && coverage !== 'partial') {
+    const note = readServerNote(body);
+    const reason = coverage === 'stale' ? '解禁记录已过期'
+      : coverage === 'unavailable' ? '解禁记录不可用' : '解禁记录来源未确认';
+    return { kind: 'empty', status: { kind: 'unavailable', httpStatus, reason: note ? reason + '。' + note : reason } };
+  }
+
   const list = (data as { expiries?: unknown }).expiries;
   if (!Array.isArray(list)) {
     return {
@@ -158,9 +171,13 @@ export function resolveLockupView(body: unknown, httpStatus: number): LockupView
     summaryRaw && typeof summaryRaw === 'object' && !Array.isArray(summaryRaw)
   ) ? summaryRaw as LockupSummary : null;
 
+  const partial = coverage === 'partial';
+  if (partial && !list.length) {
+    return { kind: 'empty', status: { kind: 'unavailable', httpStatus, reason: '数据仅覆盖部分记录，无法确认本月是否有解禁。' } };
+  }
   return list.length === 0
     ? { kind: 'empty', status }
-    : { kind: 'records', expiries: list as LockupExpiry[], byDate, summary, status };
+    : { kind: 'records', expiries: list as LockupExpiry[], byDate, summary: partial ? null : summary, partial, status };
 }
 
 /**
@@ -260,7 +277,7 @@ const LockupCalendarPage: React.FC = () => {
   const problem: LockupProblem = view?.kind === 'http' || view?.kind === 'format' ? view.kind : null;
   const records = view?.kind === 'records' ? view : null;
   const expiries = records?.expiries ?? [];
-  useSyncPageDataSource(statusToDataSource(loadStatus));
+  useSyncPageDataSource(records?.partial ? 'partial' : statusToDataSource(loadStatus));
 
   const refresh = () => {
     setView(null);
@@ -325,7 +342,7 @@ const LockupCalendarPage: React.FC = () => {
           style={{ backgroundColor: totalMV > 1e10 ? '#cf1322' : '#1890ff' }}
         />
         <div style={{ fontSize: 11, color: '#666' }}>
-          {formatAmount(totalMV)}
+          {records?.partial ? '部分' : formatAmount(totalMV)}
         </div>
       </div>
     );
@@ -424,6 +441,9 @@ const LockupCalendarPage: React.FC = () => {
   return (
     <div style={{ padding: 24 }}>
       <ApiStatusNotice status={loadStatus} moduleName="限售股解禁" onRetry={refresh} />
+      {records?.partial && (
+        <Alert type="warning" showIcon message="数据仅覆盖部分解禁记录，暂不显示总量。未列出的日期可能仍有解禁。" />
+      )}
       <Row justify="space-between" align="middle" style={{ marginBottom: 16 }}>
         <Col>
           <Title level={4} style={{ margin: 0 }}>
@@ -486,7 +506,7 @@ const LockupCalendarPage: React.FC = () => {
 
         {/* 解禁排行 */}
         <Col xs={24} lg={10}>
-          <Card title="解禁市值排行" loading={loading}>
+          <Card title={records?.partial ? '已确认的解禁记录' : '解禁市值排行'} loading={loading}>
             <Table
               columns={columns}
               dataSource={tableRows}

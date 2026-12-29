@@ -179,3 +179,74 @@ it('所有请求失败时可重新加载，恢复成功后清空不可用状态'
   await screen.findByText('毛利率');
   expect(getPageDataSource()).toBe('real');
 });
+
+it.each(['stale', 'mock', 'demo', 'placeholder', 'unknown', 'unverified'])(
+  '外层 %s 覆盖内层 real，残留财报不进报表和 AI', async dataSource => {
+    vi.spyOn(apiService, 'get').mockImplementation(async path => ({ ...response(path), dataSource }) as never);
+    const page = mount();
+    await screen.findByText(/暂无可用财务数据/);
+    expect(getPageDataSource()).toBe('unavailable');
+    expect(screen.queryByText('毛利率')).toBeNull();
+    expect(screen.queryByText('AI 财报解读')).toBeNull();
+    if (dataSource === 'stale') expect(page.container.textContent).toContain('过期');
+  },
+);
+
+it('外层 real 不覆盖过期摘要，保留独立历史真零，刷新恢复', async () => {
+  const get = vi.spyOn(apiService, 'get').mockImplementation(async path => ({
+    ...response(path, { summary: { ...summary, dataSource: ' STALE ' } }), dataSource: 'real',
+  }) as never);
+  const page = mount();
+  const retry = await screen.findByRole('button', { name: /重.*试/ });
+  expect(getPageDataSource()).toBe('partial');
+  expect(page.container.textContent).toContain('过期');
+  expect(screen.queryByText('毛利率')).toBeNull();
+  tab('利润表');
+  expect(screen.getAllByText('0.00元').length).toBeGreaterThan(0);
+  get.mockImplementation(async path => response(path) as never);
+  fireEvent.click(retry);
+  const selected = await screen.findByRole('tab', { name: '利润表' });
+  expect(selected.getAttribute('aria-selected')).toBe('true');
+  tab('财务摘要');
+  await screen.findByText('毛利率');
+  expect(getPageDataSource()).toBe('real');
+});
+
+it('旧信封未声明来源时保留有标的和报告期的读数，不升级为 real', async () => {
+  vi.spyOn(apiService, 'get').mockImplementation(async path => ({
+    success: true, data: full[path.split('/').pop()!],
+  }) as never);
+  const page = mount();
+  await screen.findByText('毛利率');
+  expect(getPageDataSource()).toBe('partial');
+  expect(page.container.textContent).toContain('未标明来源');
+  expect(screen.queryByText('AI 财报解读')).toBeNull();
+});
+
+it('摘要内的过期子表不能借外层 real 参与解读', async () => {
+  stub({ summary: { ...summary, balanceSheet: { ...balanceSheet, dataSource: 'stale' } } });
+  const page = mount();
+  await screen.findByRole('button', { name: /重.*试/ });
+  expect(getPageDataSource()).toBe('partial');
+  expect(page.container.textContent).toContain('已过期');
+  expect(screen.queryByText('毛利率')).toBeNull();
+});
+
+it('Worker 200 + success:false 仍保留不可用原因，不把残值当报表', async () => {
+  const client = (apiService as unknown as { client: AxiosInstance }).client;
+  const saved = client.defaults.adapter;
+  client.defaults.adapter = async config => ({
+    config, status: 200, statusText: 'OK', headers: {},
+    data: { success: false, dataSource: 'unavailable', data: { ...summary, notes: '年报尚未发布' } },
+  });
+  try {
+    const page = mount();
+    await screen.findByText(/暂无可用财务数据/);
+    expect(getPageDataSource()).toBe('unavailable');
+    expect(page.container.textContent).toContain('年报尚未发布');
+    expect(page.container.textContent).not.toContain('请求失败');
+    expect(screen.queryByText('毛利率')).toBeNull();
+  } finally {
+    client.defaults.adapter = saved;
+  }
+});
