@@ -9,9 +9,9 @@ import { useNavigate } from 'react-router-dom';
 import { Table, Tag, Empty, Row, Col, Statistic, Button, Card, Skeleton, message, type Breakpoint } from 'antd';
 import { LoadingState } from '../components/Common/StateComponents';
 import { ApiStatusNotice } from '../components/Common/ApiStatusNotice';
-import { classifyApiResponse, readDataSource, type ApiStatus } from '../utils/apiStatus';
+import { classifyApiResponse, type ApiStatus } from '../utils/apiStatus';
 import { statusFromFailure } from '../services/apiGateway';
-import { statusToDataSource, useSyncPageDataSource } from '../utils/pageDataSource';
+import { useSyncPageDataSource } from '../utils/pageDataSource';
 import { ReloadOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import echarts from '@/utils/echarts';
 const ReactECharts = React.lazy(() => import('echarts-for-react'));
@@ -51,16 +51,18 @@ interface GemStock {
   reasons: string[];
 }
 
-interface GemsResponse {
-  success: boolean;
-  data: {
-    gems: GemStock[];
-    total: number;
-    model: string;
-    aiSummary: string;
-    factors: Record<string, string>;
-    scoring: string;
-  };
+interface RadarData {
+  gems: GemStock[];
+  total: number;
+  over80?: number;
+  model?: string;
+  aiSummary?: string;
+}
+
+interface RadarResult {
+  source: 'real' | 'partial' | 'unavailable' | 'demo';
+  data?: RadarData;
+  status?: ApiStatus;
 }
 
 // 满分必须与后端一致（clair-worker/worker.js handleAiGems）：
@@ -82,145 +84,97 @@ const ALL_THRESHOLD = 40;
 
 type ScoreFilter = 'premium' | 'all';
 
+const TOP_N = 50;
+
+function validGem(row: GemStock, minScore: number) {
+  return typeof row?.symbol === 'string' && !!row.symbol.trim() && typeof row.name === 'string' &&
+    Number.isFinite(row.score) && row.score >= minScore && Number.isFinite(row.changePercent) &&
+    (row.industry == null || typeof row.industry === 'string') &&
+    (row.marketCap == null || Number.isFinite(row.marketCap)) &&
+    (row.reasons == null || (Array.isArray(row.reasons) && row.reasons.every(reason => typeof reason === 'string')));
+}
+
+async function loadRadar(minScore: number, signal: AbortSignal): Promise<RadarResult> {
+  const resp = await apiFetch('/api/ai/gems', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ topN: TOP_N, minScore }),
+    signal,
+  });
+  const body = await resp.json().catch(() => null);
+  const status = classifyApiResponse(resp.status, body);
+  if (status.kind !== 'ok') return { source: 'unavailable', status };
+
+  const data: RadarData | undefined = body?.data;
+  const sources = [body?.dataSource, body?.data?.dataSource].filter(value => value !== undefined);
+  if (sources.includes('unavailable')) {
+    return { source: 'unavailable', status: { kind: 'unavailable', reason: '选股数据源暂不可用' } };
+  }
+  // 旧 Worker 可能未声明来源。仅保留可核对的非空列表，不把无来源的空数组当作零入选。
+  const confirmed = sources.length > 0 && sources.every(source => source === 'real');
+  if (body?.success !== true || !data || !Array.isArray(data.gems) ||
+    !Number.isSafeInteger(data.total) || data.total < 0 || data.gems.length !== Math.min(data.total, TOP_N) ||
+    !data.gems.every(row => validGem(row, minScore)) ||
+    (data.model != null && typeof data.model !== 'string') || (data.aiSummary != null && typeof data.aiSummary !== 'string') ||
+    sources.some(source => source !== 'real' && source !== 'partial') || (!confirmed && data.total === 0)) {
+    return { source: 'unavailable', status: { kind: 'failed', reason: '无法核实筛选结果、总数或来源' } };
+  }
+  return { source: confirmed ? 'real' : 'partial', data };
+}
+
 const RadarPage: React.FC = () => {
   const navigate = useNavigate();
-  const [loading, setLoading] = useState(true);
-  const [gems, setGems] = useState<GemStock[]>([]);
-  const [aiSummary, setAiSummary] = useState('');
-  const [model, setModel] = useState('');
-  const [selectedStock, setSelectedStock] = useState<GemStock | null>(null);
-  const [total, setTotal] = useState(0);
-  const [totalAll, setTotalAll] = useState(0);        // 全部(≥40)的总数
   const [scoreFilter, setScoreFilter] = useState<ScoreFilter>('premium');
+  const [revision, setRevision] = useState(0);
+  const minScore = scoreFilter === 'premium' ? PREMIUM_THRESHOLD : ALL_THRESHOLD;
+  const [result, setResult] = useState<RadarResult | null>(null);
+  const [selection, setSelection] = useState<GemStock | null>(null);
 
-  /**
-   * 展示模式（VITE_SHOWCASE=1）下的降级标记。
-   * 为 true 时页面渲染的是 DEMO_GEMS，**必须**同时渲染「演示数据」标识（诚实红线）。
-   */
-  const [isDemo, setIsDemo] = useState(false);
-  const [loadStatus, setLoadStatus] = useState<ApiStatus | null>(null);
-  useSyncPageDataSource(loading ? null : isDemo ? 'unavailable' : statusToDataSource(loadStatus));
+  // 刷新、筛选切换和卸载均使旧请求失效，旧响应不能更新列表、总数或错误提示。
+  const requestFilter = (filter: ScoreFilter) => {
+    setResult(null);
+    setSelection(null);
+    setScoreFilter(filter);
+    setRevision(n => n + 1);
+  };
 
-  /** 展示模式降级：装填演示数据并打上标识 */
-  const applyDemo = useCallback(() => {
-    setGems(DEMO_GEMS as unknown as GemStock[]);
-    setAiSummary('');
-    setModel(DEMO_LABEL);
-    setTotal(DEMO_GEMS.length);
-    setTotalAll(DEMO_GEMS.length);
-    setSelectedStock((DEMO_GEMS[0] ?? null) as unknown as GemStock | null);
-    setIsDemo(true);
-  }, []);
-
-  const fetchData = useCallback(async (filter: ScoreFilter) => {
-    setLoading(true);
-    setLoadStatus(null);
-    try {
-      const minScore = filter === 'premium' ? PREMIUM_THRESHOLD : ALL_THRESHOLD;
-      const resp = await apiFetch('/api/ai/gems', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ topN: 50, minScore }),
-      });
-      const data: GemsResponse & { message?: string; dataSource?: string } = await resp.json();
-      if (readDataSource(data) === 'unavailable') {
-        setIsDemo(false);
-        setGems([]);
-        setAiSummary('');
-        setModel('');
-        setTotal(0);
-        setSelectedStock(null);
-        setLoadStatus({ kind: 'unavailable', reason: data.message });
-      } else if (data?.success && data.data && (data.data.gems?.length ?? 0) > 0) {
-        setIsDemo(false);
-        setLoadStatus({ kind: 'ok' });
-        setGems(data.data.gems || []);
-        setAiSummary(data.data.aiSummary || '');
-        setModel(data.data.model || '');
-        setTotal(data.data.total || 0);
-        if (data.data.gems?.length > 0) {
-          setSelectedStock(data.data.gems[0]);
-        }
-      } else if (isShowcaseBuild()) {
-        // 展示模式：后端不可达/返回空 → 演示数据（页面会标注「演示数据」）
-        setLoadStatus(null);
-        applyDemo();
-      } else if (!resp.ok) {
-        setGems([]);
-        setAiSummary('');
-        setModel('');
-        setTotal(0);
-        setSelectedStock(null);
-        setLoadStatus(classifyApiResponse(resp.status, data));
-        message.error('数据加载失败');
-      } else {
-        setGems([]);
-        setAiSummary('');
-        setModel('');
-        setTotal(0);
-        setSelectedStock(null);
-        setLoadStatus({ kind: 'unavailable', reason: data?.message || '未返回符合条件的潜力股数据' });
-        message.error('数据加载失败');
-      }
-    } catch (err) {
-      if (isShowcaseBuild()) {
-        // 展示模式：无后端 → 演示数据（页面会标注「演示数据」）
-        setLoadStatus(null);
-        applyDemo();
-        return;
-      }
-      // 数据由后端 /api/ai/gems 实时提供；接口异常或为空时如实置空，不做演示兜底。
-      // 异常必须提示：与上方空数据分支同口径，否则「取数失败」被误读成「没有潜力股」。
-      message.error('数据加载失败');
-      setGems([]);
-      setAiSummary('');
-      setModel('');
-      setTotal(0);
-      setSelectedStock(null);
-      setLoadStatus(statusFromFailure(err, '/api/ai/gems'));
-    } finally {
-      setLoading(false);
-    }
-  }, [applyDemo]);
-
-  // 初始加载：优质池 + 获取全部总数
   useEffect(() => {
-    fetchData('premium');
-    // 同时获取 ≥40 的总数（轻量请求，仅为了展示标签）
+    const ac = new AbortController();
     (async () => {
       try {
-        const resp = await apiFetch('/api/ai/gems', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ topN: 1, minScore: ALL_THRESHOLD }),
-        });
-        const data: GemsResponse = await resp.json();
-        if (data?.success && data.data) {
-          setTotalAll(data.data.total || 0);
+        const next = await loadRadar(minScore, ac.signal);
+        if (ac.signal.aborted) return;
+        if (next.status?.kind === 'failed') message.error('数据加载失败');
+        setResult(next);
+      } catch (err) {
+        if (ac.signal.aborted) return;
+        if (isShowcaseBuild()) {
+          const gems = DEMO_GEMS.filter(stock => stock.score >= minScore);
+          setResult({ source: 'demo', data: { gems, total: gems.length, model: DEMO_LABEL } });
+          return;
         }
-      } catch {
-        // 展示模式：总数请求失败时用演示数据条数，不让标签显示 0
-        if (isShowcaseBuild()) setTotalAll(DEMO_GEMS.length);
+        message.error('数据加载失败');
+        setResult({ source: 'unavailable', status: statusFromFailure(err, '/api/ai/gems') });
       }
     })();
-  }, [fetchData]);
+    return () => ac.abort();
+  }, [minScore, revision]);
 
+  const loading = result === null;
+  const isDemo = result?.source === 'demo';
+  useSyncPageDataSource(!result || result.source === 'demo' ? 'unavailable' : result.source);
+  const { gems = [], total, model, over80 } = result?.data ?? {};
+  const selectedStock = selection ?? gems[0] ?? null;
+  // 空集没有均值。后端旧版摘要内的 Top50 均分会补零，空集不显示该摘要。
+  const aiSummary = gems.length ? result?.data?.aiSummary : null;
+  const avgScore = gems.length ? (gems.reduce((sum, g) => sum + g.score, 0) / gems.length).toFixed(1) : null;
+  const avgChange = gems.length ? (gems.reduce((sum, g) => sum + g.changePercent, 0) / gems.length).toFixed(2) : null;
 
-  const premiumCount = useMemo(() => {
-    if (scoreFilter === 'premium') return total;
-    // 在"全部"模式下，从当前数据中统计 ≥80 的数量
-    return gems.filter((g) => g.score >= PREMIUM_THRESHOLD).length;
-  }, [gems, total, scoreFilter]);
-
-  const avgScore = useMemo(() => {
-    if (!gems.length) return 0;
-    return (gems.reduce((sum, g) => sum + g.score, 0) / gems.length).toFixed(1);
-  }, [gems]);
-
-  const avgChange = useMemo(() => {
-    if (!gems.length) return 0;
-    return (gems.reduce((sum, g) => sum + g.changePercent, 0) / gems.length).toFixed(2);
-  }, [gems]);
+  // 全部档的优质总数来自同一响应，不能拿前 50 名或另一轮请求替代。
+  const visiblePremium = gems.filter(g => g.score >= PREMIUM_THRESHOLD).length;
+  const premiumCount = total === gems.length ? visiblePremium
+    : total != null && over80 != null && Number.isSafeInteger(over80) && over80 >= visiblePremium && over80 <= total
+      ? over80 : null;
 
   const radarOption = useMemo(() => {
     const stock = selectedStock;
@@ -431,7 +385,7 @@ const RadarPage: React.FC = () => {
   );
 
   const handleRowClick = useCallback((record: GemStock) => {
-    setSelectedStock(record);
+    setSelection(record);
   }, []);
 
   const handleStockClick = useCallback(
@@ -440,15 +394,6 @@ const RadarPage: React.FC = () => {
     },
     [navigate]
   );
-
-  if (loading && gems.length === 0) {
-    return (
-      <div style={{ padding: 16, maxWidth: 1400, margin: '0 auto' }}>
-        <Skeleton active paragraph={{ rows: 1 }} style={{ marginBottom: 16 }} />
-        <Skeleton active paragraph={{ rows: 6 }} />
-      </div>
-    );
-  }
 
   return (
     <div style={{ padding: 16, maxWidth: 1400, margin: '0 auto', overflowX: 'hidden' }}>
@@ -500,7 +445,7 @@ const RadarPage: React.FC = () => {
           </h2>
           <Button
             icon={<ReloadOutlined />}
-            onClick={() => fetchData(scoreFilter)}
+            onClick={() => requestFilter(scoreFilter)}
             loading={loading}
             style={{ borderColor: 'rgba(148,163,184,0.2)', color: TEXT_SEC }}
           >
@@ -509,78 +454,66 @@ const RadarPage: React.FC = () => {
         </div>
 
         <ApiStatusNotice
-          status={loadStatus}
+          status={result?.status}
           moduleName="潜力股雷达"
-          onRetry={() => fetchData(scoreFilter)}
+          onRetry={() => requestFilter(scoreFilter)}
           style={{ marginBottom: 16 }}
         />
 
-        <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
-          <Col xs={12} sm={6}>
-            <Card size="small">
-              <Statistic
-                title={
-                  <span>
-                    入选数
-                    {totalAll > 0 && scoreFilter === 'premium' && (
-                      <Tag
-                        style={{
-                          marginLeft: 8,
-                          background: 'rgba(168,85,247,0.12)',
-                          color: PURPLE,
-                          border: `1px solid rgba(168,85,247,0.25)`,
-                          borderRadius: 4,
-                          fontSize: 11,
-                          fontWeight: 600,
-                        }}
-                      >
-                        优质(≥80): {premiumCount}只
-                      </Tag>
-                    )}
-                    {totalAll > 0 && scoreFilter === 'all' && (
-                      <Tag
-                        style={{
-                          marginLeft: 8,
-                          background: 'rgba(168,85,247,0.12)',
-                          color: PURPLE,
-                          border: `1px solid rgba(168,85,247,0.25)`,
-                          borderRadius: 4,
-                          fontSize: 11,
-                          fontWeight: 600,
-                        }}
-                      >
-                        优质(≥80): {premiumCount}只
-                      </Tag>
-                    )}
-                  </span>
-                }
-                value={scoreFilter === 'premium' ? premiumCount : total}
-                suffix="只"
-                valueStyle={{ color: ACCENT, fontSize: 20 }}
-              />
-            </Card>
-          </Col>
-          <Col xs={12} sm={6}>
-            <Card size="small">
-              <Statistic title="平均分" value={avgScore} valueStyle={{ color: GOLD, fontSize: 20 }} />
-            </Card>
-          </Col>
-          <Col xs={12} sm={6}>
-            <Card size="small">
-              <Statistic
-                title="平均涨幅"
-                value={avgChange}
-                suffix="%"
-                valueStyle={{ color: Number(avgChange) >= 0 ? COLOR_UP : COLOR_DOWN, fontSize: 20 }}
-              />
-            </Card>
-          </Col>
-          <Col xs={12} sm={6}>
-            <Card size="small">
-              <Statistic title="模型版本" value={model || '—'} valueStyle={{ color: TEXT_SEC, fontSize: 14 }} />
-            </Card>
-          </Col>
-        </Row>
+        {result?.source === 'partial' && <p role="status">选股数据的完整性未确认，仅展示已取得的结果。</p>}
+        <Skeleton active loading={loading} paragraph={{ rows: 1 }}>
+          <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
+            <Col xs={12} sm={6}>
+              <Card size="small">
+                <Statistic
+                  title={
+                    <span>
+                      入选数
+                      {premiumCount != null && scoreFilter === 'all' && (
+                        <Tag
+                          style={{
+                            marginLeft: 8,
+                            background: 'rgba(168,85,247,0.12)',
+                            color: PURPLE,
+                            border: `1px solid rgba(168,85,247,0.25)`,
+                            borderRadius: 4,
+                            fontSize: 11,
+                            fontWeight: 600,
+                          }}
+                        >
+                          优质(≥80): {premiumCount}只
+                        </Tag>
+                      )}
+                    </span>
+                  }
+                  value={total ?? '—'}
+                  suffix={total == null ? undefined : '只'}
+                  valueStyle={{ color: ACCENT, fontSize: 20 }}
+                />
+              </Card>
+            </Col>
+            <Col xs={12} sm={6}>
+              <Card size="small">
+                <Statistic title="平均分" value={avgScore ?? '—'} valueStyle={{ color: GOLD, fontSize: 20 }} />
+              </Card>
+            </Col>
+            <Col xs={12} sm={6}>
+              <Card size="small">
+                <Statistic
+                  title="平均涨幅"
+                  value={avgChange ?? '—'}
+                  suffix={avgChange == null ? undefined : '%'}
+                  valueStyle={{ color: avgChange == null ? TEXT_SEC : Number(avgChange) >= 0 ? COLOR_UP : COLOR_DOWN, fontSize: 20 }}
+                />
+              </Card>
+            </Col>
+            <Col xs={12} sm={6}>
+              <Card size="small">
+                <Statistic title="模型版本" value={model || '—'} valueStyle={{ color: TEXT_SEC, fontSize: 14 }} />
+              </Card>
+            </Col>
+          </Row>
+        </Skeleton>
 
         <div style={{ marginBottom: 16, display: 'flex', alignItems: 'center', gap: 12 }}>
           <span style={{ color: TEXT_SEC, fontSize: 13 }}>筛选：</span>
@@ -596,7 +529,7 @@ const RadarPage: React.FC = () => {
               padding: '4px 14px',
               fontSize: 13,
             }}
-            onClick={() => { setScoreFilter('premium'); fetchData('premium'); }}
+            onClick={() => requestFilter('premium')}
           >
             优质 (≥{PREMIUM_THRESHOLD}分)
           </Tag>
@@ -612,7 +545,7 @@ const RadarPage: React.FC = () => {
               padding: '4px 14px',
               fontSize: 13,
             }}
-            onClick={() => { setScoreFilter('all'); fetchData('all'); }}
+            onClick={() => requestFilter('all')}
           >
             全部 (≥{ALL_THRESHOLD}分)
           </Tag>
@@ -642,68 +575,68 @@ const RadarPage: React.FC = () => {
           </Card>
         )}
 
-        <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
-          <Col lg={12} xs={24}>
-            <Card
-              title={
-                <span style={{ color: TEXT, fontSize: 14 }}>
-                  因子雷达
-                  {selectedStock && (
-                    <span style={{ color: TEXT_SEC, fontWeight: 400, fontSize: 12, marginLeft: 8 }}>
-                      {selectedStock.name} · {selectedStock.score}分
-                    </span>
-                  )}
-                </span>
-              }
-              style={{ height: '100%' }}
-              bodyStyle={{ padding: '8px 12px' }}
-            >
-              <Suspense fallback={<div style={{ height: typeof window !== 'undefined' && window.innerWidth < 768 ? 250 : 350, display: 'flex', alignItems: 'center', justifyContent: 'center' }}><LoadingState /></div>}>
-                <ReactECharts echarts={echarts}
-                  option={radarOption}
-                  style={{ height: typeof window !== 'undefined' && window.innerWidth < 768 ? 250 : 350 }}
-                  opts={{ renderer: 'svg' }}
-                />
-              </Suspense>
-            </Card>
-          </Col>
-          <Col lg={12} xs={24}>
-            <Card
-              title={
-                <span style={{ color: TEXT, fontSize: 14 }}>
-                  {scoreFilter === 'premium' ? '优质推荐' : 'Top50'} 排行榜
-                </span>
-              }
-              style={{ height: '100%' }}
-              bodyStyle={{ padding: 0 }}
-            >
-              <div style={{ overflowX: 'auto' }}>
-                <Table
-                  dataSource={gems}
-                  columns={columns}
-                  rowKey="symbol"
-                  size="small"
-                  pagination={{ pageSize: 10, showSizeChanger: false, simple: true }}
-                  rowClassName={(record) => {
-                    const classes = [];
-                    if (record.score >= PREMIUM_THRESHOLD) classes.push('row-premium');
-                    if (selectedStock?.symbol === record.symbol) classes.push('selected-row');
-                    return classes.join(' ');
-                  }}
-                  onRow={(record) => ({
-                    onClick: () => handleRowClick(record),
-                    onDoubleClick: () => handleStockClick(record.symbol),
-                    style: { cursor: 'pointer' },
-                  })}
-                  locale={{ emptyText: <Empty description="暂无数据" /> }}
-                  scroll={{ x: 'max-content' }}
-                />
-              </div>
-            </Card>
-          </Col>
-        </Row>
-
-
+        {total === 0 && <Empty description={`没有符合 ≥${minScore} 分条件的股票`} />}
+        {gems.length > 0 && (
+          <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
+            <Col lg={12} xs={24}>
+              <Card
+                title={
+                  <span style={{ color: TEXT, fontSize: 14 }}>
+                    因子雷达
+                    {selectedStock && (
+                      <span style={{ color: TEXT_SEC, fontWeight: 400, fontSize: 12, marginLeft: 8 }}>
+                        {selectedStock.name} · {selectedStock.score}分
+                      </span>
+                    )}
+                  </span>
+                }
+                style={{ height: '100%' }}
+                bodyStyle={{ padding: '8px 12px' }}
+              >
+                <Suspense fallback={<div style={{ height: typeof window !== 'undefined' && window.innerWidth < 768 ? 250 : 350, display: 'flex', alignItems: 'center', justifyContent: 'center' }}><LoadingState /></div>}>
+                  <ReactECharts echarts={echarts}
+                    option={radarOption}
+                    style={{ height: typeof window !== 'undefined' && window.innerWidth < 768 ? 250 : 350 }}
+                    opts={{ renderer: 'svg' }}
+                  />
+                </Suspense>
+              </Card>
+            </Col>
+            <Col lg={12} xs={24}>
+              <Card
+                title={
+                  <span style={{ color: TEXT, fontSize: 14 }}>
+                    {scoreFilter === 'premium' ? '优质推荐' : 'Top50'} 排行榜
+                  </span>
+                }
+                style={{ height: '100%' }}
+                bodyStyle={{ padding: 0 }}
+              >
+                <div style={{ overflowX: 'auto' }}>
+                  <Table
+                    dataSource={gems}
+                    columns={columns}
+                    rowKey="symbol"
+                    size="small"
+                    pagination={{ pageSize: 10, showSizeChanger: false, simple: true }}
+                    rowClassName={(record) => {
+                      const classes = [];
+                      if (record.score >= PREMIUM_THRESHOLD) classes.push('row-premium');
+                      if (selectedStock?.symbol === record.symbol) classes.push('selected-row');
+                      return classes.join(' ');
+                    }}
+                    onRow={(record) => ({
+                      onClick: () => handleRowClick(record),
+                      onDoubleClick: () => handleStockClick(record.symbol),
+                      style: { cursor: 'pointer' },
+                    })}
+                    scroll={{ x: 'max-content' }}
+                  />
+                </div>
+              </Card>
+            </Col>
+          </Row>
+        )}
       </div>
     </div>
   );

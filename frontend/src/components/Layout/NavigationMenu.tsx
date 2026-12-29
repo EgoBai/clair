@@ -4,6 +4,7 @@ import { DownOutlined, MenuFoldOutlined, MenuUnfoldOutlined } from '@ant-design/
 import { NAV_GROUPS } from '../../config/navGroups';
 import { ROUTE_PATHS } from '../../routes/paths';
 import { resolveApiOrigin } from '../../config/apiBase';
+import { fetchRuntimeVersion } from '../../config/buildInfo';
 
 /**
  * ============================================================================
@@ -60,52 +61,27 @@ interface ProbeResult {
  * 注意「200 但不是 JSON」必须判为异常：静态托管常把未命中的 /api/* 兜成 index.html，
  * 那种 200 恰恰说明后端没在服务，按 ok 处理就是又一次假绿灯。
  */
-async function probeBackend(): Promise<ProbeResult> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
+async function probeBackend(signal: AbortSignal): Promise<ProbeResult> {
+  const info = await fetchRuntimeVersion(signal);
+  if (!info || signal.aborted) return { status: 'error', version: null };
+
+  // 降级态只认 /health。该请求与版本探测共用侧栏原有的 5 秒预算。
+  let degraded = false;
   try {
-    let res: Response;
-    try {
-      res = await fetch('/api/version', {
-        signal: controller.signal,
-        headers: { accept: 'application/json' },
-      });
-    } catch {
-      // 网络层失败 / 超时 / 跨域被拒
-      return { status: 'error', version: null };
+    const origin = resolveApiOrigin();
+    const healthRes = await fetch(`${origin}/health`, {
+      signal,
+      headers: { accept: 'application/json' },
+    });
+    if (healthRes.ok) {
+      const health = (await healthRes.json()) as { degraded?: unknown } | null;
+      degraded = health?.degraded === true;
     }
-    if (!res.ok) return { status: 'error', version: null };
-
-    let version: string | null = null;
-    try {
-      const payload = (await res.json()) as { appVersion?: unknown } | null;
-      if (typeof payload?.appVersion === 'string' && payload.appVersion.trim()) {
-        version = payload.appVersion.trim();
-      }
-    } catch {
-      return { status: 'error', version: null };
-    }
-
-    // 降级态：/health 顶层 degraded 是唯一真源
-    let degraded: boolean | null = null;
-    try {
-      const origin = resolveApiOrigin(); // dev: ''（相对路径）；生产：后端根地址
-      const healthRes = await fetch(`${origin}/health`, {
-        signal: controller.signal,
-        headers: { accept: 'application/json' },
-      });
-      if (healthRes.ok) {
-        const health = (await healthRes.json()) as { degraded?: unknown } | null;
-        if (typeof health?.degraded === 'boolean') degraded = health.degraded;
-      }
-    } catch {
-      // 取不到降级态：不改变「服务可达」这一已证实的事实，也不编造降级
-    }
-
-    return { status: degraded === true ? 'degraded' : 'healthy', version };
-  } finally {
-    clearTimeout(timer);
+  } catch {
+    // 取不到降级态：不改变「服务可达」这一已证实的事实，也不编造降级。
   }
+
+  return { status: degraded ? 'degraded' : 'healthy', version: info.appVersion };
 }
 
 // 折叠状态持久化 key（localStorage）
@@ -147,19 +123,27 @@ export const NavigationMenu: React.FC = () => {
 
   // 真实轮询后端状态：挂载即探一次，之后每 60s 一次；卸载时停止（不再对已卸载组件 setState）
   useEffect(() => {
-    let cancelled = false;
+    let active: AbortController | undefined;
 
     const run = async () => {
-      const result = await probeBackend();
-      if (!cancelled) setBackend(result);
+      const controller = new AbortController();
+      active = controller;
+      const timeout = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
+      try {
+        const result = await probeBackend(controller.signal);
+        if (active === controller) setBackend(result);
+      } finally {
+        clearTimeout(timeout);
+      }
     };
 
     void run();
     const timer = setInterval(() => { void run(); }, PROBE_INTERVAL_MS);
 
     return () => {
-      cancelled = true;
       clearInterval(timer);
+      active?.abort();
+      active = undefined;
     };
   }, []);
 
@@ -216,9 +200,11 @@ export const NavigationMenu: React.FC = () => {
     });
   };
 
-  // 触摸派发的兼容鼠标事件也会激活 CSS :hover。仅真实鼠标指针可悬停展开。
+  // 首载时静止指针可能落在侧栏上并触发 pointerover；只有真实鼠标移动才悬停展开。
   const expandOnMouseHover = (event: React.PointerEvent) => {
-    if (event.pointerType === 'mouse') setMouseHover(true);
+    if (event.pointerType === 'mouse' && (event.movementX !== 0 || event.movementY !== 0)) {
+      setMouseHover(true);
+    }
   };
   const railExpanded = railPinned || mouseHover || keyboardFocus;
 
@@ -227,7 +213,6 @@ export const NavigationMenu: React.FC = () => {
       <div
         ref={railRef}
         className={`nav-container${railPinned ? ' is-rail-pinned' : ''}${railExpanded ? ' is-rail-expanded' : ''}`}
-        onPointerEnter={expandOnMouseHover}
         onPointerMove={expandOnMouseHover}
         onPointerLeave={(event) => {
           if (event.pointerType === 'mouse') setMouseHover(false);

@@ -13,17 +13,16 @@
  * 组合分为后端 0-100 归一（景气度 boomScore / 拥挤度 crowdingScore，缺失时返回 null）。
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
-  Breadcrumb, Card, Col, Empty, Row, Select, Skeleton, Space, Statistic, Table, Tag, Tooltip,
+  Alert, Breadcrumb, Button, Card, Col, Empty, Row, Select, Skeleton, Space, Statistic, Table, Tag, Tooltip,
 } from 'antd';
-import { CompassOutlined, NodeIndexOutlined, ReloadOutlined,
-} from '@ant-design/icons';
+import { CompassOutlined, NodeIndexOutlined, ReloadOutlined } from '@ant-design/icons';
 import { LoadingState } from '../components/Common/StateComponents';
 import { ApiStatusNotice } from '../components/Common/ApiStatusNotice';
-import { type ApiStatus, readDataSource } from '../utils/apiStatus';
-import { statusToDataSource, useSyncPageDataSource } from '../utils/pageDataSource';
+import { type ApiStatus, classifyApiResponse } from '../utils/apiStatus';
+import { useSyncPageDataSource } from '../utils/pageDataSource';
 import { THEME } from '../styles/theme-constants';
 import { CHART_COLORS } from '../styles/chart-theme';
 
@@ -189,141 +188,97 @@ const klineSourceLabel = (src: string | null | undefined): string => {
 
 /* ============================== 页面 ============================== */
 
+interface SectorResult<T> {
+  url: string;
+  revision: number;
+  data?: T;
+  status: ApiStatus;
+  partial?: boolean;
+}
+
+// 每次重试或切换行业时，渲染阶段就停止使用上一轮结果，迟到响应也不能写回。
+function useSectorResult<T>(url: string, revision: number) {
+  const [result, setResult] = useState<SectorResult<T> | null>(null);
+  useEffect(() => {
+    setResult(null);
+    if (!url) return;
+    const ac = new AbortController();
+    (async () => {
+      try {
+        const response = await fetch(url, { signal: ac.signal });
+        const body = await response.json().catch(() => null);
+        if (ac.signal.aborted) return;
+        const status = classifyApiResponse(response.status, body);
+        const sources = [body?.dataSource, body?.data?.dataSource].filter(source => source !== undefined);
+        if (status.kind !== 'ok') {
+          setResult({ url, revision, status });
+        } else if (sources.includes('unavailable')) {
+          setResult({ url, revision, status: { kind: 'unavailable' } });
+        } else if (!response.ok || body?.success !== true ||
+          sources.some(source => source !== 'real' && source !== 'partial')) {
+          setResult({ url, revision, status: { kind: 'failed', reason: '无法确认返回的数据来源' } });
+        } else {
+          // 旧版 Worker 的矩阵和成分股未标来源，保留有效行，但不能确认完整。
+          setResult({ url, revision, data: body.data, status, partial: !sources.length || sources.includes('partial') });
+        }
+      } catch {
+        if (!ac.signal.aborted) setResult({ url, revision, status: { kind: 'failed', reason: '网络请求失败' } });
+      }
+    })();
+    return () => ac.abort();
+  }, [url, revision]);
+  return result?.url === url && result.revision === revision ? result : null;
+}
+
 export default function SectorDetailPage() {
   const { symbol } = useParams<{ symbol?: string }>();
+  // React Router 已解码路径参数。路由变化时清除上个行业的手动选择。
+  return <SectorDetail key={symbol} initialIndustry={symbol ?? ''} />;
+}
+
+function SectorDetail({ initialIndustry }: { initialIndustry: string }) {
   const navigate = useNavigate();
-
-  const decodeRoute = useCallback(() => {
-    if (!symbol) return '';
-    try { return decodeURIComponent(symbol); } catch { return symbol; }
-  }, [symbol]);
-
-  const [sectorList, setSectorList] = useState<SectorMomentumItem[]>([]);
-  const [listLoading, setListLoading] = useState(true);
-  const [listError, setListError] = useState<string | null>(null);
-  const [activeIndustry, setActiveIndustry] = useState<string>(decodeRoute);
-  // multidim v3-lite
-  const [multidimData, setMultidimData] = useState<MultidimV3Result | null>(null);
-  const [multidimLoading, setMultidimLoading] = useState(false);
-  const [multidimError, setMultidimError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
-  // 成分股
-  const [stocks, setStocks] = useState<ConstituentStock[]>([]);
-  const [stocksLoading, setStocksLoading] = useState(false);
-  const [stocksError, setStocksError] = useState<string | null>(null);
+  const [industry, setActiveIndustry] = useState(initialIndustry);
+  const list = useSectorResult<{ sectors: SectorMomentumItem[] }>('/api/sectors/momentum', reloadKey);
+  const sectors = list?.data?.sectors;
+  const sectorList = Array.isArray(sectors) ? sectors.filter(s => typeof s?.industry === 'string' && s.industry.trim()) : [];
+  const activeIndustry = industry || sectorList[0]?.industry || '';
+  const selected = sectorList.find(s => s.industry === activeIndustry);
+  const base = activeIndustry && `/api/sectors/${encodeURIComponent(activeIndustry)}`;
+  const matrix = useSectorResult<MultidimV3Result>(base && `${base}/multidim-v3`, reloadKey);
+  const members = useSectorResult<{ items: ConstituentStock[] }>(base && `${base}/stocks?pageSize=50`, reloadKey);
+  const items = members?.data?.items;
+  const stocks = Array.isArray(items)
+    ? items.filter(s => typeof s?.symbol === 'string' && s.symbol.trim() && (!s.industry || s.industry === activeIndustry))
+    : [];
+  const payload = matrix?.data;
+  const scores = DIM_ORDER.map(key => toNum(payload?.dimensions?.[key]?.score));
+  const multidimData = payload && (!payload.industry || payload.industry === activeIndustry) &&
+    scores.some(score => score != null) ? payload : null;
 
-  const selected = sectorList.find(s => s.industry === activeIndustry) ?? null;
-  const [listUnavailable, setListUnavailable] = useState(false);
-  const [multidimUnavailable, setMultidimUnavailable] = useState(false);
+  const multidimLoading = !!activeIndustry && !matrix;
+  const stocksLoading = !!activeIndustry && !members;
+  const listError = !sectorList.length ? list?.status.reason || '板块列表暂不可用' : null;
+  const multidimError = matrix?.status.httpStatus === 404
+    ? `「${activeIndustry}」不在 v3-lite 申万行业覆盖范围内，或该板块暂无计算数据`
+    : matrix?.status.reason || '多维矩阵暂不可用';
+  const stocksError = !stocks.length && !stocksLoading ? members?.status.reason || '该板块暂无成分股数据' : null;
 
-  const sectorStatus: ApiStatus | null = listLoading || multidimLoading
-    ? null
-    : listError
-      ? { kind: listUnavailable ? 'unavailable' : 'failed', reason: listError }
-      : multidimError
-        ? { kind: multidimUnavailable ? 'unavailable' : 'failed', reason: multidimError }
-        : (sectorList.length > 0 || multidimData)
-          ? { kind: 'ok' }
-          : null;
-  useSyncPageDataSource(statusToDataSource(sectorStatus));
+  const gaps: string[] = [];
+  if (list && (!selected || list.partial || sectorList.length !== sectors?.length ||
+    toNum(selected.score) == null || toNum(selected.avg_change_percent) == null)) gaps.push('板块列表');
+  if (matrix && (!multidimData || matrix.partial || scores.includes(null) ||
+    toNum(multidimData.totalScore) == null || (multidimData.nullDimCount ?? 0) > 0 ||
+    (multidimData.availableDimCount ?? DIM_ORDER.length) < DIM_ORDER.length)) gaps.push('多维矩阵');
+  if (members && (!stocks.length || members.partial || stocks.length !== items?.length)) gaps.push('成分股');
 
-  /* ---- 板块列表（申万一级，与 v3 引擎键一致）---- */
-  useEffect(() => {
-    const ac = new AbortController();
-    (async () => {
-      setListLoading(true);
-      setListError(null);
-      setListUnavailable(false);
-      try {
-        const r = await fetch('/api/sectors/momentum', { signal: ac.signal });
-        const d = await r.json();
-        const list = (Array.isArray(d?.data?.sectors) ? d.data.sectors : []) as SectorMomentumItem[];
-        if (ac.signal.aborted) return;
-        setSectorList(list);
-        if (readDataSource(d) === 'unavailable') {
-          setListUnavailable(true);
-          setListError('板块列表数据源暂不可用');
-        } else if (list.length === 0) {
-          // 诚实红线：接口无数据如实置空，绝不注入演示数据
-          setListUnavailable(true);
-          setListError('板块列表接口未返回数据');
-        }
-        // URL 无行业参数时选中列表首位；URL 带行业名则保持（即使不在列表，也按真实行业名请求 v3）
-        setActiveIndustry(prev => prev || (list[0]?.industry ?? ''));
-      } catch (e) {
-        if (ac.signal.aborted) return;
-        setListError('板块列表接口请求失败，多维分析无法选择板块');
-      } finally {
-        if (!ac.signal.aborted) setListLoading(false);
-      }
-    })();
-    return () => ac.abort();
-  }, []);
-
-  /* ---- 多维矩阵 v3-lite（单板块 GET） ---- */
-  useEffect(() => {
-    if (!activeIndustry) return;
-    const ac = new AbortController();
-    (async () => {
-      setMultidimLoading(true);
-      setMultidimError(null);
-      setMultidimUnavailable(false);
-      setMultidimData(null);
-      try {
-        const r = await fetch(`/api/sectors/${encodeURIComponent(activeIndustry)}/multidim-v3`, { signal: ac.signal });
-        const d = await r.json().catch(() => ({}));
-        if (ac.signal.aborted) return;
-        const payload = d?.data;
-        const hasDims = payload && typeof payload === 'object' && payload.dimensions && typeof payload.dimensions === 'object';
-        if (readDataSource(d) === 'unavailable') {
-          setMultidimUnavailable(true);
-          setMultidimError(d?.message || '多维矩阵数据源暂不可用');
-        } else if (r.ok && hasDims) {
-          setMultidimData(payload as MultidimV3Result);
-        } else {
-          setMultidimError(
-            r.status === 404
-              ? `「${activeIndustry}」不在 v3-lite 申万行业覆盖范围内，或该板块暂无计算数据`
-              : (d?.error || d?.message || `多维矩阵接口返回异常（HTTP ${r.status}）`)
-          );
-        }
-      } catch (e) {
-        if (ac.signal.aborted) return;
-        setMultidimError('多维矩阵接口网络请求失败');
-      } finally {
-        if (!ac.signal.aborted) setMultidimLoading(false);
-      }
-    })();
-    return () => ac.abort();
-  }, [activeIndustry, reloadKey]);
-
-  /* ---- 板块成分股（实时） ---- */
-  useEffect(() => {
-    if (!activeIndustry) return;
-    const ac = new AbortController();
-    (async () => {
-      setStocksLoading(true);
-      setStocksError(null);
-      setStocks([]);
-      try {
-        const r = await fetch(`/api/sectors/${encodeURIComponent(activeIndustry)}/stocks?pageSize=50`, { signal: ac.signal });
-        const d = await r.json().catch(() => ({}));
-        if (ac.signal.aborted) return;
-        // 后端降级时 items 内可能夹带 null 槽位，先剔空再入表（否则行渲染/onRow 取值会崩）
-        const items = (d?.success && Array.isArray(d?.data?.items))
-          ? (d.data.items as ConstituentStock[]).filter((it): it is ConstituentStock => !!it)
-          : [];
-        setStocks(items);
-        if (items.length === 0) setStocksError('该板块暂无成分股数据');
-      } catch (e) {
-        if (ac.signal.aborted) return;
-        setStocksError('成分股接口请求失败');
-      } finally {
-        if (!ac.signal.aborted) setStocksLoading(false);
-      }
-    })();
-    return () => ac.abort();
-  }, [activeIndustry]);
+  const hasData = sectorList.length > 0 || !!multidimData || stocks.length > 0;
+  const pending = !list || multidimLoading || stocksLoading;
+  const source = !hasData ? 'unavailable' : pending || gaps.length ? 'partial' : 'real';
+  useSyncPageDataSource(source);
+  const failed = [list, matrix, members].find(part => part?.status.kind === 'failed');
+  const retry = () => setReloadKey(k => k + 1);
 
   /* ---------- 展示变量 ---------- */
 
@@ -345,7 +300,7 @@ export default function SectorDetailPage() {
   const dimKeysPresent = dims ? (Object.keys(dims) as string[]).filter(k => DIM_META[k]) : [];
 
   const dimsByGroup = (g: GroupKey) => DIM_ORDER.filter(k => dimKeysPresent.includes(k) && DIM_META[k].group === g);
-  const groupAvail = (g: GroupKey) => dimsByGroup(g).filter(k => toNum(dims?.[k].score) != null).length;
+  const groupAvail = (g: GroupKey) => dimsByGroup(g).filter(k => toNum(dims?.[k]?.score) != null).length;
 
   const boomVal = toNum(multidimData?.boomScore);
   const crowdVal = toNum(multidimData?.crowdingScore);
@@ -394,7 +349,7 @@ export default function SectorDetailPage() {
     },
   ];
 
-  if (listLoading) {
+  if (!list) {
     return (
       <div style={{ padding: 16, maxWidth: 1400, margin: '0 auto' }}>
         <Skeleton active paragraph={{ rows: 1 }} style={{ marginBottom: 16 }} />
@@ -427,12 +382,23 @@ export default function SectorDetailPage() {
         </Space>
       </Row>
 
-      <ApiStatusNotice
-        status={sectorStatus}
-        moduleName="行业板块分析"
-        onRetry={() => setReloadKey(k => k + 1)}
-        style={{ marginBottom: 16 }}
-      />
+      {source === 'partial' && gaps.length > 0 && (
+        <Alert
+          type="warning"
+          showIcon
+          message={`部分数据缺失（${gaps.join('、')}），仅展示已取得的数据。`}
+          action={<Button size="small" icon={<ReloadOutlined />} onClick={retry}>重试</Button>}
+          style={{ marginBottom: 16 }}
+        />
+      )}
+      {!pending && source === 'unavailable' && (
+        <ApiStatusNotice
+          status={{ kind: failed ? 'failed' : 'unavailable', reason: `${gaps.join('、')}暂不可用` }}
+          moduleName="行业板块分析"
+          onRetry={retry}
+          style={{ marginBottom: 16 }}
+        />
+      )}
 
       {/* 板块概览（前 10，点击切换） */}
       {sectorList.length > 0 && (
@@ -477,12 +443,7 @@ export default function SectorDetailPage() {
         </Row>
       )}
 
-      {!listError && sectorList.length === 0 && (
-        <Card size="small" style={{ marginBottom: 16 }}>
-          <Empty image={null} description="暂无可用板块数据（/api/sectors/momentum 未返回数据）" />
-        </Card>
-      )}
-      {listError && sectorList.length === 0 && (
+      {listError && (
         <Card size="small" style={{ marginBottom: 16 }}>
           <Empty image={null} description={listError} />
         </Card>
@@ -511,7 +472,7 @@ export default function SectorDetailPage() {
                   </Tooltip>
                 )}
                 <Tag color="default" style={{ margin: 0, fontSize: 11 }}>
-                  v3-lite 真实计算 · 无演示值
+                  {matrix?.partial ? 'v3-lite · 数据完整性未确认' : 'v3-lite 真实计算 · 无演示值'}
                 </Tag>
               </Space>
             }
@@ -606,20 +567,14 @@ export default function SectorDetailPage() {
               description={
                 <div style={{ color: TEXT_SEC, fontSize: 12, lineHeight: 1.8 }}>
                   <div style={{ fontSize: 13, color: TEXT, marginBottom: 4 }}>🎯 板块多维矩阵暂不可用</div>
-                  <div>{multidimError || '多维矩阵接口未返回数据'}</div>
+                  <div>{multidimError}</div>
                   <div style={{ marginTop: 6, opacity: 0.8 }}>
                     v3-lite 引擎对缺失数据如实返回 null，本页不做任何降级估算——宁可留白，不用假数据填充。
                     可尝试切换其它申万行业，或点击重试。
                   </div>
                 </div>
               }
-            >
-              <Space>
-                <Tag icon={<ReloadOutlined />} color="blue" style={{ cursor: 'pointer' }} onClick={() => setReloadKey(k => k + 1)}>
-                  重试
-                </Tag>
-              </Space>
-            </Empty>
+            />
           </Card>
         )
       ) : null}

@@ -4,14 +4,14 @@
  * 参考 Wind / Bloomberg 数据展示风格
  */
 
-import { useState, useEffect, useRef } from 'react';
-import logger from '../utils/logger';
-import { apiService } from '../services/api';
+import { useState, useEffect } from 'react';
+import type { ApiResponse } from '@shared/types';
+import { apiService, reportCoverage } from '../services/api';
+import { readAttachedStatus } from '../services/apiGateway';
 import { useParams } from 'react-router-dom';
 import { Breadcrumb, Card, Tabs, Table, Row, Col, Statistic, Tag, Spin, Alert, Progress, Descriptions, List, Divider, Button } from 'antd';
 import { ArrowUpOutlined, ArrowDownOutlined, WarningOutlined, RobotOutlined, CompassOutlined, StockOutlined } from '@ant-design/icons';
 import { computeFinancialInsight, type FinancialInsight } from '../utils/financialInsightDemo';
-import { ErrorState } from '../components/Common/StateComponents';
 import { DataSourceBadge } from '../components/discover/DataSourceIndicator';
 import { useSyncPageDataSource } from '../utils/pageDataSource';
 import {
@@ -112,141 +112,154 @@ function toYi(value: number | null | undefined): number | null {
 
 /** 百分比/倍率类指标缺失时的占位，不用 0 冒充真实值 */
 function pctOrDash(value: number | null | undefined): string | number {
-  return value === null || value === undefined ? '—' : value;
+  return value == null || !Number.isFinite(value) ? '—' : value;
+}
+
+type Report = BalanceSheet | IncomeStatement | CashFlow;
+type Payload<T> = T & { dataSource?: string; symbol?: string };
+type SummaryPayload = Payload<{ period?: string } & { [K in keyof FinancialSummary]: FinancialSummary[K] | null }>;
+type Series<T> = Payload<{ periods: T[] }>;
+
+const balanceFields: (keyof BalanceSheet)[] = ['totalAssets', 'currentAssets', 'cash', 'accountsReceivable', 'inventory', 'fixedAssets', 'totalLiabilities', 'currentLiabilities', 'totalEquity'];
+const incomeFields: (keyof IncomeStatement)[] = ['totalRevenue', 'operatingCost', 'grossProfit', 'operatingProfit', 'netProfit', 'eps', 'grossMargin'];
+const cashFields: (keyof CashFlow)[] = ['netOperatingCashFlow', 'netInvestingCashFlow', 'netFinancingCashFlow'];
+
+async function fetchFinancials(symbol: string) {
+  const params = { symbol, periods: 4 };
+  const [overview, balance, income, cash] = await Promise.allSettled([
+    apiService.get<SummaryPayload>('/financials/summary', { symbol }),
+    apiService.get<Series<BalanceSheet>>('/financials/balance-sheet', params),
+    apiService.get<Series<IncomeStatement>>('/financials/income-statement', params),
+    apiService.get<Series<CashFlow>>('/financials/cash-flow', params),
+  ]);
+  const issues: string[] = [];
+  // Express 在 data 内标记降级，Worker 也会在外层标记。任何一层不可用都不消费残值。
+  function read<T extends Payload<object>>(result: PromiseSettledResult<ApiResponse<T> & { dataSource?: string }>, label: string) {
+    if (result.status === 'rejected' || !result.value) {
+      const status = result.status === 'rejected' ? readAttachedStatus(result.reason) : undefined;
+      issues.push(status?.kind === 'unavailable'
+        ? label + '不可用' + (status.reason ? '（' + status.reason + '）' : '')
+        : label + '请求失败');
+      return null;
+    }
+    const { success, data, dataSource } = result.value;
+    const fields = data as Partial<SummaryPayload> & { periods?: unknown[] };
+    const parts = [fields?.balanceSheet, fields?.incomeStatement, fields?.cashFlow, fields?.indicators,
+      ...(Array.isArray(fields?.periods) ? fields.periods : [])];
+    const coverage = reportCoverage(dataSource, data?.dataSource, ...parts.map(part =>
+      (part as { dataSource?: unknown } | null)?.dataSource));
+    if (coverage === 'stale' || coverage === 'unknown') {
+      issues.push(label + (coverage === 'stale' ? '已过期' : '来源未确认'));
+      return null;
+    }
+    if (!success || !data || coverage === 'unavailable' || (data.symbol && data.symbol !== symbol)) {
+      issues.push(label + '不可用');
+      return null;
+    }
+    if (coverage === 'unmarked') issues.push(label + '未标明来源，仅供参考');
+    if (coverage === 'partial') issues.push(label + '仅有部分数据');
+    return data;
+  }
+  function belongs<T extends Report>(row: T | null): row is T {
+    return !!row && (!row.symbol || row.symbol === symbol) && typeof row.period === 'string'
+      && !!row.period.trim();
+  }
+  function valid<T extends Report>(row: T | null, fields: (keyof T)[]): row is T {
+    return belongs(row) && fields.some(key => Number.isFinite(row[key]));
+  }
+  function series<T extends Report>(data: Series<T> | null, label: string, fields: (keyof T)[]) {
+    if (!data) return [];
+    const rows = Array.isArray(data.periods) ? data.periods : [];
+    const usable = rows.filter(row => valid(row, fields));
+    if (!usable.length || usable.length !== rows.length) issues.push(label + '缺少有效报告期');
+    return usable;
+  }
+  const data = read(overview, '财务摘要');
+  const period = data?.period ?? data?.balanceSheet?.period;
+  const bs = data && valid(data.balanceSheet, balanceFields) ? data.balanceSheet : null;
+  const is = data && valid(data.incomeStatement, incomeFields) ? data.incomeStatement : null;
+  const cf = data && belongs(data.cashFlow) ? data.cashFlow : null;
+  const hasCash = valid(cf, cashFields);
+  if (cf && !hasCash) issues.push('摘要现金流金额缺失');
+  const indicators = data?.indicators;
+  const hasMetrics = indicators && [indicators.roe, indicators.roa, indicators.grossMargin, indicators.netMargin,
+    indicators.debtToAssetRatio, indicators.revenueGrowth, indicators.profitGrowth, indicators.currentRatio].some(Number.isFinite);
+  const summary = bs && is && cf && hasMetrics && bs.period === period && is.period === period && cf.period === period
+    ? { balanceSheet: bs, incomeStatement: is, cashFlow: cf, indicators } : null;
+  if (data && !summary) issues.push('财务摘要缺少同期三表或指标');
+
+  const balanceHistory = series(read(balance, '资产负债表'), '资产负债表', balanceFields);
+  const incomeHistory = series(read(income, '利润表'), '利润表', incomeFields);
+  const cashFlowHistory = series(read(cash, '现金流量表'), '现金流量表', cashFields);
+  // 摘要中的单期报表仍可单独查看，不能替代历史序列参与趋势评分。
+  const balanceRows = !balanceHistory.length && bs ? [bs] : balanceHistory;
+  const incomeRows = !incomeHistory.length && is ? [is] : incomeHistory;
+  const cashFlow = hasCash ? cf : cashFlowHistory[0] ?? summary?.cashFlow;
+  const available = !!(summary || balanceRows.length || incomeRows.length || cashFlow);
+  const source = !available ? 'unavailable' : issues.length ? 'partial' : 'real';
+  return { summary, balanceHistory, incomeHistory, cashFlowHistory, balanceRows, incomeRows, cashFlow, issues, source } as const;
 }
 
 export default function FinancialsPage() {
-  const { symbol } = useParams<{ symbol?: string }>();
-  const targetSymbol = symbol || '600519';
-  const [loading, setLoading] = useState(true);
-  const [summary, setSummary] = useState<FinancialSummary | null>(null);
-  const [balanceHistory, setBalanceHistory] = useState<BalanceSheet[]>([]);
-  const [incomeHistory, setIncomeHistory] = useState<IncomeStatement[]>([]);
-  const [cashFlowHistory, setCashFlowHistory] = useState<CashFlow[]>([]);
+  const { symbol = '600519' } = useParams<{ symbol?: string }>();
+  return <FinancialReports key={symbol} targetSymbol={symbol} />;
+}
+
+function FinancialReports({ targetSymbol }: { targetSymbol: string }) {
+  const [reports, setReports] = useState<Awaited<ReturnType<typeof fetchFinancials>> | null>(null);
   const [activeTab, setActiveTab] = useState('summary');
-  // 部分失败原因：区分「后端返回空财报」与「请求失败」，缺失表名如实列出，不补 0
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [failedTables, setFailedTables] = useState<string[]>([]);
-  const financialsPageDs = loading
-    ? null
-    : !summary
-      ? 'unavailable'
-      : !summary.balanceSheet || !summary.incomeStatement || !summary.cashFlow || !summary.indicators || failedTables.length > 0
-        ? 'partial'
-        : 'real';
-  useSyncPageDataSource(financialsPageDs);
+  const [attempt, setAttempt] = useState(0);
+  useSyncPageDataSource(reports?.source ?? null);
 
-  const sequence=useRef(0);
-  useEffect(() => {
-    loadData();
-    return ()=>{sequence.current++;};
-  }, [targetSymbol]);
-
-  const loadData = async () => {
-    const request=++sequence.current;
-    setLoading(true);
-    setLoadError(null);
-    setFailedTables([]);
-    let summaryData: FinancialSummary | null = null;
-    let bs: BalanceSheet[] = [];
-    let is: IncomeStatement[] = [];
-    let cf: CashFlow[] = [];
-    const failed: string[] = [];
-    try {
-      // 逐表记账：单表失败不应让另外三表一起消失，也不能把失败说成「没有财报」
-      const results = await Promise.allSettled([
-        apiService.get<FinancialSummary>('/financials/summary', { symbol: targetSymbol }),
-        apiService.get<{ periods: BalanceSheet[] }>('/financials/balance-sheet', { symbol: targetSymbol, periods: 4 }),
-        apiService.get<{ periods: IncomeStatement[] }>('/financials/income-statement', { symbol: targetSymbol, periods: 4 }),
-        apiService.get<{ periods: CashFlow[] }>('/financials/cash-flow', { symbol: targetSymbol, periods: 4 }),
-      ]);
-      const [summaryRes, bsRes, isRes, cfRes] = results;
-
-      if (summaryRes.status === 'fulfilled' && summaryRes.value.success && summaryRes.value.data) {
-        summaryData = summaryRes.value.data;
-      } else {
-        failed.push('财务摘要');
-      }
-      if (bsRes.status === 'fulfilled' && bsRes.value.success) {
-        bs = Array.isArray(bsRes.value.data?.periods) ? bsRes.value.data.periods : [];
-      } else {
-        failed.push('资产负债表');
-      }
-      if (isRes.status === 'fulfilled' && isRes.value.success) {
-        is = Array.isArray(isRes.value.data?.periods) ? isRes.value.data.periods : [];
-      } else {
-        failed.push('利润表');
-      }
-      if (cfRes.status === 'fulfilled' && cfRes.value.success) {
-        cf = Array.isArray(cfRes.value.data?.periods) ? cfRes.value.data.periods : [];
-      } else {
-        failed.push('现金流量表');
-      }
-    } catch (error) {
-      logger.error('加载财务数据失败:', error);
-      failed.push('财务数据');
-    } finally {
-      // 诚实数据红线：缺失的表如实置空，绝不回填演示数据或补 0
-      if (sequence.current===request) {
-        setSummary(summaryData);
-        setBalanceHistory(bs);
-        setIncomeHistory(is);
-        setCashFlowHistory(cf);
-        setFailedTables(failed);
-        setLoadError(failed.length ? `以下数据加载失败：${failed.join('、')}` : null);
-        setLoading(false);
-      }
-    }
+  const retry = () => {
+    setReports(null);
+    setAttempt(n => n + 1);
   };
+  useEffect(() => {
+    let active = true;
+    void fetchFinancials(targetSymbol).then(result => {
+      if (active) setReports(result);
+    });
+    return () => { active = false; };
+  }, [targetSymbol, attempt]);
 
-  if (loading) return <div style={{ textAlign: 'center', padding: 100 }}><Spin size="large" tip="加载财务数据..." /></div>;
-  if (!summary) {
+  if (!reports) return <div style={{ textAlign: 'center', padding: 100 }}><Spin size="large" /></div>;
+  const { summary, balanceHistory, incomeHistory, cashFlowHistory, balanceRows, incomeRows, cashFlow, issues, source } = reports;
+  const loadError = issues.join('，');
+  if (source === 'unavailable') {
     return (
       <div style={{ padding: 16 }}>
-        <DataSourceBadge state={{ kind: 'unavailable', updatedAt: null, error: loadError ?? '无法加载财务数据' }} />
-        <ErrorState message={loadError ?? '无法加载财务数据'} onRetry={loadData} />
-      </div>
-    );
-  }
-  // summary 为「空对象/字段不全」（接口降级）时不硬算洞察与结构图，如实提示，绝不填 0 冒充
-  if (!summary.balanceSheet || !summary.incomeStatement || !summary.cashFlow || !summary.indicators) {
-    return (
-      <div style={{ padding: 16 }}>
-        <DataSourceBadge state={{ kind: 'partial', updatedAt: null, error: loadError ?? undefined }} />
-        <Alert
-          type="warning"
-          showIcon
-          message="接口未取到完整财务三表数据"
-          description={`${loadError ? loadError + '。' : ''}后端返回的财务摘要缺少资产负债表 / 利润表 / 现金流量表 / 指标之一，页面已如实置空，不做任何估算填充。`}
-          action={<Button size="small" onClick={loadData}>重试</Button>}
-        />
+        <DataSourceBadge state={{ kind: source, updatedAt: null, error: loadError }} />
+        <Alert type="error" showIcon message={`${targetSymbol} 暂无可用财务数据`} description={loadError}
+          action={<Button onClick={retry}>重试</Button>} />
       </div>
     );
   }
 
-  const { balanceSheet, incomeStatement, cashFlow, indicators } = summary;
+  const balanceSheet = summary?.balanceSheet;
+  const indicators = summary?.indicators;
   const periods = incomeHistory.map(i=>i.period).sort();
-  const aligned = periods.length>=2 && periods[periods.length-1]===balanceSheet.period &&
+  const aligned = summary && balanceSheet && indicators && source === 'real' && periods.length>=2 && periods[periods.length-1]===balanceSheet.period &&
     periods.every((p,i)=>i===0 || Number(p.slice(0,4))===Number(periods[i-1].slice(0,4))+1)
     && [balanceHistory,cashFlowHistory].every(rows=>rows.map(r=>r.period).sort().join()===periods.join());
   // 只在同年、字段齐全时生成趋势。接口按新到旧返回，趋势计算需要从旧到新。
   const safe=aligned && [indicators.roe,indicators.profitGrowth,indicators.revenueGrowth,
-    indicators.netMargin,incomeStatement.netProfit,incomeStatement.totalRevenue,
+    indicators.netMargin,summary.incomeStatement.netProfit,summary.incomeStatement.totalRevenue,
     balanceSheet.totalEquity,balanceSheet.currentRatio,balanceSheet.currentAssets,balanceSheet.currentLiabilities,
-    cashFlow.netOperatingCashFlow,cashFlow.operatingCashToNetProfit,
+    summary.cashFlow.netOperatingCashFlow,summary.cashFlow.operatingCashToNetProfit,
     ...incomeHistory.flatMap(i=>[i.totalRevenue,i.netProfit,i.parentNetProfit]),
     ...balanceHistory.flatMap(b=>[b.debtToAssetRatio,b.currentRatio]),
     ...cashFlowHistory.map(c=>c.operatingCashToNetProfit)].every(Number.isFinite)
     && incomeHistory.every(i=>i.totalRevenue>0);
   const ordered=<T extends {period:string}>(items:T[])=>[...items].sort((a,b)=>a.period.localeCompare(b.period));
   const insight=safe ? computeFinancialInsight(summary,ordered(incomeHistory),ordered(balanceHistory),ordered(cashFlowHistory),false) : null;
-  const parts = [
+  const parts = balanceSheet ? [
     { name:'现金',value:balanceSheet.cash },
     { name:'应收账款',value:balanceSheet.accountsReceivable },
     { name:'存货',value:balanceSheet.inventory },
     { name:'固定资产',value:balanceSheet.fixedAssets },
-  ];
-  const complete=parts.every(p=>Number.isFinite(p.value) && p.value>=0) && balanceSheet.totalAssets>0;
+  ] : [];
+  const complete=balanceSheet && parts.every(p=>Number.isFinite(p.value) && p.value>=0) && balanceSheet.totalAssets>0;
   const rest=complete ? balanceSheet.totalAssets-parts.reduce((sum,p)=>sum+p.value,0) : null;
   const assetComposition=rest!=null && rest>=0 ? [...parts,{name:'其他',value:rest}]:[];
   const cashFlowData = ordered(cashFlowHistory).map(cf => ({
@@ -264,19 +277,19 @@ export default function FinancialsPage() {
   }));
 
   // 盈利能力雷达图（null = 该标的本期无此口径，直接剔除该维度，不画成 0）
-  const radarData = [
+  const radarData = indicators ? [
     { metric: 'ROE', value: indicators.roe, fullMark: 30 },
     { metric: '毛利率', value: indicators.grossMargin, fullMark: 60 },
     { metric: '归母净利率', value: indicators.netMargin, fullMark: 40 },
     { metric: 'ROA', value: indicators.roa, fullMark: 15 },
     { metric: '收入增长', value: indicators.revenueGrowth, fullMark: 30 },
     { metric: '利润增长', value: indicators.profitGrowth, fullMark: 40 },
-  ].filter((d): d is { metric: string; value: number; fullMark: number } => d.value !== null);
+  ].filter((d): d is { metric: string; value: number; fullMark: number } => Number.isFinite(d.value)) : [];
 
   // 资产负债表表格
   const bsColumns = [
     { title: '项目', dataIndex: 'label', key: 'label', width: 180 },
-    ...balanceHistory.map(bs => ({
+    ...balanceRows.map(bs => ({
       title: bs.period,
       dataIndex: bs.period,
       key: bs.period,
@@ -286,21 +299,21 @@ export default function FinancialsPage() {
   ];
 
   const bsTableData = [
-    { label: '总资产', ...Object.fromEntries(balanceHistory.map(bs => [bs.period, bs.totalAssets])) },
-    { label: '流动资产', ...Object.fromEntries(balanceHistory.map(bs => [bs.period, bs.currentAssets])) },
-    { label: '货币资金', ...Object.fromEntries(balanceHistory.map(bs => [bs.period, bs.cash])) },
-    { label: '应收账款', ...Object.fromEntries(balanceHistory.map(bs => [bs.period, bs.accountsReceivable])) },
-    { label: '存货', ...Object.fromEntries(balanceHistory.map(bs => [bs.period, bs.inventory])) },
-    { label: '固定资产', ...Object.fromEntries(balanceHistory.map(bs => [bs.period, bs.fixedAssets])) },
-    { label: '总负债', ...Object.fromEntries(balanceHistory.map(bs => [bs.period, bs.totalLiabilities])) },
-    { label: '流动负债', ...Object.fromEntries(balanceHistory.map(bs => [bs.period, bs.currentLiabilities])) },
-    { label: '股东权益', ...Object.fromEntries(balanceHistory.map(bs => [bs.period, bs.totalEquity])) },
+    { label: '总资产', ...Object.fromEntries(balanceRows.map(bs => [bs.period, bs.totalAssets])) },
+    { label: '流动资产', ...Object.fromEntries(balanceRows.map(bs => [bs.period, bs.currentAssets])) },
+    { label: '货币资金', ...Object.fromEntries(balanceRows.map(bs => [bs.period, bs.cash])) },
+    { label: '应收账款', ...Object.fromEntries(balanceRows.map(bs => [bs.period, bs.accountsReceivable])) },
+    { label: '存货', ...Object.fromEntries(balanceRows.map(bs => [bs.period, bs.inventory])) },
+    { label: '固定资产', ...Object.fromEntries(balanceRows.map(bs => [bs.period, bs.fixedAssets])) },
+    { label: '总负债', ...Object.fromEntries(balanceRows.map(bs => [bs.period, bs.totalLiabilities])) },
+    { label: '流动负债', ...Object.fromEntries(balanceRows.map(bs => [bs.period, bs.currentLiabilities])) },
+    { label: '股东权益', ...Object.fromEntries(balanceRows.map(bs => [bs.period, bs.totalEquity])) },
   ].map((item, i) => ({ ...item, key: i }));
 
   // 利润表表格
   const incomeColumns = [
     { title: '项目', dataIndex: 'label', key: 'label', width: 180 },
-    ...incomeHistory.map(is => ({
+    ...incomeRows.map(is => ({
       title: is.period,
       dataIndex: is.period,
       key: is.period,
@@ -310,19 +323,19 @@ export default function FinancialsPage() {
   ];
 
   const incomeTableData = [
-    { label: '营业收入', ...Object.fromEntries(incomeHistory.map(is => [is.period, is.totalRevenue])) },
-    { label: '营业成本', ...Object.fromEntries(incomeHistory.map(is => [is.period, is.operatingCost])) },
-    { label: '毛利润', ...Object.fromEntries(incomeHistory.map(is => [is.period, is.grossProfit])) },
-    { label: '营业利润', ...Object.fromEntries(incomeHistory.map(is => [is.period, is.operatingProfit])) },
-    { label: '净利润', ...Object.fromEntries(incomeHistory.map(is => [is.period, is.netProfit])) },
-    { label: '每股收益(EPS)', ...Object.fromEntries(incomeHistory.map(is => [is.period, is.eps])) },
+    { label: '营业收入', ...Object.fromEntries(incomeRows.map(is => [is.period, is.totalRevenue])) },
+    { label: '营业成本', ...Object.fromEntries(incomeRows.map(is => [is.period, is.operatingCost])) },
+    { label: '毛利润', ...Object.fromEntries(incomeRows.map(is => [is.period, is.grossProfit])) },
+    { label: '营业利润', ...Object.fromEntries(incomeRows.map(is => [is.period, is.operatingProfit])) },
+    { label: '净利润', ...Object.fromEntries(incomeRows.map(is => [is.period, is.netProfit])) },
+    { label: '每股收益(EPS)', ...Object.fromEntries(incomeRows.map(is => [is.period, is.eps])) },
   ].map((item, i) => ({ ...item, key: i }));
 
   const tabItems = [
     {
       key: 'summary',
       label: '财务摘要',
-      children: (
+      children: !balanceSheet || !indicators ? <p>财务摘要不可用，请切换页签查看已取得的报表。</p> : (
         <>
           <p>年报期末 {balanceSheet.period} · 东方财富 F10 与主要财务指标 · 缺项以横线表示</p>
           <Row gutter={[16, 16]} style={{ marginBottom: 24 }}>
@@ -413,8 +426,9 @@ export default function FinancialsPage() {
       label: '资产负债表',
       children: (
         <>
-          <Table columns={bsColumns} dataSource={bsTableData} pagination={false} size="small" bordered style={{ marginBottom: 24 }} />
-          <Card title="主要资产趋势" size="small">
+          {!balanceHistory.length && <p>资产负债表历史数据不可用{balanceRows.length ? '，仅显示财务摘要当期数据。' : '。'}</p>}
+          {balanceRows.length > 0 && <Table columns={bsColumns} dataSource={bsTableData} pagination={false} size="small" bordered style={{ marginBottom: 24 }} />}
+          {balanceHistory.length > 0 && <Card title="主要资产趋势" size="small">
             <ResponsiveContainer width="100%" height={300}>
               <BarChart data={[...balanceHistory].reverse()}>
                 <CartesianGrid strokeDasharray="3 3" />
@@ -427,7 +441,7 @@ export default function FinancialsPage() {
                 <Bar dataKey="totalEquity" name="股东权益" fill="#52c41a" />
               </BarChart>
             </ResponsiveContainer>
-          </Card>
+          </Card>}
         </>
       ),
     },
@@ -436,8 +450,9 @@ export default function FinancialsPage() {
       label: '利润表',
       children: (
         <>
-          <Table columns={incomeColumns} dataSource={incomeTableData} pagination={false} size="small" bordered style={{ marginBottom: 24 }} />
-          <Row gutter={16}>
+          {!incomeHistory.length && <p>利润表历史数据不可用{incomeRows.length ? '，仅显示财务摘要当期数据。' : '。'}</p>}
+          {incomeRows.length > 0 && <Table columns={incomeColumns} dataSource={incomeTableData} pagination={false} size="small" bordered style={{ marginBottom: 24 }} />}
+          {incomeHistory.length > 0 && <Row gutter={16}>
             <Col xs={24} md={12}>
               <Card title="收入与利润趋势" size="small">
                 <ResponsiveContainer width="100%" height={300}>
@@ -474,7 +489,7 @@ export default function FinancialsPage() {
                 </ResponsiveContainer>
               </Card>
             </Col>
-          </Row>
+          </Row>}
         </>
       ),
     },
@@ -483,6 +498,9 @@ export default function FinancialsPage() {
       label: '现金流量表',
       children: (
         <>
+          {!cashFlowHistory.length && <p>现金流量表历史数据不可用。</p>}
+          {cashFlow && (<>
+          <p>{cashFlow === cashFlowHistory[0] ? '历史报表' : '财务摘要'} · 年报期末 {cashFlow.period}</p>
           {/* 单位：后端 net*CashFlow 为「元」，展示前统一 /1e8 换算成「亿元」，
               否则会出现「61522204989.35 亿」这类量级错乱 */}
           <Row gutter={[16, 16]} style={{ marginBottom: 24 }}>
@@ -502,7 +520,8 @@ export default function FinancialsPage() {
               </Card>
             </Col>
           </Row>
-          <Card title="现金流趋势" size="small">
+          </>)}
+          {cashFlowHistory.length > 0 && <Card title="现金流趋势" size="small">
             <ResponsiveContainer width="100%" height={300}>
               <BarChart data={cashFlowData}>
                 <CartesianGrid strokeDasharray="3 3" />
@@ -515,7 +534,7 @@ export default function FinancialsPage() {
                 <Bar dataKey="筹资现金流" fill="#ff4d4f" />
               </BarChart>
             </ResponsiveContainer>
-          </Card>
+          </Card>}
         </>
       ),
     },
@@ -534,8 +553,7 @@ export default function FinancialsPage() {
       <Row justify="space-between" align="middle" style={{ marginBottom: 16 }}>
         <h2 style={{ margin: 0 }}>📊 财务报表 - {targetSymbol}</h2>
         <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <DataSourceBadge state={{ kind: failedTables.length ? 'partial' : 'live', updatedAt: null, error: loadError ?? undefined }} />
-          <Tag color="blue">最近更新: {new Date().toLocaleDateString('zh-CN')}</Tag>
+          <DataSourceBadge state={{ kind: source === 'real' ? 'live' : source, updatedAt: null, error: loadError ?? undefined }} />
         </span>
       </Row>
       {loadError && (
@@ -545,7 +563,7 @@ export default function FinancialsPage() {
           style={{ marginBottom: 16 }}
           message="部分财务数据不可用"
           description={`${loadError}。页面仅显示已成功获取的数据，缺失项不补 0。`}
-          action={<Button size="small" onClick={loadData}>重试</Button>}
+          action={<Button size="small" onClick={retry}>重试</Button>}
         />
       )}
       {insight ? <AiInsightPanel insight={insight} /> :

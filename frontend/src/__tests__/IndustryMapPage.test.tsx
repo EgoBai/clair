@@ -17,10 +17,10 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import React from 'react';
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { Link, MemoryRouter } from 'react-router-dom';
 
+import { getPageDataSource } from '../utils/pageDataSource';
 import IndustryMapPage from '../pages/IndustryMapPage';
 
 /** 线上真实响应原文（data 下没有 chain 包裹层） */
@@ -231,8 +231,9 @@ const installFetchMock = (
   detailResp: unknown,
   chatResponse?: Response,
   chainsResp: unknown = CHAINS_LIST_RESP,
+  momentum: unknown = { success: true, data: [] },
 ) => {
-  const fetchMock = vi.fn(async (url: string) => {
+  const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
     const u = String(url);
     if (u.includes('/api/ai/chat')) {
       return chatResponse ?? sseResponse([]);
@@ -240,7 +241,7 @@ const installFetchMock = (
     const body =
       u.includes('/api/industry-chains/') ? detailResp
       : u.includes('/api/industry-chains') ? chainsResp
-      : u.includes('/api/sectors/momentum') ? { success: true, data: [] }
+      : u.includes('/api/sectors/momentum') ? momentum
       : { success: true, data: null };
     return {
       ok: true,
@@ -351,7 +352,10 @@ describe('IndustryMapPage 渲染防御', () => {
   });
 
   it('industry 参数会去除空白并按大小写归一后匹配已返回的产业链', async () => {
-    const fetchMock = installFetchMock(ONLINE_DETAIL_RESP, undefined, CUSTOM_CHAINS_LIST_RESP);
+    const fetchMock = installFetchMock({
+      ...ONLINE_DETAIL_RESP,
+      data: { ...ONLINE_DETAIL_RESP.data, id: 'quantum-research', name: 'Quantum Research Chain' },
+    }, undefined, CUSTOM_CHAINS_LIST_RESP);
     renderPage('/industry-map?industry=%20quantum%20research%20chain%20');
 
     await waitFor(() => {
@@ -384,5 +388,197 @@ describe('IndustryMapPage 渲染防御', () => {
     const requestBody = JSON.parse(String(chatCall?.[1]?.body));
     expect(requestBody.message).toContain('总计 8 家公司，其中龙头 6 家');
     expect(requestBody.message).toContain('有行情数据 1/8');
+  });
+});
+
+describe('产业地图数据覆盖与页面广播', () => {
+  const quote = { symbol: '600000', name: '合成甲', position: 'leader', changePercent: 0, marketCap: 0 };
+  const sector = { industry: '合成板块', avg_change_percent: 0, score: 0 };
+  const scores = { success: true, dataSource: 'real', data: { dataSource: 'real', sectors: [sector], meta: { source: 'live' } } };
+  function detail(companies: object[]) {
+    return { success: true, data: { chain: {
+      id: 'ai-computing', name: '合成产业链', description: '合成结构说明', hotLevel: 95,
+      layers: [{ id: 'upstream', type: 'upstream', name: '上游', order: 1, segments: [{
+        id: 'part', name: '合成环节', description: '合成描述', companies,
+        characteristics: { marketSize: '预计999亿元', growthRate: 'CAGR 88%', barriers: ['工艺'] },
+      }] }],
+    } } };
+  }
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  it('板块及公司均缺失时保留结构导航，不显示静态分数、预测值或零家公司', async () => {
+    installFetchMock(detail([]), undefined, CHAINS_LIST_RESP, {
+      success: true, dataSource: 'unavailable', data: { sectors: [sector], meta: { source: 'unavailable' } },
+    });
+    renderPage();
+    await screen.findByText('合成结构说明');
+    expect(getPageDataSource()).toBe('unavailable');
+    expect(screen.getByText('AI算力产业链')).toBeTruthy();
+    expect(screen.getByText(/板块景气度暂不可用/)).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/实时热门板块|资金流向 Top5|95|合成板块|0家/);
+    const node = await screen.findByText('合成描述');
+    fireEvent.click(node);
+    await screen.findByText('工艺');
+    expect(document.body.textContent).not.toMatch(/999亿元|88%/);
+  });
+
+  it('嵌套 sectors 保留零分与零涨幅，有板块无公司时只报部分', async () => {
+    installFetchMock(detail([]), undefined, CHAINS_LIST_RESP, scores);
+    renderPage();
+    await screen.findByText('合成结构说明');
+    expect(getPageDataSource()).toBe('partial');
+    expect(screen.getByText('景气0分')).toBeTruthy();
+    expect(screen.getByText('+0.0%')).toBeTruthy();
+    expect(screen.getByText(/暂无成分公司数据/)).toBeTruthy();
+    expect(document.body.textContent).not.toContain('95');
+  });
+
+  it('完整零值可用，点到无匹配行业时清除上一次 real，能返回产业地图', async () => {
+    installFetchMock(detail([quote]), undefined, CHAINS_LIST_RESP, scores);
+    const page = renderPage();
+    await screen.findByText('合成结构说明');
+    expect(getPageDataSource()).toBe('real');
+    expect(screen.getByText('平均涨幅').closest('.ant-card')?.textContent).toContain('0.00%');
+    expect(screen.getByText('总市值').closest('.ant-card')?.textContent).toContain('0亿');
+    fireEvent.click(screen.getByText('合成板块'));
+    await screen.findByText(/未找到匹配的产业链/);
+    expect(getPageDataSource()).toBe('unavailable');
+    expect(screen.queryByText('合成结构说明')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '返回产业地图' }));
+    await screen.findByText('合成结构说明');
+    expect(getPageDataSource()).toBe('real');
+    page.unmount();
+    expect(getPageDataSource()).toBeNull();
+  });
+
+  it('缺板块时保留公司行情，不显示静态热度或实时排名', async () => {
+    installFetchMock(detail([quote]));
+    renderPage();
+    await screen.findByText('合成结构说明');
+    expect(getPageDataSource()).toBe('partial');
+    expect(screen.getByText('平均涨幅').closest('.ant-card')?.textContent).toContain('0.00%');
+    expect(document.body.textContent).not.toMatch(/实时热门板块|95/);
+  });
+
+  it('公司行情覆盖不全只统计已取得的字段，缺分不补零', async () => {
+    const companies = [quote, { ...quote, symbol: '600001', name: '合成乙', marketCap: 10, changePercent: null }];
+    installFetchMock(detail(companies), undefined, CHAINS_LIST_RESP, {
+      success: true, data: [{ ...sector, score: null, avg_change_percent: -2 }],
+    });
+    renderPage();
+    await screen.findByText('合成结构说明');
+    expect(getPageDataSource()).toBe('partial');
+    expect(screen.getByText('平均涨幅').closest('.ant-card')?.textContent).toContain('1/2家');
+    expect(screen.getByText('总市值').closest('.ant-card')?.textContent).toContain('10亿');
+    expect(screen.getByText('景气—')).toBeTruthy();
+    expect(screen.getByText('-2.0%')).toBeTruthy();
+  });
+
+  it('Worker 部分板块保留真实值，空涨幅不当作零', async () => {
+    installFetchMock({ success: true, data: detail([quote]).data.chain }, undefined, CHAINS_LIST_RESP, {
+      success: true, dataSource: 'partial', data: { sectors: [{ ...sector, avg_change_percent: '' }] },
+    });
+    renderPage();
+    await screen.findByText('合成结构说明');
+    expect(getPageDataSource()).toBe('partial');
+    expect(screen.getByText('景气0分')).toBeTruthy();
+    expect(screen.queryByText('+0.0%')).toBeNull();
+  });
+
+  it('仅详情自报 partial 时也不报 real', async () => {
+    const resp = detail([quote]);
+    installFetchMock({ ...resp, data: { ...resp.data, dataSource: 'partial' } }, undefined, CHAINS_LIST_RESP, scores);
+    renderPage();
+    await screen.findByText('合成结构说明');
+    expect(getPageDataSource()).toBe('partial');
+  });
+  it('切到无匹配行业时，前一个详情迟到不恢复旧图谱或 real', async () => {
+    let finish!: (result: unknown) => void;
+    const pending = new Promise(resolve => { finish = resolve; });
+    const requests = installFetchMock(pending, undefined, CHAINS_LIST_RESP, scores);
+    render(<MemoryRouter initialEntries={['/industry-map']}>
+      <Link to="/industry-map?industry=无此行业">切换行业</Link>
+      <IndustryMapPage />
+    </MemoryRouter>);
+    await waitFor(() => expect(requests.mock.calls.some(([url]) => url.endsWith('/ai-computing'))).toBe(true));
+    expect(getPageDataSource()).toBeNull();
+    fireEvent.click(screen.getByText('切换行业'));
+    await screen.findByText(/未找到匹配的产业链/);
+    await act(async () => { finish(detail([quote])); await pending; });
+    expect(getPageDataSource()).toBe('unavailable');
+    expect(screen.queryByText('合成结构说明')).toBeNull();
+  });
+
+  it('无对应链条或详情标明不可用时，不能用其他板块的真实数据代替', async () => {
+    const wrong = detail([quote]);
+    wrong.data.chain.id = 'wrong';
+    const mock = installFetchMock(wrong, undefined, CHAINS_LIST_RESP, scores);
+    renderPage();
+    const retry = await screen.findByRole('button', { name: /重试/ });
+    expect(getPageDataSource()).toBe('unavailable');
+    mock.mockResolvedValueOnce({
+      ok: true, json: async () => ({ success: true, data: { ...detail([quote]).data, dataSource: 'unavailable' } }),
+    } as Response);
+    fireEvent.click(retry);
+    await screen.findByText('产业链数据源暂不可用');
+    expect(getPageDataSource()).toBe('unavailable');
+    expect(screen.queryByText('合成结构说明')).toBeNull();
+  });
+
+  it('板块自报 partial，链条及板块的数值完整，也只显示部分可用', async () => {
+    installFetchMock(detail([quote]), undefined, CHAINS_LIST_RESP, { ...scores, dataSource: 'partial' });
+    renderPage();
+    await screen.findByText('合成结构说明');
+    expect(screen.getByText('景气0分')).toBeTruthy();
+    expect(getPageDataSource()).toBe('partial');
+  });
+
+  it('目录预置的公司数和热度不用于仅有产业链摘要的统计', async () => {
+    installFetchMock({ success: true, data: { chain: { ...CHAINS_LIST_RESP.data.chains[0], companyCount: 123 } } });
+    renderPage();
+    await screen.findByText('暂无详细产业链图谱数据');
+    expect(getPageDataSource()).toBe('unavailable');
+    expect(document.body.textContent).not.toMatch(/95|123家|0家|加载中/);
+  });
+
+  it('同一环节只有一家有行情时不同时评为最热和最冷，静态文字不冒充市场结论', async () => {
+    installFetchMock(detail([quote]), undefined, CHAINS_LIST_RESP, scores);
+    const page = renderPage();
+    await screen.findByText('合成结构说明');
+    fireEvent.click(screen.getByRole('tab', { name: '热度排行' }));
+    await screen.findByText('有行情的环节不足两个，暂无排名');
+    expect(document.body.textContent).not.toMatch(/最热环节|最冷环节/);
+    page.unmount();
+    const data = detail([quote]).data;
+    installFetchMock({ success: true, data: { chain: {
+      ...data.chain, aiAnalysis: { overview: '当前市场最热门' },
+    } } }, undefined, CHAINS_LIST_RESP, scores);
+    renderPage();
+    await screen.findByText('产业链背景资料（静态）');
+    expect(screen.queryByText('当前市场最热门')).toBeNull();
+    expect(screen.getByText('合成结构说明')).toBeTruthy();
+  });
+
+  it('旧版数组完整数据按分数排序，保留合法零分', async () => {
+    installFetchMock(detail([quote]), undefined, CHAINS_LIST_RESP, {
+      success: true, data: [sector, { ...sector, industry: '高分板块', score: 80 }],
+    });
+    renderPage();
+    await screen.findByText('合成结构说明');
+    expect(getPageDataSource()).toBe('real');
+    expect(screen.getAllByText(/^景气\d+分$/).map(el => el.textContent)).toEqual(['景气80分', '景气0分']);
+  });
+
+  it('展示模式的演示板块有明确标签并禁止当成真实行情', async () => {
+    vi.stubEnv('VITE_SHOWCASE', '1');
+    installFetchMock(detail([quote]));
+    renderPage();
+    await screen.findByText('合成结构说明');
+    expect(screen.getByText('演示数据')).toBeTruthy();
+    expect(getPageDataSource()).toBe('unavailable');
   });
 });

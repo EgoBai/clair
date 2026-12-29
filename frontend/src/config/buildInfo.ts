@@ -77,31 +77,76 @@ interface RuntimeVersionPayload {
   buildTime?: unknown;
 }
 
-/**
- * 从后端拉取构建信息。任一环节失败（网络不通 / 非 JSON / 结构不符）都返回 null，
- * 由调用方决定降级展示，绝不因为拉取失败就渲染空白。
- */
+type RuntimeVersion = Pick<BuildInfo, 'appVersion' | 'fullCommit' | 'buildTime'>;
+
+interface VersionRequest {
+  controller: AbortController;
+  result: Promise<RuntimeVersion | null>;
+  readers: number;
+}
+
+const pendingVersions = new Map<string, VersionRequest>();
+
+// 只解析一次正文。有效 JSON 即使缺版本字段，也保留「接口可达」供侧栏继续探测健康状态。
+async function readVersion(url: string, signal: AbortSignal): Promise<RuntimeVersion | null> {
+  try {
+    const res = await fetch(url, { signal, headers: { accept: 'application/json' } });
+    if (!res.ok) return null;
+    const payload = (await res.json()) as RuntimeVersionPayload;
+    return {
+      fullCommit: normalizeCommit(payload?.commit),
+      appVersion: typeof payload?.appVersion === 'string' ? payload.appVersion.trim() || null : null,
+      buildTime: typeof payload?.buildTime === 'string' ? payload.buildTime.trim() || null : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** 仅合并同地址的在途请求。各调用方独立超时，最后一方退出才中止底层请求。 */
+export function fetchRuntimeVersion(signal: AbortSignal, baseUrl = ''): Promise<RuntimeVersion | null> {
+  if (signal.aborted) return Promise.resolve(null);
+  const url = `${baseUrl.replace(/\/+$/, '')}/api/version`;
+  let pending = pendingVersions.get(url);
+  if (!pending) {
+    const controller = new AbortController();
+    const result = readVersion(url, controller.signal).finally(() => {
+      // 取消后可能已启动同地址的新请求，旧请求不能清理它。
+      if (pendingVersions.get(url)?.controller === controller) pendingVersions.delete(url);
+    });
+    pending = { controller, result, readers: 0 };
+    pendingVersions.set(url, pending);
+  }
+
+  const request = pending;
+  request.readers++;
+  return new Promise(resolve => {
+    const cancel = () => {
+      if (--request.readers === 0 && pendingVersions.get(url) === request) {
+        pendingVersions.delete(url);
+        request.controller.abort();
+      }
+      resolve(null);
+    };
+    signal.addEventListener('abort', cancel, { once: true });
+    request.result.then(info => {
+      signal.removeEventListener('abort', cancel);
+      resolve(info);
+    });
+  });
+}
+
+/** 取不到可展示的后端构建信息时返回 null，由调用方决定降级展示。 */
 export async function fetchBackendBuildInfo(
   baseUrl?: string,
   timeoutMs = 3000,
 ): Promise<BuildInfo | null> {
-  const base = (baseUrl ?? '').replace(/\/+$/, '');
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(`${base}/api/version`, {
-      signal: controller.signal,
-      headers: { accept: 'application/json' },
-    });
-    if (!res.ok) return null;
-    const payload = (await res.json()) as RuntimeVersionPayload;
-    const full = normalizeCommit(payload?.commit);
-    const appVersion = typeof payload?.appVersion === 'string' && payload.appVersion.trim()
-      ? payload.appVersion.trim()
-      : null;
-    const buildTime = typeof payload?.buildTime === 'string' && payload.buildTime.trim()
-      ? payload.buildTime.trim()
-      : null;
+    const version = await fetchRuntimeVersion(controller.signal, baseUrl);
+    if (!version) return null;
+    const { fullCommit: full, appVersion, buildTime } = version;
     // commit 与 appVersion 全都拿不到 → 这份"运行期信息"没有任何展示价值，返回 null
     if (!full && !appVersion) return null;
     return {

@@ -23,9 +23,9 @@ test.beforeEach(async ({ context, page, baseURL }) => {
     if (url.origin !== origin) return route.abort();
     return route.continue();
   });
+  // Linux 无头 Chromium 的指针默认停在 (0,0)，复现首载静止指针落在侧栏左上角。
+  await page.mouse.move(0, 0);
   await page.goto('/');
-  // 初始指针位于 (0,0) 的侧栏内，部分平台会在加载时触发悬停展开；先移出侧栏再断言收起态。
-  await page.mouse.move(600, 400);
   await expect(page.locator('.nav-container')).toHaveCSS('width', '64px');
 });
 

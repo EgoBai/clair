@@ -1,12 +1,21 @@
 import React from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { ConfigProvider } from 'antd';
+import { ConfigProvider, message } from 'antd';
 import StockThesisPanel from '../components/Stock/StockThesisPanel';
 import { useThesisStore } from '../store/useThesisStore';
 import { clearAuthTokens, setAuthTokens, setStoredUser } from '../utils/authToken';
 import { fundamentalKeys, type FundamentalEvidence } from '@shared/fundamentals';
+
+// 真实渲染并断言提示。静态消息有独立的 React 根，由测试关闭，避免 3 秒定时器越过 jsdom 销毁。
+beforeAll(() => { message.config({ duration: 0 }); });
+afterEach(async () => {
+  await React.act(async () => { message.destroy(); });
+});
+afterAll(async () => {
+  await React.act(async () => { message.config({ duration: undefined }); });
+});
 
 const renderPanel = () => render(
   <MemoryRouter>

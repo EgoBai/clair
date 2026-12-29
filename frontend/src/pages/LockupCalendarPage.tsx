@@ -3,9 +3,10 @@
  * 参考东方财富限售股解禁数据展示
  */
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import logger from '../utils/logger';
+import { reportCoverage } from '../services/api';
 import { readResponseStatus, statusFromFailure } from '../services/apiGateway';
 import { classifyApiResponse, type ApiStatus } from '../utils/apiStatus';
 import { EmptyState } from '../components/Common/StateComponents';
@@ -13,14 +14,14 @@ import { ApiStatusNotice } from '../components/Common/ApiStatusNotice';
 import { statusToDataSource, useSyncPageDataSource } from '../utils/pageDataSource';
 import {
   Card, Table, Tag, Calendar, Space, Typography, Row, Col, Statistic,
-  Button, Badge, Modal,
+  Button, Badge, Modal, Alert,
 } from 'antd';
 import {
   LockOutlined, CalendarOutlined, DollarOutlined, ReloadOutlined,
   WarningOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
-import type { Dayjs } from 'dayjs';
+import dayjs, { type Dayjs } from 'dayjs';
 
 const { Title, Text } = Typography;
 
@@ -56,6 +57,7 @@ export type LockupView =
     expiries: LockupExpiry[];
     byDate: Record<string, LockupExpiry[]>;
     summary: LockupSummary | null;
+    partial: boolean;
     status: ApiStatus;
   }
   | { kind: 'empty'; status: ApiStatus }
@@ -134,6 +136,17 @@ export function resolveLockupView(body: unknown, httpStatus: number): LockupView
     };
   }
 
+  const coverage = reportCoverage(
+    (body as { dataSource?: unknown }).dataSource,
+    (data as { dataSource?: unknown }).dataSource,
+  );
+  if (coverage !== 'real' && coverage !== 'partial') {
+    const note = readServerNote(body);
+    const reason = coverage === 'stale' ? '解禁记录已过期'
+      : coverage === 'unavailable' ? '解禁记录不可用' : '解禁记录来源未确认';
+    return { kind: 'empty', status: { kind: 'unavailable', httpStatus, reason: note ? reason + '。' + note : reason } };
+  }
+
   const list = (data as { expiries?: unknown }).expiries;
   if (!Array.isArray(list)) {
     return {
@@ -158,9 +171,13 @@ export function resolveLockupView(body: unknown, httpStatus: number): LockupView
     summaryRaw && typeof summaryRaw === 'object' && !Array.isArray(summaryRaw)
   ) ? summaryRaw as LockupSummary : null;
 
+  const partial = coverage === 'partial';
+  if (partial && !list.length) {
+    return { kind: 'empty', status: { kind: 'unavailable', httpStatus, reason: '数据仅覆盖部分记录，无法确认本月是否有解禁。' } };
+  }
   return list.length === 0
     ? { kind: 'empty', status }
-    : { kind: 'records', expiries: list as LockupExpiry[], byDate, summary, status };
+    : { kind: 'records', expiries: list as LockupExpiry[], byDate, summary: partial ? null : summary, partial, status };
 }
 
 /**
@@ -246,101 +263,78 @@ const formatShares = (val: number): string => {
   return `${val}股`;
 };
 
-/** 本地日期格式化为 YYYY-MM-DD（避免 toISOString 的时区偏移） */
-const fmtDate = (d: Date): string => {
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-};
-
 const LockupCalendarPage: React.FC = () => {
-  const [expiries, setExpiries] = useState<LockupExpiry[]>([]);
-  const [byDate, setByDate] = useState<Record<string, LockupExpiry[]>>({});
-  const [summary, setSummary] = useState<LockupSummary | null>(null);
-  const [loading, setLoading] = useState(false);
+  // 面板、取数和空态使用同一账期。同月切换日期只更新选中格。
+  const [panelDate, setPanelDate] = useState(() => dayjs());
+  const year = panelDate.year();
+  const month = panelDate.month() + 1;
+  const period = panelDate.format('YYYY-MM');
+  const [revision, setRevision] = useState(0);
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
-  const [detailModal, setDetailModal] = useState(false);
+  const [view, setView] = useState<LockupView | { kind: 'http'; status: ApiStatus } | null>(null);
+  const loading = view === null;
+  const loadStatus = view?.status;
+  const problem: LockupProblem = view?.kind === 'http' || view?.kind === 'format' ? view.kind : null;
+  const records = view?.kind === 'records' ? view : null;
+  const expiries = records?.expiries ?? [];
+  useSyncPageDataSource(records?.partial ? 'partial' : statusToDataSource(loadStatus));
 
-  /** 取数形态：未部署 / 数据不可得 / 请求失败 */
-  const [loadStatus, setLoadStatus] = useState<ApiStatus | null>(null);
-  useSyncPageDataSource(statusToDataSource(loadStatus));
-  /** 结构读不出来 / 请求层失败 —— 与「暂无记录」严格分开 */
-  const [problem, setProblem] = useState<LockupProblem>(null);
-  /** 当前查询的账期（YYYY-MM），用于空态文案说清是哪一期 */
-  const [period, setPeriod] = useState<string | undefined>(undefined);
+  const refresh = () => {
+    setView(null);
+    setSelectedDate(null);
+    setRevision(n => n + 1);
+  };
 
-  const fetchData = useCallback(async (year?: number, month?: number) => {
-    setLoading(true);
-    setLoadStatus(null);
-    setProblem(null);
-    try {
-      const now = new Date();
-      const y = year || now.getFullYear();
-      const m = month || now.getMonth() + 1;
-      setPeriod(`${y}-${String(m).padStart(2, '0')}`);
-      const params = new URLSearchParams({ year: String(y), month: String(m) });
-      const url = `/api/lockup/calendar?${params}`;
-      const res = await fetch(url);
-      // 数据由后端 /api/lockup/calendar 实时提供；接口异常时如实置空，不使用伪造数据
-      if (!res.ok) {
-        // 判别放在这里而不是 catch 里：响应体只有此处能拿到 interceptor 的结论，
-        // 一旦 throw 成 `HTTP ${status}` 字符串，形态信息就丢了。
-        const st =
-          readResponseStatus(res) ??
-          statusFromFailure(new Error(`HTTP ${res.status}`), '/api/lockup/calendar');
-        logger.warn('限售股解禁接口不可用，形态=', st.kind, st.httpStatus);
-        setLoadStatus(st);
-        setExpiries([]);
-        setByDate({});
-        setSummary(null);
-        return;
-      }
-      const json = await res.json();
-      const view = resolveLockupView(json, res.status);
-      if (view.kind === 'format') {
-        // 结构真读不出来：如实报「数据格式异常」，绝不说「暂无解禁记录」
-        logger.warn('限售股解禁接口返回结构异常，已如实置空:', view.reason);
-        setProblem('format');
-        setLoadStatus(view.status);
-        setExpiries([]);
-        setByDate({});
-        setSummary(null);
-        return;
-      }
-      setLoadStatus(view.status);
-      if (view.kind === 'empty') {
-        setExpiries([]);
-        setByDate({});
-        setSummary(null);
-        return;
-      }
-      setExpiries(view.expiries);
-      setByDate(view.byDate);
-      setSummary(view.summary);
-    } catch (err) {
-      // 真正的事故：网络失败 / 响应不是 JSON —— 与「暂无解禁记录」严格区分
-      logger.warn('限售股解禁接口请求失败，已如实置空（非「暂无解禁记录」）:', err);
-      setExpiries([]);
-      setByDate({});
-      setSummary(null);
-      setProblem('http');
-      setLoadStatus(statusFromFailure(err, '/api/lockup/calendar'));
-    } finally {
-      setLoading(false);
+  const changeDate = (date: Dayjs) => {
+    if (!date.isSame(panelDate, 'month')) {
+      setView(null);
+      setSelectedDate(null);
     }
-  }, []);
+    setPanelDate(date);
+  };
 
-  useEffect(() => { fetchData(); }, [fetchData]);
+  useEffect(() => {
+    const ac = new AbortController();
+    const params = new URLSearchParams({ year: String(year), month: String(month) });
+    const url = `/api/lockup/calendar?${params}`;
+    (async () => {
+      try {
+        const res = await fetch(url, { signal: ac.signal });
+        if (ac.signal.aborted) return;
+        if (!res.ok) {
+          // 保留拦截器对「未部署」与请求失败的判别。
+          const status = readResponseStatus(res) ??
+            statusFromFailure(new Error(`HTTP ${res.status}`), '/api/lockup/calendar');
+          logger.warn('限售股解禁接口不可用，形态=', status.kind, status.httpStatus);
+          setView({ kind: 'http', status });
+          return;
+        }
+        const json = await res.json();
+        if (ac.signal.aborted) return;
+        const next = resolveLockupView(json, res.status);
+        if (next.kind === 'format') {
+          logger.warn('限售股解禁接口返回结构异常，已如实置空:', next.reason);
+        }
+        setView(next);
+      } catch (err) {
+        if (ac.signal.aborted) return;
+        logger.warn('限售股解禁接口请求失败，已如实置空（非「暂无解禁记录」）:', err);
+        setView({ kind: 'http', status: statusFromFailure(err, '/api/lockup/calendar') });
+      }
+    })();
+    return () => ac.abort();
+  }, [year, month, revision]);
 
   const dateCellRender = (date: Dayjs) => {
     const dateStr = date.format('YYYY-MM-DD');
-    const dayExpiries = byDate[dateStr];
+    const dayExpiries = records?.byDate[dateStr];
     if (!dayExpiries || dayExpiries.length === 0) return null;
 
     const totalMV = dayExpiries.reduce((s, e) => s + e.marketValue, 0);
     return (
       <div
         style={{ cursor: 'pointer' }}
-        onClick={() => { setSelectedDate(dateStr); setDetailModal(true); }}
+        onClick={() => setSelectedDate(dateStr)}
       >
         <Badge
           count={dayExpiries.length}
@@ -348,14 +342,10 @@ const LockupCalendarPage: React.FC = () => {
           style={{ backgroundColor: totalMV > 1e10 ? '#cf1322' : '#1890ff' }}
         />
         <div style={{ fontSize: 11, color: '#666' }}>
-          {formatAmount(totalMV)}
+          {records?.partial ? '部分' : formatAmount(totalMV)}
         </div>
       </div>
     );
-  };
-
-  const handlePanelChange = (date: Dayjs) => {
-    fetchData(date.year(), date.month() + 1);
   };
 
   const columns: ColumnsType<LockupExpiry> = [
@@ -433,7 +423,7 @@ const LockupCalendarPage: React.FC = () => {
     },
   ];
 
-  const selectedExpiries = selectedDate ? byDate[selectedDate] || [] : [];
+  const selectedExpiries = selectedDate ? records?.byDate[selectedDate] ?? [] : [];
 
   /** 排行榜视图行（月内前 10），空态判定据此区分「筛选后为空」与「确实 0 条」 */
   const tableRows = expiries.slice(0, 10);
@@ -446,11 +436,14 @@ const LockupCalendarPage: React.FC = () => {
   });
   // 统计卡只在确有记录时展示：unavailable 态后端可能给 0 值 summary
   // （backend emptyCalendar 的 totalStocks:0 等），拿 0 顶替「取不到」即造假，必须不显示。
-  const visibleSummary = summary && expiries.length > 0 ? summary : null;
+  const visibleSummary = records?.summary;
 
   return (
     <div style={{ padding: 24 }}>
-      <ApiStatusNotice status={loadStatus} moduleName="限售股解禁" onRetry={() => fetchData()} />
+      <ApiStatusNotice status={loadStatus} moduleName="限售股解禁" onRetry={refresh} />
+      {records?.partial && (
+        <Alert type="warning" showIcon message="数据仅覆盖部分解禁记录，暂不显示总量。未列出的日期可能仍有解禁。" />
+      )}
       <Row justify="space-between" align="middle" style={{ marginBottom: 16 }}>
         <Col>
           <Title level={4} style={{ margin: 0 }}>
@@ -458,7 +451,7 @@ const LockupCalendarPage: React.FC = () => {
           </Title>
         </Col>
         <Col>
-          <Button icon={<ReloadOutlined />} onClick={() => fetchData()} loading={loading}>刷新</Button>
+          <Button icon={<ReloadOutlined />} onClick={refresh} loading={loading}>刷新</Button>
         </Col>
       </Row>
 
@@ -501,10 +494,11 @@ const LockupCalendarPage: React.FC = () => {
       <Row gutter={16}>
         {/* 日历 */}
         <Col xs={24} lg={14}>
-          <Card title="解禁日历" loading={loading}>
+          <Card title="解禁日历" extra={loading ? <span role="status">加载中…</span> : null}>
             <Calendar
-              dateCellRender={dateCellRender}
-              onPanelChange={handlePanelChange}
+              value={panelDate}
+              onChange={changeDate}
+              cellRender={(date, info) => info.type === 'date' ? dateCellRender(date) : null}
               fullscreen={false}
             />
           </Card>
@@ -512,7 +506,7 @@ const LockupCalendarPage: React.FC = () => {
 
         {/* 解禁排行 */}
         <Col xs={24} lg={10}>
-          <Card title="解禁市值排行" loading={loading}>
+          <Card title={records?.partial ? '已确认的解禁记录' : '解禁市值排行'} loading={loading}>
             <Table
               columns={columns}
               dataSource={tableRows}
@@ -533,21 +527,23 @@ const LockupCalendarPage: React.FC = () => {
       </Row>
 
       {/* 详情弹窗 */}
-      <Modal
-        title={`${selectedDate} 解禁详情`}
-        open={detailModal}
-        onCancel={() => setDetailModal(false)}
-        footer={null}
-        width={800}
-      >
-        <Table
-          columns={columns.filter(c => c.title !== '排名')}
-          dataSource={selectedExpiries}
-          rowKey="id"
-          size="small"
-          pagination={false}
-        />
-      </Modal>
+      {selectedDate && (
+        <Modal
+          title={`${selectedDate} 解禁详情`}
+          open
+          onCancel={() => setSelectedDate(null)}
+          footer={null}
+          width={800}
+        >
+          <Table
+            columns={columns.filter(c => c.title !== '排名')}
+            dataSource={selectedExpiries}
+            rowKey="id"
+            size="small"
+            pagination={false}
+          />
+        </Modal>
+      )}
     </div>
   );
 };
